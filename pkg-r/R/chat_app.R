@@ -1056,9 +1056,10 @@ chat_server <- function(
 
     # `history` is the only way an owner gets attached, so checking it is enough.
     if (!isFALSE(history)) {
-      cli::cli_abort(
-        "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."
-      )
+      cli::cli_abort(c(
+        "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation.",
+        "i" = "Then use {.code chat_append()} and {.code chat$client$set_turns()} to populate it."
+      ))
     }
 
     if (append_stream_task$status() == "running") {
