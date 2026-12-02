@@ -161,7 +161,7 @@ ri_notifications <- function(env = parent.frame()) {
 # Returns the conversation ID.
 ri_write <- function(fx, shape = "stopped") {
   id <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_quiet({
@@ -222,7 +222,6 @@ ri_session <- function(fx, code, ...) {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       ri_callbacks(fx, chat)
       owner <- resolve_history_owner(session, "chat")
@@ -587,7 +586,6 @@ ri_viewer <- function(fx, session, store, partition) {
     session = session
   )
   viewer$partition <- partition
-  viewer$correlated_input <- TRUE
   set_session_chat_bookmark_info(
     session,
     history_owner_key("viewer"),
@@ -599,7 +597,7 @@ ri_viewer <- function(fx, session, store, partition) {
 test_that("B2 a viewer never overwrites a producer that is still streaming", {
   fx <- ri_fixture()
   seen <- ri_notifications()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     producer <- resolve_history_owner(session, "chat")
     fx$label <- "x"
@@ -840,7 +838,7 @@ test_that("B3 rename and delete of an inactive unresolved record are refused", {
   stopped <- ri_write(fx, "stopped")
   # A second, healthy record in the same drawer.
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "healthy", 1L)
@@ -888,7 +886,7 @@ test_that("B3 rename and delete of an inactive unresolved record are refused", {
 
 test_that("B3 delete of a healthy active record refuses a stored unresolved leaf", {
   fx <- ri_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "H", 1L)
@@ -914,7 +912,7 @@ test_that("B3 delete of a healthy active record refuses a stored unresolved leaf
 
 test_that("B3 a writable pending record of this session still renames", {
   fx <- ri_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$hold <- TRUE
@@ -946,7 +944,7 @@ test_that("B3 bookmark pointers are never written by a viewer", {
 test_that("B5 New chat after a queued restore keeps the old values out", {
   fx <- ri_fixture()
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "old record"
@@ -978,7 +976,7 @@ test_that("B5 New chat after a queued restore keeps the old values out", {
 test_that("B5 a queued restore is refused for a different selected record", {
   fx <- ri_fixture()
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "healthy", 1L)
@@ -1004,7 +1002,7 @@ test_that("B6 interrupted never leaks into a healthy switch", {
   fx <- ri_fixture()
   stopped <- ri_write(fx, "stopped")
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "healthy"

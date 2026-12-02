@@ -2,7 +2,18 @@
 
 ## New features and improvements
 
-* `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first response is saved, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)
+* `chat_ui()` and `page_chat()` gain a `history` argument (default `TRUE`). By default, the message box now waits until a history-enabled `chat_server()` is ready. Apps that build the chat loop by hand with `chat_ui()` and `chat_append()` should pass `history = FALSE`, or their message box stays locked. A `chat_server(history = FALSE)` unlocks its message box right away by announcing at startup that history is disabled.
+
+* `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first message is admitted, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)
+
+* Conversation history is rebuilt on an exchange-tree store, and `chat_server()` (and so `chat_app()`) now runs it. This changes behavior in a few ways:
+    * History files written by shinychat 0.5.0 are read as they are and upgraded to the new format the first time a conversation is written. There is no downgrade: back up your history directory before upgrading if you might go back to 0.5.0.
+    * Messages, and history actions such as switching, renaming, deleting, and new chat, now wait until the stored conversation has loaded, so the message box stays locked briefly at page start.
+    * `chat$clear()` always errors when history is on, even on an empty chat; use `chat$new_chat()`.
+    * With `history_options(restore_mode = "bookmark")`, switching conversations now happens in place and updates `?_state_id_=` without reloading the page.
+    * `on_save` callbacks run when a response settles and on an explicit `chat$history$save()`, not when you leave a conversation. `on_restore` callbacks run in every restore mode.
+    * `chat_enable_history()` is soft-deprecated in favor of `chat_server(history = history_options(...))`, and it now requires `chat_server()`: it errors unless `chat_server()` has registered the chat, so call it after `chat_server(id, client, history = FALSE)`. Its `restore_ui` argument is deprecated and has no effect; `set_client()` keeps the active conversation on screen.
+    * Apps that run their own chat loop with `chat_ui()` and `chat_append()` have no history to wire up; pass `chat_ui(history = FALSE)` there (see above).
 
 * Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
 

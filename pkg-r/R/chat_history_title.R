@@ -6,26 +6,6 @@ TITLE_SYSTEM_PROMPT <- paste(
 MAX_TITLE_LEN <- 80L
 MAX_FALLBACK_LEN <- 50L
 
-fallback_title <- function(recorded_turns) {
-  for (turn in recorded_turns) {
-    if (!grepl("UserTurn$", turn$class %||% "")) {
-      next
-    }
-
-    text <- turn_fallback_markdown(turn)
-    text <- trimws(text)
-    if (!nzchar(text)) {
-      next
-    }
-
-    if (nchar(text) <= MAX_FALLBACK_LEN) {
-      return(text)
-    }
-    return(paste0(substr(text, 1, MAX_FALLBACK_LEN - 3L), "..."))
-  }
-  "New chat"
-}
-
 generate_title <- function(title_fn, client, recorded_turns) {
   if (!is.null(title_fn)) {
     return(

@@ -216,7 +216,7 @@ fake_chatbot <- async_generator(function(input) {
 })
 
 ui <- page_fillable(
-  chat_ui("chat", fill = TRUE)
+  chat_ui("chat", fill = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {

@@ -18,7 +18,7 @@ for (case in v2_values_cases) {
         if (i > 1L) {
           values <- case$exchanges[[i]]
         }
-        session$setInputs(chat_user_input = paste("exchange", i))
+        submit_chat_input(session, paste("exchange", i))
         if (i == 1L) {
           values <- case$exchanges[[i]]
         }
@@ -144,7 +144,7 @@ test_that("manual capture failures do not commit model or values changes", {
         nan = list(x = NaN)
       )
     })
-    session$setInputs(chat_user_input = "first")
+    submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
     before <- v2_detach_record(owner$record)
     client$set_system_prompt("changed but not committed")
@@ -175,7 +175,7 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
         calls <<- calls + 1L
         if (calls %in% c(3L, 4L, 6L)) failure() else list(call = calls)
       })
-      session$setInputs(chat_user_input = "first")
+      submit_chat_input(session, "first")
       wait_for(session, function() length(store$puts) >= 3L)
       expect_warning(
         owner$on_user_input("/second", source = "slash"),
@@ -226,7 +226,7 @@ test_that("explicit save pins children and disconnect captures only the model", 
       calls <<- calls + 1L
       list(call = calls)
     })
-    session$setInputs(chat_user_input = "first")
+    submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
     record <- v2_open_exchange(owner$record)
     child <- record@active_leaf
@@ -250,7 +250,7 @@ test_that("boot restore resolves inherited values without invoking save callback
   store <- LoggingStore$new()
   with_v2_chat(deterministic_chat(), store, {
     chat$history$on_save(function(values) list(dataset = "west"))
-    session$setInputs(chat_user_input = "first")
+    submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
   })
   partition <- conversation_partition("chat", "u1")
@@ -299,7 +299,7 @@ for (checkpoint in c("candidate", "valid")) {
         "unexpected"
       })
       calls <- 0L
-      with_v2_chat(client, store, correlated_input = TRUE, {
+      with_v2_chat(client, store, {
         owner <- resolve_history_owner(session, "chat")
         chat$history$on_save(function(values) {
           calls <<- calls + 1L

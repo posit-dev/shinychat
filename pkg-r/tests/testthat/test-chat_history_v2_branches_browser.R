@@ -3,6 +3,9 @@ test_that("browser browses and reloads branches with their model and app state",
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    # A fresh AppDriver reopens the stored conversation through the public
+    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
     ))
@@ -111,6 +114,7 @@ test_that("browser browses and reloads branches with their model and app state",
   )
   expect_length(files, 1L)
   record <- jsonlite::fromJSON(files[[1]], simplifyVector = FALSE)
+  conv_id <- record$id
   expect_identical(record$nodes$n_0001$children, list("n_0002", "n_0003"))
   expect_identical(record$active_leaf, "n_0003")
   expect_identical(record$nodes$n_0001$selected_child, "n_0003")
@@ -162,6 +166,9 @@ test_that("browser browses and reloads branches with their model and app state",
     withr::local_envvar(SHINYCHAT_HISTORY_TEST_DIR = copy)
     fresh <- shinytest2::AppDriver$new(test_path("apps/history-v2-branches"))
     withr::defer(fresh$stop())
+    # Mechanism change: the conversation is reached through the public url
+    # restore instead of the boot-time restore_id.
+    open_conversation(fresh, conv_id)
     fresh$wait_for_js(sprintf(
       "document.querySelector('#dataset').textContent === '%s'",
       dataset

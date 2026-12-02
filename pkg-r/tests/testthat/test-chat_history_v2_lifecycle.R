@@ -11,7 +11,7 @@ test_that("switching captures only the model and restore dispatches saved values
     {
       owner <- resolve_history_owner(session, "chat")
       chat$history$on_restore(function(values) state$restored <- values)
-      session$setInputs(chat_user_input = "A")
+      submit_chat_input(session, "A")
       wait_for(session, function() length(saved) >= 2L)
       a <- chat$history$conversation_id()
       expect_identical(chat$history$title(), "A")
@@ -23,7 +23,7 @@ test_that("switching captures only the model and restore dispatches saved values
       expect_null(owner$record)
 
       state$value <- "saved B"
-      session$setInputs(chat_user_input = "B")
+      submit_chat_input(session, "B")
       wait_for(session, function() length(saved) == 4L)
       b <- chat$history$conversation_id()
       b_turns <- client$get_turns()
@@ -72,7 +72,7 @@ test_that("generated titles and rename only change metadata", {
     client,
     store,
     {
-      session$setInputs(chat_user_input = "first")
+      submit_chat_input(session, "first")
       wait_for(session, function() {
         identical(chat$history$title(), "Custom title")
       })
@@ -118,7 +118,7 @@ test_that("auto titling uses a cloned model and the stream is stamped before wor
       client,
       store,
       {
-        session$setInputs(chat_user_input = "question")
+        submit_chat_input(session, "question")
         wait_for(session, function() {
           identical(chat$history$title(), "Auto title")
         })
@@ -159,7 +159,6 @@ test_that("rename does not settle a pending response or capture app values", {
       wait_for(session, function() identical(owner$record@response_count, 1L))
       expect_identical(chat$history$title(), "Named while pending")
     },
-    correlated_input = TRUE,
     on_save = function(values) {
       state$saves <- state$saves + 1L
       values
@@ -172,7 +171,7 @@ test_that("New chat retains the saved record when outgoing model capture fails",
   store <- LoggingStore$new()
   client <- deterministic_chat()
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "saved question")
+    submit_chat_input(session, "saved question")
     owner <- resolve_history_owner(session, "chat")
     wait_for(session, function() identical(owner$record@response_count, 1L))
     before <- store$puts
@@ -219,8 +218,7 @@ test_that("busy New chat emits its fixed refusal and completes the request", {
       expect_identical(owner$conversation_id(), id)
       session$setInputs(chat_user_input = "pending")
       wait_for(session, function() identical(owner$record@response_count, 1L))
-    },
-    correlated_input = TRUE
+    }
   )
 })
 
@@ -232,7 +230,7 @@ test_that("an empty generated title is not retried on subsequent responses", {
     {
       owner <- resolve_history_owner(session, "chat")
       for (i in 1:2) {
-        session$setInputs(chat_user_input = paste("question", i))
+        submit_chat_input(session, paste("question", i))
         wait_for(session, function() identical(owner$record@response_count, i))
       }
       expect_identical(calls, 1L)
@@ -245,16 +243,21 @@ test_that("an empty generated title is not retried on subsequent responses", {
   )
 })
 
-test_that("discarding a cancelled draft clears reactive history identity", {
-  with_v2_chat(deterministic_chat(), LoggingStore$new(), {
+test_that("discarding a cancelled draft through New chat clears reactive history identity", {
+  store <- LoggingStore$new()
+  with_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("draft")
     expect_identical(chat$history$conversation_id(), owner$record@id)
     expect_identical(chat$history$title(), "draft")
     owner$cancel_stream()
-    owner$reset_cancelled_stream()
+    chat$new_chat()
     expect_null(chat$history$conversation_id())
     expect_null(chat$history$title())
+    expect_null(owner$record)
+    # The cancelled pending exchange is never saved as if it were valid:
+    # the admission put is still the only write.
+    expect_length(store$puts, 1L)
   })
 })
 
@@ -263,7 +266,6 @@ test_that("wire input waits for the initial browser history decision", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     {
       owner <- resolve_history_owner(session, "chat")

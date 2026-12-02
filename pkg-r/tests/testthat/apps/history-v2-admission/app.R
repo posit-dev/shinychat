@@ -20,11 +20,17 @@ ui <- page_fillable(
         if (sessionStorage.getItem('sendEarly') !== 'yes') return;
         sessionStorage.removeItem('sendEarly');
         window.earlyActions = [];
+        let released = false;
+        // The raw packet must not beat the connect-time history decision
+        // (the server refuses inputs until it completes), so release it on
+        // the session's first history_update action, of any kind: an
+        // interrupted restore's read-only update still releases the
+        // packet, which the server then rejects as 'early-once'.
         $(document).on('shiny:message', ({message}) => {
           const action = message.custom?.shinyChatMessage?.action;
           if (action) window.earlyActions.push(action);
-        });
-        queueMicrotask(() => {
+          if (released || action?.type !== 'history_update') return;
+          released = true;
           socket.send(JSON.stringify({method: 'update', data: {
             'chat_user_input:shinychat.userInput': {text: 'early input', client_message_id: 'early-once'}
           }}));
@@ -34,10 +40,8 @@ ui <- page_fillable(
     });
   "
   )),
-  htmltools::tagAppendAttributes(
-    chat_ui("chat", fill = TRUE, placeholder = "Type a message"),
-    `data-shinychat-history-transition-protocol` = "completion-v2"
-  )
+  # chat_ui() adds data-shinychat-history-transition-protocol itself.
+  chat_ui("chat", fill = TRUE, placeholder = "Type a message")
 )
 
 server <- function(input, output, session) {
@@ -130,16 +134,6 @@ server <- function(input, output, session) {
   metas <- store$list(partition)
   end_callbacks <- session$.__enclos_env__$private$closedCallbacks
   before_boot <- end_callbacks$count()
-  shinychat:::boot_history_owner_v2(
-    "chat",
-    client,
-    store,
-    scope,
-    restore_id = if (length(metas)) metas[[1]]$id,
-    correlated_input = TRUE
-  )
-  stopifnot(end_callbacks$count() == before_boot + 1L)
-  log_event("ready")
   greeting <- Sys.getenv("SHINYCHAT_TEST_GREETING")
   greeting_calls <- reactiveVal(0L)
   greeting_probe_count <- reactiveVal(0L)
@@ -159,17 +153,38 @@ server <- function(input, output, session) {
       )
     }
   }
+  # One public registration: chat_server() boots the history owner itself
+  # (the restore mode's public inputs carry the active conversation id).
   chat <- chat_server(
     "chat",
     client,
-    history = FALSE,
+    history = history_options(
+      store = store,
+      scope = scope,
+      restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "browser"),
+      title = NULL
+    ),
     greeting = if (nzchar(greeting)) {
       function() {
+        # Greeting only with an empty boot context: the public settled
+        # hook resolves the greeting whenever nothing was restored, so a
+        # seeded client must decline it here (the seed's display message
+        # was appended above instead).
+        if (length(client$get_turns())) {
+          return(NULL)
+        }
         greeting_calls(isolate(greeting_calls()) + 1L)
         greeting
       }
     }
   )
+  # Public registration adds chat_server()'s own session-end callbacks on
+  # top of the history boot's one (7 at registration today), so the boot's
+  # old exact-one stopifnot becomes the weaker invariant: the registration
+  # added its end-callback cleanup at all. The exact-one count was a
+  # property of the deleted manual-boot proof path.
+  stopifnot(end_callbacks$count() >= before_boot + 1L)
+  log_event("ready")
   chat$slash_command("echo", "Echo the command", function(content) {
     content@text <- paste0("/echo ", content@user_text)
     chat$append(client$stream_async(content))
@@ -214,6 +229,10 @@ server <- function(input, output, session) {
       jsonlite::toJSON(provider_input(), auto_unbox = TRUE)
     })
     output$restored_marker <- renderText({
+      # The public restore lands at connect, after the outputs' first
+      # render, so the marker must watch a reactive (the conversation id)
+      # to re-render once the record arrives.
+      chat$history$conversation_id()
       if (!is.null(original_owner$record)) {
         jsonlite::toJSON(
           shinychat:::v2_detach_record(original_owner$record),

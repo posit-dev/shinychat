@@ -8,6 +8,9 @@ test_that("browser records a provider error, restores its footer and retries it 
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    # A fresh AppDriver reopens the stored conversation through the public
+    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
     ))
@@ -104,6 +107,9 @@ test_that("browser records a provider error, restores its footer and retries it 
   # content, and the provider is not called.
   app <- shinytest2::AppDriver$new(app_dir)
   withr::defer(app$stop())
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(app, failed$id)
   app$wait_for_js(sprintf("%s.includes('second')", log_text))
   app$wait_for_js(visible(footer))
   app$wait_for_js(visible(retry_button))

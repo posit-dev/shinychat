@@ -209,7 +209,6 @@ sb_browser_boot <- function(client, store, code) {
   with_v2_chat(
     client,
     store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     !!code
   )
@@ -238,14 +237,22 @@ sb_expect_lost_turns <- function(fx, id, expected_display, files = NULL) {
       # Never a silent empty context: the live client holds nothing.
       expect_length(counter$client$get_turns(), 0L)
 
-      # Input is refused with no provider call and no acknowledgement.
+      # C: input goes through the wire admission handler, which refuses it
+      # (input_rejected) with no provider call.
       spy$messages <- list()
-      session$setInputs(
-        chat_user_input = list(text = "nope", client_message_id = "m1")
+      expect_warning(
+        expect_null(user_input_contents(
+          list(text = "nope", client_message_id = "m1"),
+          session,
+          "chat_user_input"
+        )),
+        "Could not send message"
       )
       session$flushReact()
-      types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
-      expect_false("input_received" %in% types)
+      expect_identical(
+        wire_actions(spy),
+        list(list(type = "input_rejected", id = "m1"))
+      )
       expect_identical(counter$calls, 0L)
       expect_error(owner$on_user_input("blocked"), "Cannot continue")
 
@@ -430,7 +437,7 @@ test_that("C2-2 a cancelled bare-exchange leaf restores and continues with the u
       c("Hello", "Hi there", "Second")
     )
 
-    session$setInputs(chat_user_input = "Third")
+    submit_chat_input(session, "Third")
     wait_for(session, function() length(store$puts) >= 2L)
     # The provider saw the whole unanswered context before the new input.
     expect_identical(turn_texts(seen), c("Hello", "Hi there", "Second"))
@@ -891,7 +898,7 @@ sb_send <- function(owner, session, text, count) {
 sb_write_branching <- function(store) {
   id <- NULL
   client <- deterministic_chat()
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     sb_send(owner, session, "X", 1L)
     sb_send(owner, session, "B", 2L)
@@ -966,7 +973,7 @@ test_that("C2-4 an inactive rename keeps every unknown field on every node", {
   expect_identical(stamped$nodes$n_0002$future_flag, FALSE)
   puts_before <- length(store$puts)
 
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     expect_null(owner$record)
     owner$rename(id, "Renamed")
@@ -1003,7 +1010,6 @@ test_that("C2-4 restore, continue, and save keep unknown fields; nulls drop comp
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     restore_id = id,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -1056,7 +1062,7 @@ test_that("C2-4 a recaptured state entry is replaced whole", {
   expect_identical(entry_before$future_note, "kept")
 
   client <- deterministic_chat()
-  with_v2_chat(client, store, correlated_input = TRUE, restore_id = id, {
+  with_v2_chat(client, store, restore_id = id, {
     owner <- resolve_history_owner(session, "chat")
     # The live context drifted from the record (a rewritten last reply), so
     # the active leaf's turns entry is recaptured on save.
@@ -1092,7 +1098,6 @@ test_that("C2-4 editing an earlier message keeps the original descendants' field
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     restore_id = id,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -1155,9 +1160,12 @@ test_that("C2-6 a failed rename of a v2 record leaves the store and the open vie
   store$fail_put <- "c_a"
   seen <- sb_mock_notify()
 
-  # Inactive: no open conversation.
+  # Inactive: no open conversation. The ready() gate keeps transitions
+  # out until the initial decision settles (R5), so settle it with an
+  # empty selection first: the rename then fails on its own.
   sb_warnings(sb_browser_boot(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
+    session$setInputs(chat_history_current_id = "")
     session$setInputs(
       chat_history_rename = list(id = "c_a", title = "New title")
     )
@@ -1231,7 +1239,7 @@ test_that("C2-6 a failing eviction delete never fails the save or leaves the vie
   warned <- sb_warnings(
     with_v2_chat(client, store, max_store_mb = 1, {
       owner <- resolve_history_owner(session, "chat")
-      session$setInputs(chat_user_input = "hello")
+      submit_chat_input(session, "hello")
       wait_for(session, function() identical(owner$record@response_count, 1L))
       # The save went through and the in-memory record is what was stored.
       stored <- store$get(sb_partition(), owner$record@id)

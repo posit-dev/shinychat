@@ -31,14 +31,18 @@ ui <- function(request) {
 server <- function(input, output, session) {
   client <- deterministic_chat("Original prompt")
   store <- FileConversationStore$new(Sys.getenv("SHINYCHAT_HISTORY_TEST_DIR"))
-  chat <- chat_server("chat", client, history = FALSE, greeting = "Welcome")
-  shinychat:::boot_history_owner_v2(
+  # One public registration: chat_server() boots the history owner with
+  # the test's restore mode (bookmark by default here).
+  chat <- chat_server(
     "chat",
     client,
-    store,
-    scope = "bookmark",
-    correlated_input = TRUE,
-    restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "bookmark")
+    greeting = "Welcome",
+    history = history_options(
+      store = store,
+      scope = "bookmark",
+      restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "bookmark"),
+      title = NULL
+    )
   )
   output$active <- renderText(paste(
     chat$history$conversation_id(),

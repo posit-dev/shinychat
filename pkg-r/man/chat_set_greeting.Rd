@@ -48,7 +48,7 @@ library(bslib)
 library(shinychat)
 
 # Static greeting set from the server
-ui <- page_fillable(chat_ui("chat"))
+ui <- page_fillable(chat_ui("chat", history = FALSE))
 
 server <- function(input, output, session) {
   chat_set_greeting("chat", "## Welcome!\n\nHow can I help you today?")
@@ -74,7 +74,7 @@ greeting_generator <- async_generator(function() {
   }
 })
 
-ui <- page_fillable(chat_ui("chat"))
+ui <- page_fillable(chat_ui("chat", history = FALSE))
 
 server <- function(input, output, session) {
   chat_set_greeting("chat", chat_greeting(greeting_generator()))
@@ -92,7 +92,7 @@ library(bslib)
 library(shinychat)
 
 # LLM-generated greeting using greeting_requested
-ui <- page_fillable(chat_ui("chat"))
+ui <- page_fillable(chat_ui("chat", history = FALSE))
 
 server <- function(input, output, session) {
   chat_client <- ellmer::chat_openai(model = "gpt-4o")
@@ -119,7 +119,7 @@ library(shinychat)
 
 # Regenerate pattern: chat_clear(greeting = TRUE) triggers greeting_requested
 ui <- page_fillable(
-  chat_ui("chat"),
+  chat_ui("chat", history = FALSE),
   actionButton("regenerate", "New greeting")
 )
 

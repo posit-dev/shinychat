@@ -163,6 +163,9 @@ fa_browser_setup <- function(env = parent.frame()) {
   history_dir <- withr::local_tempdir(.local_envir = env)
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    # A fresh AppDriver reopens the stored conversation through the public
+    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
     )),
@@ -243,6 +246,9 @@ test_that("browser browses and reloads a not-sent position by keyboard", {
   # A fresh browser reloads the not-sent selection.
   fresh <- shinytest2::AppDriver$new(app_dir)
   withr::defer(fresh$stop())
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(fresh, healthy$id)
   fresh$wait_for_js(
     "document.querySelectorAll('.shiny-chat-message-not-sent').length === 1"
   )
@@ -357,6 +363,9 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
   reloaded_bytes <- bytes()
   fresh <- shinytest2::AppDriver$new(app_dir)
   withr::defer(fresh$stop())
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(fresh, healthy$id)
   not_sent_shown(fresh)
   expect_identical(occurrences(fresh, "replacement"), 1L)
   expect_identical(counter(fresh, "restore_calls"), "0")
@@ -461,6 +470,9 @@ test_that("browser Retry recovers a narrow model fault", {
 
   fresh <- shinytest2::AppDriver$new(app_dir)
   withr::defer(fresh$stop())
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(fresh, healthy$id)
   not_sent_shown(fresh)
   expect_identical(counter(fresh, "provider_calls"), "0")
   expect_identical(counter(fresh, "restore_calls"), "0")
@@ -487,6 +499,15 @@ test_that("browser Retry recovers after two failed siblings", {
 
   # The callback is still broken: Retry creates a second failed sibling.
   click_retry(app)
+  # Flake fix: the old single wait read the sibling counter off a nav that
+  # did not exist yet. Wait for the nav to exist and for the retry's own
+  # restore to settle on the server (restore_calls) before reading it.
+  app$wait_for_js(
+    "document.querySelector('#chat .shiny-chat-sibling-nav span') !== null"
+  )
+  app$wait_for_js(
+    "document.getElementById('restore_calls').textContent === '2'"
+  )
   app$wait_for_js(
     "document.querySelector('#chat .shiny-chat-sibling-nav span').textContent.trim() === '3 / 3'"
   )

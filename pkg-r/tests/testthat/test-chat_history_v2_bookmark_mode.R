@@ -175,7 +175,6 @@ bm_produce <- function(
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = bm_session(),
     {
@@ -210,10 +209,31 @@ bm_produce <- function(
       }
       fx$id <- owner$record@id
       fx$settled_leaf <- "n_0002"
+      # The position a restoring bookmark would point at: the active leaf
+      # for a settled shape, and for an interrupted one the coherent leaf
+      # (the pending exchange is pruned from the isolated view, so it is
+      # not a restorable position).
+      fx$leaf <- if (identical(shape, "branch")) {
+        owner$record@active_leaf
+      } else {
+        fx$settled_leaf
+      }
     }
   )
   fx$client <- bm_client(fx)
   fx
+}
+
+# The stamp values a restoring server bookmark carries so a test reopens
+# `fx` at its stored position the way a bookmarked app would (D2): the
+# pointer supersedes the browser/url inputs in every restore_mode.
+bm_pointer_values <- function(fx) {
+  list(
+    chat_history_exchange_pointer = list(
+      conversation_id = fx$id,
+      node_id = fx$leaf
+    )
+  )
 }
 
 # A one-shot put failure: the boot restore applies the moved selection in
@@ -247,7 +267,6 @@ test_that("E1-1 bookmark mode requires bookmarkStore = 'server'", {
     with_v2_chat(
       deterministic_chat(),
       store,
-      correlated_input = TRUE,
       restore_mode = "bookmark",
       {
         fail("the bookmark-mode boot must abort first")
@@ -259,7 +278,6 @@ test_that("E1-1 bookmark mode requires bookmarkStore = 'server'", {
     with_v2_chat(
       deterministic_chat(),
       store,
-      correlated_input = TRUE,
       restore_mode = "bookmark",
       {
         fail("the bookmark-mode boot must abort first")
@@ -274,7 +292,6 @@ test_that("E1-1 bookmark mode requires bookmarkStore = 'server'", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = bm_session(),
     {
@@ -303,11 +320,12 @@ test_that("E1-2 settle persists the state id and returns the replaced one", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
-    session = bm_session(),
+    session = bm_session(values = bm_pointer_values(fx)),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@active_leaf, "n_0003")
 
@@ -355,11 +373,12 @@ test_that("E1-3 a settle that is no longer current returns the offered id", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
-    session = bm_session(),
+    session = bm_session(values = bm_pointer_values(fx)),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       settled <- owner$settle_bookmark_state_id(
         "other-conversation",
@@ -379,11 +398,12 @@ test_that("E1-3 a settle that is no longer current returns the offered id", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
-    session = bm_session(),
+    session = bm_session(values = bm_pointer_values(fx)),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       owner$navigate(2L, "prev", "nav-prev")
       expect_identical(owner$record@active_leaf, "n_0002")
@@ -400,7 +420,6 @@ test_that("E1-3 a settle that is no longer current returns the offered id", {
   with_v2_chat(
     deterministic_chat(),
     InMemoryConversationStore$new(),
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = bm_session(),
     {
@@ -425,11 +444,12 @@ test_that("E1-3 an interrupted viewer never settles a bookmark state id", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
-    session = bm_session(app_dir = app_dir),
+    session = bm_session(values = bm_pointer_values(fx), app_dir = app_dir),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@active_leaf, "n_0002")
       expect_null(owner$bookmark_pointer())
@@ -454,7 +474,6 @@ test_that("E1-4 a persist failure during settle rolls back and propagates", {
   with_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = bm_session(),
     {
@@ -493,7 +512,6 @@ test_that("E1-5 switch restores and New chat navigate the address bar", {
   with_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx_a$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = bm_session(),
     {
@@ -566,7 +584,6 @@ test_that("E1-5 a failed restore clears the query without a reload", {
   with_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = boot,
     {
@@ -636,7 +653,6 @@ test_that("E1-6 evicting a conversation deletes its bookmark state directory", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     max_store_mb = 1,
     session = bm_session(app_dir = app_dir),
@@ -663,11 +679,12 @@ test_that("E1-6 deleting a conversation deletes its bookmark state directory", {
   with_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx_a$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx_b$id,
-    session = bm_session(app_dir = app_dir),
+    session = bm_session(values = bm_pointer_values(fx_b), app_dir = app_dir),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@id, fx_b$id)
 
@@ -697,11 +714,12 @@ test_that("E1-6 a viewer cannot delete an unresolved source's state directory", 
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
-    session = bm_session(app_dir = app_dir),
+    session = bm_session(values = bm_pointer_values(fx), app_dir = app_dir),
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@active_leaf, "n_0002")
 
@@ -743,7 +761,6 @@ test_that("E2-1 a settled response mints exactly one bookmark and settles it", {
     with_v2_chat(
       bm_client(fx),
       store,
-      correlated_input = TRUE,
       restore_mode = "bookmark",
       on_save = if (with_on_save) function(values) list(),
       session = session,
@@ -801,7 +818,6 @@ test_that("E2-1 a failed response and a non-bookmark mode mint nothing", {
   with_v2_chat(
     failing,
     store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = session,
     {
@@ -828,7 +844,6 @@ test_that("E2-1 a failed response and a non-bookmark mode mint nothing", {
   with_v2_chat(
     bm_client(fx),
     InMemoryConversationStore$new(),
-    correlated_input = TRUE,
     restore_mode = "none",
     session = session,
     {
@@ -843,15 +858,16 @@ test_that("E2-1 a failed response and a non-bookmark mode mint nothing", {
 test_that("E2-1 an interrupted viewer mints nothing", {
   fx <- bm_produce("stopped")
   before <- bm_bytes(fx, fx$id)
-  session <- bm_session(mint = TRUE)
+  session <- bm_session(values = bm_pointer_values(fx), mint = TRUE)
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
-    restore_id = fx$id,
     session = session,
     {
+      # The pointer restore lands its app-value dispatch on the flush
+      # cycle; drive it once before the assertions.
+      session$flushReact()
       owner <- resolve_history_owner(session, "chat")
       # An isolated viewer has no bookmark pointer (R11), so its mint
       # returns before registering anything or taking a bookmark.
@@ -881,7 +897,6 @@ test_that("E2-2 a stale mint deletes the new state and changes nothing", {
     with_v2_chat(
       bm_client(fx),
       store,
-      correlated_input = TRUE,
       restore_mode = "bookmark",
       session = session,
       {
@@ -912,7 +927,6 @@ test_that("E2-2 a settle persist failure is contained", {
   with_v2_chat(
     bm_client(fx),
     store,
-    correlated_input = TRUE,
     restore_mode = "bookmark",
     session = session,
     {

@@ -412,70 +412,80 @@ test_that("chat_server() zero-arg greeting is not called without input trigger",
   )
 })
 
-test_that("chat_server() defers zero-arg greeting to on_settled when history is enabled", {
-  called <- FALSE
-  client <- mock_chat_client()
+test_that("chat_server() defers zero-arg greeting to the settled hook when history is enabled", {
+  called <- 0L
+  client <- deterministic_chat()
   greeting <- function() {
-    called <<- TRUE
+    called <<- called + 1L
     "## Hello"
   }
-  suppress_restore_warnings(
-    shiny::testServer(
-      function(input, output, session) {
-        chat_server(
-          "chat",
-          client,
-          greeting = greeting,
-          history = TRUE,
-          session = session
-        )
-      },
-      {
-        ctrl <- get_session_chat_bookmark_info(
-          session,
-          "chat.history-controller"
-        )
-        expect_false(is.null(ctrl))
+  shiny::testServer(
+    function(input, output, session) {
+      chat_server(
+        "chat",
+        client,
+        greeting = greeting,
+        history = history_options(
+          store = "memory",
+          scope = "greeting-user",
+          title = NULL
+        ),
+        session = session
+      )
+    },
+    {
+      expect_identical(called, 0L)
 
-        # The client-driven trigger is now a no-op for history-enabled chats.
-        session$setInputs(chat_greeting_requested = 1L)
-        expect_false(called)
+      # The client-driven trigger is a no-op for history-enabled chats.
+      session$setInputs(chat_greeting_requested = 1L)
+      expect_identical(called, 0L)
 
-        # Firing on_settled(FALSE) (nothing was restored) shows the greeting.
-        ctrl$on_settled(FALSE)
-        expect_true(called)
-      }
-    )
+      # The initial restore decision settles with nothing to restore: the
+      # settled hook (restored = FALSE) shows the greeting.
+      session$setInputs(chat_history_current_id = "")
+      expect_identical(called, 1L)
+
+      # Later client requests still do not greet a second time.
+      session$setInputs(chat_greeting_requested = 2L)
+      expect_identical(called, 1L)
+    }
   )
 })
 
 test_that("chat_server() does not show the greeting when history restores a conversation", {
-  called <- FALSE
-  client <- mock_chat_client()
+  called <- 0L
+  client <- deterministic_chat()
   greeting <- function() {
-    called <<- TRUE
+    called <<- called + 1L
     "## Hello"
   }
-  suppress_restore_warnings(
-    shiny::testServer(
-      function(input, output, session) {
-        chat_server(
-          "chat",
-          client,
-          greeting = greeting,
-          history = TRUE,
-          session = session
-        )
-      },
-      {
-        ctrl <- get_session_chat_bookmark_info(
-          session,
-          "chat.history-controller"
-        )
-        ctrl$on_settled(TRUE)
-        expect_false(called)
-      }
-    )
+  store <- InMemoryConversationStore$new()
+  session <- shiny::MockShinySession$new()
+  rec_id <- seed_saved_conversation(
+    store,
+    conversation_partition(session$ns("chat"), "greeting-user")
+  )
+  shiny::testServer(
+    function(input, output, session) {
+      chat_server(
+        "chat",
+        client,
+        greeting = greeting,
+        history = history_options(
+          store = store,
+          scope = "greeting-user",
+          title = NULL
+        ),
+        session = session
+      )
+    },
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      session$setInputs(chat_history_current_id = rec_id)
+      expect_identical(owner$record@id, rec_id)
+      expect_identical(called, 0L)
+    }
   )
 })
 

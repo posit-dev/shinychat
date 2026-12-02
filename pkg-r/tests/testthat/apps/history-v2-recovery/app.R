@@ -44,16 +44,17 @@ server <- function(input, output, session) {
     dir = Sys.getenv("SHINYCHAT_HISTORY_TEST_DIR")
   )
   scope <- "browser-recovery"
-  metas <- store$list(shinychat:::conversation_partition("chat", scope))
-  shinychat:::boot_history_owner_v2(
+  # One public registration: chat_server() boots the history owner.
+  chat <- chat_server(
     "chat",
     client,
-    store,
-    scope,
-    restore_id = if (length(metas)) metas[[1]]$id,
-    correlated_input = TRUE
+    history = history_options(
+      store = store,
+      scope = scope,
+      restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "browser"),
+      title = NULL
+    )
   )
-  chat <- chat_server("chat", client, history = FALSE)
   chat$history$on_save(function(values) list(dataset = dataset()))
   chat$history$on_restore(function(values) {
     restore_calls(isolate(restore_calls()) + 1L)

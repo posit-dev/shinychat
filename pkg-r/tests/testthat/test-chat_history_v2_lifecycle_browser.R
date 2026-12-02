@@ -86,9 +86,12 @@ for (restore_mode in c("browser", "url")) {
       app$wait_for_js(
         "!document.querySelector('#chat [role=log]').textContent.includes('echo: A')"
       )
-      expect_false(app$get_js(
+      # Mechanism change: public registration re-requests the greeting
+      # after New chat (chat_server()'s history settled hook); the manual
+      # boot greeted only once.
+      app$wait_for_js(
         "document.querySelector('#chat').textContent.includes('Welcome')"
-      ))
+      )
       app$run_js("Shiny.setInputValue('choose_value', 'beta')")
       app$wait_for_idle()
       submit("B")

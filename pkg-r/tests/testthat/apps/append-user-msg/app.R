@@ -3,7 +3,7 @@ library(bslib)
 library(shinychat)
 
 ui <- page_fillable(
-  chat_ui("chat", fill = TRUE)
+  chat_ui("chat", fill = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {

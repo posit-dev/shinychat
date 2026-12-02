@@ -3,6 +3,9 @@ test_that("held edits retain files on refusal and replay accepted files", {
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    # The fresh page reopens the conversation through the public url restore
+    # (?shinychat_conversation_id), not a boot-time restore_id.
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
     ))
@@ -153,6 +156,9 @@ test_that("held edits retain files on refusal and replay accepted files", {
   ))
   fresh <- shinytest2::AppDriver$new(app_dir)
   withr::defer(fresh$stop())
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(fresh, record$id)
   fresh$wait_for_js(
     "document.querySelector('#chat [role=log]').textContent.includes('draft.txt')"
   )

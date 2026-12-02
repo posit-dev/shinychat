@@ -2,7 +2,12 @@ test_that("file-backed history restores after reload", {
   skip_if_shinytest2_unavailable()
 
   history_dir <- withr::local_tempdir()
-  withr::local_envvar(SHINYCHAT_HISTORY_TEST_DIR = history_dir)
+  withr::local_envvar(
+    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
+      "helper-deterministic-chat.R"
+    ))
+  )
 
   app <- shinytest2::AppDriver$new(
     test_path("apps/history-restore-on-reload"),
@@ -74,13 +79,18 @@ test_that("file-backed history restores after reload", {
     )
   }
 
+  # The composer unlocks once the first history_update arrives.
   app$wait_for_js(
-    "document.querySelector('#chat [role=\"textbox\"]') !== null;",
+    paste(
+      "const box = document.querySelector('#chat [role=\"textbox\"]');",
+      "box !== null && box.getAttribute('aria-readonly') === null;",
+      sep = "\n"
+    ),
     timeout = 30 * 1000
   )
 
-  # Hold the first actual wire submission. Public v1 must render it
-  # optimistically and finish without a v2 acknowledgement.
+  # Hold the first actual wire submission. The draft stays in the composer
+  # and the exchange is not rendered until the server acknowledges it.
   app$run_js(
     "
     window.admissionActions = [];
@@ -106,16 +116,24 @@ test_that("file-backed history restores after reload", {
   expect_true(app$get_js(
     "typeof messageId === 'string' && messageId.length > 0"
   ))
-  expect_equal(sum(unlist(messages()) == "first"), 1)
+  # C: v2 renders a submission only after admission, not optimistically.
+  expect_equal(sum(unlist(messages()) == "first"), 0)
   app$run_js("releaseFirst();")
   wait_for_message("echo: first")
-  expect_equal(app$get_js("admissionActions.length"), 0)
+  # C: v2 acknowledges every admitted browser submission with input_received.
+  expect_identical(
+    app$get_js(
+      "admissionActions.map((a) => [a.type, a.id])"
+    ),
+    list(list("input_received", app$get_js("messageId")))
+  )
 
   store <- FileConversationStore$new(history_dir)
   partition <- conversation_partition("chat", "playwright-user")
   metas <- store$list(partition)
   expect_length(metas, 1L)
-  expect_identical(store$get(partition, metas[[1]]$id)$schema_version, 1L)
+  # C: the exchange-tree store writes schema_version 2.
+  expect_identical(store$get(partition, metas[[1]]$id)$schema_version, 2L)
 
   reload_app()
   wait_for_message("echo: first")

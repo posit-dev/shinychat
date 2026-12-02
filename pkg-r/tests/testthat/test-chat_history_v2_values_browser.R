@@ -3,6 +3,9 @@ test_that("Chrome restores settled app values before the next provider call", {
   dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = dir,
+    # A fresh AppDriver reopens the stored conversation through the public
+    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
     ))
@@ -79,6 +82,9 @@ test_that("Chrome restores settled app values before the next provider call", {
   )
   app$stop()
   app <- shinytest2::AppDriver$new(app_dir)
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(app, record$id)
   app$wait_for_js("document.querySelector('#restore_count').innerText === '1'")
   expect_identical(app$get_value(input = "dataset"), "east")
   expect_true(app$get_js(
@@ -95,6 +101,12 @@ test_that("Chrome restores settled app values before the next provider call", {
   app$stop()
   withr::local_envvar(SHINYCHAT_VALUES_EARLY = "yes")
   app <- shinytest2::AppDriver$new(app_dir)
+  # Mechanism change: the early packet is flagged (sessionStorage, as the
+  # admission app does) and the conversation reached through the public url
+  # restore, so the packet lands on the restored session exactly once; a
+  # fresh browser's first, conversation-less load writes nothing.
+  app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
+  open_conversation(app, record$id)
   record <- settled("n_0003")
   expect_null(record$nodes$n_0003$state[["shinychat:values"]])
   expect_match(app$get_value(output = "provider_context"), "^1 east .*continue")
@@ -110,6 +122,9 @@ test_that("Chrome restores settled app values before the next provider call", {
   )
   store$put(partition, saved)
   app <- shinytest2::AppDriver$new(app_dir)
+  # Mechanism change: the conversation is reached through the public url
+  # restore instead of the boot-time restore_id.
+  open_conversation(app, id)
   app$wait_for_js("document.querySelector('#restore_count').innerText === '1'")
   expect_identical(app$get_value(input = "dataset"), "sales")
 })

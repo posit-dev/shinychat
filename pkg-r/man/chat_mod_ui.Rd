@@ -59,6 +59,12 @@ notice.}
 
 \item{greeting}{See \code{\link[=chat_server]{chat_server()}}.}
 
+\item{history}{Whether a history-enabled \code{\link[=chat_server]{chat_server()}} will drive this
+chat. When \code{TRUE} (the default), the message box stays locked until the
+server says history is ready. Use \code{FALSE} when you write the chat loop
+yourself with \verb{observeEvent(input$<id>_user_input)} and \code{\link[=chat_append]{chat_append()}}.
+\code{show_history} stays as is: it only controls the drawer button.}
+
 \item{bookmark_on_input}{See \code{\link[=chat_server]{chat_server()}}.}
 
 \item{bookmark_on_response}{See \code{\link[=chat_server]{chat_server()}}.}

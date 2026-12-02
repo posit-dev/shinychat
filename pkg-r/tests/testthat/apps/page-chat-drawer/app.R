@@ -29,6 +29,8 @@ drawer_content <- function(version, dependency = TRUE) {
 ui <- page_chat(
   title = "Page chat browser test",
   id = "chat",
+  # Hand-built loop, no history server: unlock the composer at startup.
+  history = FALSE,
   toolbar = tagList(
     actionButton("show_drawer", "Show drawer"),
     actionButton("update_drawer", "Update drawer"),

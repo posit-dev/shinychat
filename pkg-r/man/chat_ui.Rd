@@ -13,6 +13,7 @@ chat_ui(
   footer = NULL,
   toolbar_input = NULL,
   show_history = TRUE,
+  history = TRUE,
   show_thinking_after_s = 0,
   width = "min(clamp(680px, 50vw, 760px), 100\%)",
   height = "auto",
@@ -55,6 +56,12 @@ input. Use \code{\link[bslib:toolbar]{bslib::toolbar()}} to group toolbar contro
 
 \item{show_history}{Whether to show the built-in history selector. Defaults
 to \code{TRUE}; setting it to \code{FALSE} only hides its presentation.}
+
+\item{history}{Whether a history-enabled \code{\link[=chat_server]{chat_server()}} will drive this
+chat. When \code{TRUE} (the default), the message box stays locked until the
+server says history is ready. Use \code{FALSE} when you write the chat loop
+yourself with \verb{observeEvent(input$<id>_user_input)} and \code{\link[=chat_append]{chat_append()}}.
+\code{show_history} stays as is: it only controls the drawer button.}
 
 \item{show_thinking_after_s}{The minimum number of seconds a contiguous
 thinking block must run before it is displayed. Defaults to \code{0}, which
@@ -382,7 +389,7 @@ library(bslib)
 library(shinychat)
 
 ui <- page_fillable(
-  chat_ui("chat", fill = TRUE)
+  chat_ui("chat", fill = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {

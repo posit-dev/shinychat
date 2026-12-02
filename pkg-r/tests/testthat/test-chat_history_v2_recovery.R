@@ -138,7 +138,7 @@ rc_incompatible <- c(version = "rc_unsupported", replay = "rc_unreplayable")
 # file. Returns the conversation ID.
 rc_write_tree <- function(fx, not_sent = FALSE, select = "B") {
   id <- NULL
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     rc_add_callback(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "x"
@@ -203,7 +203,6 @@ rc_session <- function(fx, code, ...) {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       rc_add_callback(fx, chat)
       owner <- resolve_history_owner(session, "chat")
@@ -265,7 +264,7 @@ test_that("an unsupported turns version is a classified cause; malformed beats i
 
 test_that("restriction helpers keep the first reason and gate resolvability by target", {
   fx <- rc_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     private <- rc_private(owner)
     expect_true(private$restriction_resolvable())
@@ -314,7 +313,6 @@ for (kind in names(rc_incompatible)) {
       with_v2_chat(
         fx$client,
         fx$store,
-        correlated_input = TRUE,
         restore_mode = "browser",
         {
           rc_add_callback(fx, chat)

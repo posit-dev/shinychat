@@ -13,9 +13,25 @@ ui <- fluidPage(
       "
       document.addEventListener('DOMContentLoaded', () => {
         $(document).one('shiny:connected', ({socket}) => {
-          queueMicrotask(() => socket.send(JSON.stringify({method: 'update', data: {
-            'chat_user_input:shinychat.userInput': {text: 'early', client_message_id: 'early'}
-          }})));
+          // Only the flagged load sends the early packet: a fresh browser's
+          // first, conversation-less load must not write a stray record.
+          if (sessionStorage.getItem('sendEarly') !== 'yes') return;
+          sessionStorage.removeItem('sendEarly');
+          let released = false;
+          // The raw packet must not beat the connect-time history decision
+          // (the server refuses inputs until it completes), so release it on
+          // the session's first history_update action. The restored session's
+          // update goes out during the restore flush, before the restore
+          // callbacks settle, so the packet's provider call still sees the
+          // restored values.
+          $(document).on('shiny:message', ({message}) => {
+            const action = message.custom?.shinyChatMessage?.action;
+            if (released || action?.type !== 'history_update') return;
+            released = true;
+            socket.send(JSON.stringify({method: 'update', data: {
+              'chat_user_input:shinychat.userInput': {text: 'early', client_message_id: 'early'}
+            }}));
+          });
         });
       });
     "
@@ -24,10 +40,8 @@ ui <- fluidPage(
   selectInput("dataset", "Dataset", c("sales", "east")),
   textOutput("restore_count"),
   textOutput("provider_context"),
-  htmltools::tagAppendAttributes(
-    chat_ui("chat"),
-    `data-shinychat-history-transition-protocol` = "completion-v2"
-  )
+  # chat_ui() adds data-shinychat-history-transition-protocol itself.
+  chat_ui("chat")
 )
 
 server <- function(input, output, session) {
@@ -49,16 +63,17 @@ server <- function(input, output, session) {
   )
   store <- FileConversationStore$new(Sys.getenv("SHINYCHAT_HISTORY_TEST_DIR"))
   scope <- "browser-values"
-  metas <- store$list(shinychat:::conversation_partition("chat", scope))
-  shinychat:::boot_history_owner_v2(
+  # One public registration: chat_server() boots the history owner.
+  chat <- chat_server(
     "chat",
     client,
-    store,
-    scope,
-    restore_id = if (length(metas)) metas[[1]]$id,
-    correlated_input = TRUE
+    history = history_options(
+      store = store,
+      scope = scope,
+      restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "browser"),
+      title = NULL
+    )
   )
-  chat <- chat_server("chat", client, history = FALSE)
   observeEvent(chat$status(), {
     if (chat$status() == "idle" && nzchar(provider_context())) {
       dataset("east")

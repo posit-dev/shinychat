@@ -53,7 +53,7 @@ bk_displayed <- function(spy) {
   )
 }
 
-bk_file <- function(fx, id) {
+bk_file <- function(fx, id, partition = NULL) {
   files <- list.files(
     fx$dir,
     "^record\\.json$",
@@ -61,13 +61,24 @@ bk_file <- function(fx, id) {
     full.names = TRUE
   )
   files <- files[grepl(id, files, fixed = TRUE)]
+  if (!is.null(partition)) {
+    # The store lays partitions out under
+    # <dir>/<sanitize_scope(chat_id)>/<sanitize_scope(scope)>, the same
+    # path production's partition_dir() computes; a fixture re-seeded into
+    # a second partition holds a copy with the same id.
+    subpath <- file.path(
+      shinychat:::sanitize_scope(partition$chat_id),
+      shinychat:::sanitize_scope(partition$scope)
+    )
+    files <- files[grepl(subpath, files, fixed = TRUE)]
+  }
   stopifnot(length(files) == 1L)
   files
 }
 
-bk_parsed <- function(fx, id) {
+bk_parsed <- function(fx, id, partition = NULL) {
   v2_record_from_list(
-    jsonlite::fromJSON(bk_file(fx, id), simplifyVector = FALSE)
+    jsonlite::fromJSON(bk_file(fx, id, partition), simplifyVector = FALSE)
   )
 }
 
@@ -104,7 +115,6 @@ bk_produce <- function(
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) {
       list(setting = fx$setting())
     },
@@ -322,7 +332,6 @@ test_that("bookmark_pointer() snapshots the record and its leaf", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     {
       owner <- resolve_history_owner(session, "chat")
       expect_null(owner$bookmark_pointer())
@@ -365,7 +374,6 @@ test_that("an interrupted viewer never exposes a stamp pointer", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_id = fx$id,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -382,7 +390,6 @@ test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     {
       owner <- resolve_history_owner(session, "chat")
       state <- bk_stamp_state()
@@ -419,7 +426,6 @@ test_that("boot registers the stamp only under bookmarkStore = 'server'", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     session = bm$session,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -443,7 +449,6 @@ test_that("boot registers the stamp only under bookmarkStore = 'server'", {
   with_v2_chat(
     deterministic_chat(),
     store,
-    correlated_input = TRUE,
     session = unset$session,
     {
       expect_length(unset$calls$funs, 0L)
@@ -457,7 +462,6 @@ test_that("a viewer never stamps a bookmark pointer", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_id = fx$id,
     session = bm$session,
     {
@@ -483,7 +487,6 @@ test_that("restore() selects a sibling position and persists it once", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       chat$history$on_restore(function(values) {
         restored$values <<- values
@@ -515,7 +518,6 @@ test_that("restore() at the stored leaf persists nothing", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       owner <- resolve_history_owner(session, "chat")
       owner$restore(fx$id, node_id = "n_0003")
@@ -532,7 +534,6 @@ test_that("restore() refuses a missing or non-position node without writing", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       owner <- resolve_history_owner(session, "chat")
       expect_error(
@@ -570,7 +571,6 @@ test_that("an interrupted viewer selects in memory and never persists", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_id = fx$id,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -603,7 +603,6 @@ test_that("a failed publish of the moved selection fails loudly", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     {
       chat$history$on_restore(function(values) restored$values <<- values)
       owner <- resolve_history_owner(session, "chat")
@@ -757,7 +756,6 @@ test_that("D2-1 a bookmark pointer restores its node at boot in every mode", {
     with_v2_chat(
       bk_seen_client(seen),
       fx$store,
-      correlated_input = TRUE,
       restore_mode = mode,
       session = boot$session,
       {
@@ -809,6 +807,14 @@ test_that("D2-1 a bookmark pointer restores its node at boot in every mode", {
 
 test_that("D2-2 a namespaced stamp restores its node in a module", {
   fx <- bk_produce("branch", stamp = TRUE)
+  # The module boot namespaces its chat id (R4), so the fixture's record
+  # must also exist under the module's partition for the module's owner to
+  # find it. (The `puts` counter below is reset, so this copy is not part
+  # of the test's write assertions.)
+  fx$store$put(
+    conversation_partition("mod-chat", "u1"),
+    fx$store$get(conversation_partition("chat", "u1"), fx$id)
+  )
   client <- deterministic_chat(reply_for = bk_reply)
   root_session <- shiny::MockShinySession$new()
   mod_session <- root_session$makeScope("mod")
@@ -845,7 +851,6 @@ test_that("D2-2 a namespaced stamp restores its node in a module", {
       fx$store,
       scope = "u1",
       session = mod_session,
-      correlated_input = TRUE,
       restore_mode = "browser"
     )
   }
@@ -859,11 +864,20 @@ test_that("D2-2 a namespaced stamp restores its node in a module", {
       bk_displayed(spy),
       c("X", "echo: X", "B", "echo: B")
     )
-    # The restored node's turns are on the module's client.
+    # The restored node's turns are on the module's client. The fixture
+    # holds two on-disk copies of the record (the module re-seed), so read
+    # the module's partition.
     expect_identical(
       lapply(get_turns_recorded(client), v2_canonical_turn_json),
       lapply(
-        v2_resolve_turns(bk_parsed(fx, fx$id), "n_0002"),
+        v2_resolve_turns(
+          bk_parsed(
+            fx,
+            fx$id,
+            partition = conversation_partition("mod-chat", "u1")
+          ),
+          "n_0002"
+        ),
         v2_canonical_turn_json
       )
     )
@@ -886,7 +900,6 @@ test_that("D2-3 a legacy stamp opens a v1 record at its active leaf", {
     with_v2_chat(
       deterministic_chat(reply_for = bk_reply),
       fx$store,
-      correlated_input = TRUE,
       restore_mode = "none",
       session = boot$session,
       {
@@ -954,7 +967,6 @@ test_that("D2-3 a legacy stamp opens a v1 record at its active leaf", {
     with_v2_chat(
       deterministic_chat(reply_for = bk_reply),
       FileConversationStore$new(dir = dir),
-      correlated_input = TRUE,
       restore_mode = "none",
       session = reopened$session,
       {
@@ -1039,7 +1051,6 @@ test_that("D2-4 a malformed stamp fails loudly with no fallback", {
     with_v2_chat(
       fx$client,
       fx$store,
-      correlated_input = TRUE,
       restore_mode = "browser",
       session = boot$session,
       {
@@ -1107,7 +1118,6 @@ test_that("D2-4 a node that is not a position fails loudly at boot", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     session = boot$session,
     {
@@ -1263,7 +1273,6 @@ test_that("D2-4 a failed publish of the boot selection resets the chat", {
   with_v2_chat(
     deterministic_chat(reply_for = bk_reply),
     store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     session = boot$session,
     {
@@ -1326,7 +1335,6 @@ test_that("D2-4 a still-failing store never keeps the failed restore", {
       reply_for = bk_reply
     ),
     store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     session = boot$session,
     {
@@ -1380,7 +1388,6 @@ test_that("D2-5 an interrupted record opened by pointer stays a read-only view",
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     session = boot$session,
     {
@@ -1429,7 +1436,6 @@ test_that("D2-7 without a stamp the browser input still decides", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     session = boot$session,
     {
@@ -1455,7 +1461,6 @@ test_that("D2-5 a legacy stamp on an interrupted record opens the read-only view
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "none",
     session = boot$session,
     {
@@ -1473,4 +1478,28 @@ test_that("D2-5 a legacy stamp on an interrupted record opens the read-only view
       expect_identical(bk_bytes(fx, fx$id), bytes)
     }
   )
+})
+
+# --- Server bookmark state-directory cleanup -------------------------------
+
+# Moved from test-chat_history.R with delete_bookmark_state() itself
+# (7npj): the state directories a settled v2 bookmark mints are removed
+# the same way, under the Shiny appDir and a legacy bookmarkSaveDir.
+test_that("delete_bookmark_state removes Shiny appDir server bookmark state", {
+  old_app_dir <- shiny::getShinyOption("appDir", NULL)
+  old_bookmark_save_dir <- shiny::getShinyOption("bookmarkSaveDir", NULL)
+  withr::defer(shiny::shinyOptions(appDir = old_app_dir))
+  withr::defer(shiny::shinyOptions(bookmarkSaveDir = old_bookmark_save_dir))
+
+  app_dir <- withr::local_tempdir()
+  state_dir <- file.path(app_dir, "shiny_bookmarks", "state123")
+  dir.create(state_dir, recursive = TRUE)
+  writeLines("saved", file.path(state_dir, "input.rds"))
+
+  shiny::shinyOptions(appDir = app_dir)
+  shiny::shinyOptions(bookmarkSaveDir = NULL)
+
+  delete_bookmark_state("state123")
+
+  expect_false(dir.exists(state_dir))
 })

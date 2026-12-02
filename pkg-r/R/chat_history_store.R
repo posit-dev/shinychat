@@ -24,7 +24,7 @@ partition_key <- function(partition) {
 #' Abstract base class for conversation storage backends
 #'
 #' Subclass this to plug a custom persistence backend into
-#' [chat_enable_history()] via `history_options(store = )`. All methods
+#' [chat_server()] via `history_options(store = )`. All methods
 #' are partitioned by a `conversation_partition()` (chat id + owner scope);
 #' implementations should not need to know about users, sessions, or Shiny
 #' beyond that.
@@ -39,10 +39,13 @@ partition_key <- function(partition) {
 #' `created_at`, `updated_at`, and `size_bytes` (the backend's storage
 #' footprint for that conversation, e.g. on-disk bytes).
 #'
-#' `schema_version` compatibility is enforced by the framework's
-#' `HistoryController`, not by this class -- it calls `check_schema_version()`
-#' on every record it reads from a store and every record it is about to
-#' write, so a custom store doesn't need to check it itself. Records come in
+#' `schema_version` compatibility is enforced by the framework's history
+#' owner (`boot_history_owner_v2()` in `chat_history_v2.R`), not by this
+#' class -- its read gate, which lazily imports a v1-shaped record through
+#' the v1 importer (`chat_history_v1_import.R`), calls
+#' `check_schema_version()` on every record it reads from a store and every
+#' record it is about to write, so a custom store doesn't need to check it
+#' itself. Records come in
 #' two shapes: `get()` may return either a v1-shaped plain list (the
 #' framework upgrades it on read) or a detached schema-2 plain list, while
 #' `put()` only ever receives detached schema-2 plain lists -- a store never

@@ -80,3 +80,48 @@ v2_stamp_bookmark_pointer <- function(owner, stamp_key, state) {
   state$values[[stamp_key]] <- pointer
   invisible()
 }
+
+# Server bookmark state plumbing (moved from the retired v1 runtime at
+# 7npj): a bookmarked URL carries its state id as `_state_id_`, and a
+# settled state that is superseded is removed from disk under the app's
+# (or a legacy bookmarkSaveDir's) shiny_bookmarks directory.
+
+# Extract the `_state_id_` query parameter from a bookmarked URL.
+extract_state_id <- function(url) {
+  m <- regmatches(
+    url,
+    regexpr("[?&]_state_id_=([A-Za-z0-9_-]+)", url, perl = TRUE)
+  )
+  if (length(m) == 0 || !nzchar(m)) {
+    return(NULL)
+  }
+  sub("^[^=]+=", "", m)
+}
+
+# The directories a server bookmark state id may live in: the Shiny appDir's
+# shiny_bookmarks directory, plus a legacy `bookmarkSaveDir` when one is set.
+bookmark_state_paths <- function(state_id) {
+  app_dir <- shiny::getShinyOption("appDir", default = getwd())
+  paths <- file.path(app_dir, "shiny_bookmarks", state_id)
+
+  legacy_dir <- shiny::getShinyOption("bookmarkSaveDir", default = NULL)
+  if (!is.null(legacy_dir)) {
+    paths <- c(paths, file.path(legacy_dir, state_id))
+  }
+
+  unique(paths)
+}
+
+# Remove a server bookmark state directory. A malformed id is ignored: the
+# id comes from a URL parameter, so it is never trusted as a path.
+delete_bookmark_state <- function(state_id) {
+  if (!grepl("^[A-Za-z0-9_-]+$", state_id)) {
+    return(invisible())
+  }
+  for (state_path in bookmark_state_paths(state_id)) {
+    if (dir.exists(state_path)) {
+      unlink(state_path, recursive = TRUE)
+    }
+  }
+  invisible()
+}

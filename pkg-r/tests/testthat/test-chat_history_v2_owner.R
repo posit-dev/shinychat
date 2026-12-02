@@ -1,15 +1,16 @@
-# U1.1a: isolated native v2 owner capturing one exchange through the real
-# native input -> stream_async -> chat_append path with a deterministic
-# ellmer client. No file/restore and no public registration here.
+# U1.1a: the v2 owner capturing one exchange through the real public
+# registration (chat_server(history = history_options(...))) and the
+# correlated wire admission -> stream_async -> chat_append path with a
+# deterministic ellmer client.
 
-test_that("one native exchange is captured as one admission and one coherent exchange node", {
+test_that("a wire-admitted exchange is captured as one admission and one coherent exchange node", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
   client <- deterministic_chat(system_prompt = "Be terse.")
 
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     wait_for(session, function() length(store$puts) >= 2L)
 
     # The client really ran natively: user + assistant turns recorded.
@@ -79,9 +80,9 @@ test_that("a second exchange extends the exact-prefix delta chain", {
   client <- deterministic_chat()
 
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "one")
+    submit_chat_input(session, "one")
     wait_for(session, function() length(store$puts) >= 2L)
-    session$setInputs(chat_user_input = "two")
+    submit_chat_input(session, "two")
     wait_for(session, function() length(store$puts) >= 4L)
 
     record <- only_record(store, partition)
@@ -122,26 +123,6 @@ test_that("upload-mode input payloads are admitted and record only the text", {
   expect_error(v2_input_text(1L), class = "shinychat_error_invalid_input")
 })
 
-test_that("an upload-shaped list reaches admission without ending the session", {
-  skip_if_not_installed("ellmer")
-
-  store <- LoggingStore$new()
-  client <- deterministic_chat()
-
-  with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = list("typed text"))
-    wait_for(session, function() length(store$puts) >= 2L)
-
-    record <- only_record(store, partition)
-    expect_identical(record$title, "typed text")
-    expect_identical(
-      record$nodes$n_0001$input$segments[[1]]$content,
-      "typed text"
-    )
-    expect_identical(record$nodes$n_0001$status, "ok")
-  })
-})
-
 test_that("a client with prior turns records them in the root snapshot", {
   skip_if_not_installed("ellmer")
 
@@ -153,7 +134,7 @@ test_that("a client with prior turns records them in the root snapshot", {
   ))
 
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "follow up")
+    submit_chat_input(session, "follow up")
     wait_for(session, function() length(store$puts) >= 2L)
 
     record <- only_record(store, partition)
@@ -173,7 +154,7 @@ test_that("stored snapshots are detached plain lists, not the owner's record", {
   client <- deterministic_chat()
 
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "one")
+    submit_chat_input(session, "one")
     wait_for(session, function() length(store$puts) >= 2L)
 
     owner <- get_session_chat_bookmark_info(session, "chat.history-owner")
@@ -205,7 +186,7 @@ test_that("replayed input neither admits nor captures", {
     owner <- get_session_chat_bookmark_info(session, "chat.history-owner")
     expect_false(is.null(owner))
     owner$is_replaying <- TRUE
-    session$setInputs(chat_user_input = "replayed")
+    submit_chat_input(session, "replayed")
     expect_length(client$get_turns(), 0L)
 
     expect_length(store$puts, 0L)
@@ -237,36 +218,20 @@ test_that("an ambient greeting is still sent when a v2 owner is booted", {
 
   store <- LoggingStore$new()
   client <- deterministic_chat()
-  spy_messages <- NULL
 
-  shiny::testServer(
-    function(input, output, session) {
-      spy_messages <<- list()
-      session$sendCustomMessage <- function(type, message) {
-        spy_messages[[length(spy_messages) + 1L]] <<- list(
-          type = type,
-          message = message
-        )
-      }
-      chat_server(
-        "chat",
-        client,
-        greeting = "Welcome!",
-        history = FALSE,
-        session = session
-      )
-      boot_history_owner_v2(
-        "chat",
-        client,
-        store,
-        scope = "u1",
-        session = session
-      )
-    },
+  # C: through public registration the settled hook drives the greeting:
+  # nothing was restored, so the greeting shows once and is never an
+  # admitted exchange (no store puts). The restore case -- no greeting
+  # over a restored conversation -- is covered by B-6 in
+  # test-chat_history_public.R and test-greeting.R.
+  with_v2_chat(
+    client,
+    store,
+    greeting = "Welcome!",
     {
       wait_for(session, function() {
         any(vapply(
-          spy_messages,
+          spy$messages,
           function(m) {
             grepl("Welcome!", jsonlite::toJSON(m$message, auto_unbox = TRUE))
           },
@@ -320,58 +285,35 @@ test_that("boot_history_owner_v2() enforces one owner per chat and valid inputs"
           "other",
           client,
           store,
-          scope = NULL,
+          scope = 1,
           session = session
         ),
         class = "shinychat_error_invalid_input"
       )
-    }
-  )
-})
-
-
-test_that("boot_history_owner_v2() refuses a chat that already has a v1 controller", {
-  skip_if_not_installed("ellmer")
-
-  store <- InMemoryConversationStore$new()
-  client <- deterministic_chat()
-
-  shiny::testServer(
-    function(input, output, session) {
-      set_session_chat_bookmark_info(
-        session,
-        "chat.history-controller",
-        new.env()
+      # `scope = NULL` (and a function) defers the partition (R3) instead of
+      # erroring, so the boot stays valid while the scope is unresolved.
+      boot_history_owner_v2(
+        "deferred",
+        client,
+        store,
+        scope = NULL,
+        session = session
       )
-    },
-    {
-      expect_error(
-        boot_history_owner_v2(
-          "chat",
-          client,
-          store,
-          scope = "u1",
-          session = session
-        ),
-        class = "shinychat_error_owner_exists"
+      expect_null(
+        resolve_history_owner(session, "deferred")$partition
       )
     }
   )
 })
 
-test_that("v1 owner resolution is unchanged when no v2 owner is booted", {
-  skip_if_not_installed("ellmer")
 
+# The v1 controller fallback is gone (7npj): with no owner booted the
+# resolver returns NULL.
+test_that("resolve_history_owner() returns NULL with no owner booted", {
   shiny::testServer(
     function(input, output, session) {},
     {
       expect_null(resolve_history_owner(session, "chat"))
-      v1 <- new.env()
-      set_session_chat_bookmark_info(session, "chat.history-controller", v1)
-      expect_identical(resolve_history_owner(session, "chat"), v1)
-      v2 <- new.env()
-      set_session_chat_bookmark_info(session, "chat.history-owner", v2)
-      expect_identical(resolve_history_owner(session, "chat"), v2)
     }
   )
 })
@@ -452,7 +394,7 @@ test_that("native capture restores display and ellmer context from a fresh file 
   ))
 
   with_v2_chat(client, writer, {
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     owner <- resolve_history_owner(session, "chat")
     wait_for(session, function() {
       identical(owner$record@nodes$n_0001@checkpoint, "valid")
@@ -515,7 +457,7 @@ test_that("a failed pre-commit capture does not publish correlated user input", 
   error <- simpleError("capture failed")
   notifications <- list()
   test_env <- environment()
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     local_mocked_bindings(
       v2_detach_record = function(...) stop(error),
       notify_error = function(title, condition) {
@@ -568,7 +510,7 @@ test_that("a post-commit store failure still acknowledges ordinary input exactly
     inherit = InMemoryConversationStore,
     public = list(put = function(partition, record) stop("store unavailable"))
   )$new()
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     spy$messages <- list()
     expect_warning(
       value <- user_input_contents(
@@ -606,23 +548,37 @@ test_that("ordinary input distinguishes rejected sends from committed save failu
   tail <- promises::promise(function(resolve, reject) release <<- resolve)
   client <- deterministic_chat(tail_for = function(seq) tail)
   with_v2_chat(client, store, {
+    # C: re-expressed through the correlated wire admission path
+    # (user_input_contents / admit_wire_input): a post-commit store
+    # failure is acknowledged (input_received) with the save warning; the
+    # next send is refused before commit (input_rejected) with the send
+    # warning, and the live record is left untouched.
+    spy$messages <- list()
     expect_warning(
-      session$setInputs(chat_user_input = "committed"),
+      submit_chat_input(session, "committed", client_message_id = "committed"),
       "Could not save conversation"
     )
     owner <- resolve_history_owner(session, "chat")
     expect_identical(owner$record@active_leaf, "n_0001")
+    admission_actions <- function(spy) {
+      Filter(
+        function(a) a$type %in% c("input_received", "input_rejected"),
+        wire_actions(spy)
+      )
+    }
+    expect_identical(
+      admission_actions(spy),
+      list(list(type = "input_received", id = "committed"))
+    )
     spy$messages <- list()
     expect_warning(
-      session$setInputs(chat_user_input = "rejected"),
+      submit_chat_input(session, "rejected", client_message_id = "rejected"),
       "Could not send message"
     )
-    expect_true(any(vapply(
-      wire_actions(spy),
-      identical,
-      logical(1),
-      list(type = "remove_loading")
-    )))
+    expect_identical(
+      admission_actions(spy),
+      list(list(type = "input_rejected", id = "rejected"))
+    )
     expect_identical(owner$record@active_leaf, "n_0001")
     expect_length(store$list(partition), 0L)
     release("tail")
@@ -632,7 +588,7 @@ test_that("ordinary input distinguishes rejected sends from committed save failu
 
 test_that("echoed slash dispatches only after correlated admission", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     calls <- list()
     chat$slash_command("echo", "Echo", function(content) {
       calls[[length(calls) + 1L]] <<- list(
@@ -687,7 +643,7 @@ test_that("echoed slash dispatches only after correlated admission", {
 
 test_that("the browser can turn off echo without suppressing slash dispatch", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     calls <- character()
     chat$slash_command("echo", "Echo", function(content) {
       calls <<- c(calls, content@user_text)
@@ -715,19 +671,30 @@ test_that("cancellation revokes a suspended stream before its next send", {
   })
   store <- LoggingStore$new()
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "held")
+    submit_chat_input(session, "held")
     wait_for(session, function() any(grepl("echo: held", unlist(spy$messages))))
     expect_length(store$puts, 1L)
     session$setInputs(chat_cancel = 1L)
     chat_clear("chat", session = session)
+    # C: through the wire admission path the refused send reports
+    # input_rejected with the send warning (no unbound remove_loading).
+    spy$messages <- list()
     expect_warning(
-      session$setInputs(chat_user_input = "unresolved source"),
+      user_input_contents(
+        list(text = "unresolved source", client_message_id = "unresolved"),
+        session,
+        "chat_user_input"
+      ),
       "Could not send message"
+    )
+    expect_identical(
+      wire_actions(spy),
+      list(list(type = "input_rejected", id = "unresolved"))
     )
     expect_length(client$get_turns(), 2L)
     expect_error(
       shiny::isolate(chat$clear()),
-      "while a response is still being generated"
+      "conversation history enabled"
     )
     release("late chunk")
     wait_for(session, function() {
@@ -735,8 +702,11 @@ test_that("cancellation revokes a suspended stream before its next send", {
     })
     expect_false(any(grepl("late chunk", unlist(spy$messages))))
     expect_length(store$puts, 1L)
-    shiny::isolate(chat$clear())
-    session$setInputs(chat_user_input = "fresh")
+    # C: discarding the cancelled draft goes through New chat (clear()
+    # refuses whenever history is on, B); the cancelled pending exchange
+    # is never saved as a new conversation's record.
+    shiny::isolate(chat$new_chat())
+    submit_chat_input(session, "fresh")
     wait_for(session, function() length(store$puts) == 3L)
     expect_true(any(grepl("fresh tail", unlist(spy$messages))))
     expect_false(identical(store$puts[[1]]$id, store$puts[[3]]$id))
@@ -758,7 +728,7 @@ test_that("failed terminal values capture retains the terminal model frame", {
       }
       list(selection = "initial")
     })
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     path <- list.files(
       dir,
       "^record\\.json$",
@@ -790,9 +760,19 @@ test_that("failed terminal values capture retains the terminal model frame", {
       wire_actions(spy)
     )
     expect_identical(tail(metadata, 1L)[[1]]$data[["0"]]$parent_editable, TRUE)
+    # C: the wire path reports the refused continuation as input_rejected.
+    spy$messages <- list()
     expect_warning(
-      session$setInputs(chat_user_input = "not a valid parent"),
+      user_input_contents(
+        list(text = "not a valid parent", client_message_id = "invalid-parent"),
+        session,
+        "chat_user_input"
+      ),
       "Could not send message"
+    )
+    expect_identical(
+      wire_actions(spy),
+      list(list(type = "input_rejected", id = "invalid-parent"))
     )
     expect_length(client$get_turns(), 2L)
     expect_identical(read_record(), record)
@@ -814,7 +794,7 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
       list(position = calls)
     })
     expect_warning(
-      session$setInputs(chat_user_input = "first"),
+      submit_chat_input(session, "first"),
       "Could not capture starting conversation state"
     )
     wait_for(session, function() length(store$puts) >= 3L)
@@ -842,7 +822,7 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
         error_message = NULL
       )
     )
-    session$setInputs(chat_user_input = "next")
+    submit_chat_input(session, "next")
     wait_for(session, function() length(store$puts) >= 6L)
     expect_identical(store$puts[[6]]$nodes$n_0002$checkpoint, "valid")
   })
@@ -893,11 +873,11 @@ test_that("a failed root recapture preserves the saved pair and a later recaptur
       })
       if (fail) {
         expect_warning(
-          session$setInputs(chat_user_input = "hello"),
+          submit_chat_input(session, "hello"),
           "Could not capture starting"
         )
       } else {
-        session$setInputs(chat_user_input = "hello")
+        submit_chat_input(session, "hello")
       }
       wait_for(session, function() {
         identical(shiny::isolate(chat$status()), "idle")
@@ -933,7 +913,7 @@ test_that("the next provider distinguishes explicit prompt clear from absence", 
   for (prompt in list("", NULL)) {
     store <- LoggingStore$new()
     with_v2_chat(deterministic_chat(system_prompt = prompt), store, {
-      session$setInputs(chat_user_input = "first")
+      submit_chat_input(session, "first")
       wait_for(session, function() length(store$puts) == 2L)
     })
     saved <- store$puts[[2]]
@@ -951,7 +931,7 @@ test_that("the next provider distinguishes explicit prompt clear from absence", 
     )
     with_v2_chat(fresh, store, restore_id = saved$id, {
       expect_length(seen, 0L)
-      session$setInputs(chat_user_input = "second")
+      submit_chat_input(session, "second")
       wait_for(session, function() length(store$puts) == 4L)
       expect_identical(
         seen,
@@ -975,7 +955,7 @@ test_that("an owned provider error remains visible and records a valid checkpoin
     tail_for = function(seq) stop("provider failed")
   )
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     expect_warning(
       expect_warning(
         wait_for(session, function() length(store$puts) == 2L),
@@ -997,7 +977,7 @@ test_that("an owned provider error remains visible and records a valid checkpoin
     expect_false(grepl("provider failed", jsonlite::toJSON(record)))
     # The turns the client holds are the checkpoint, so the chat continues.
     expect_length(record$nodes$n_0001$state[["shinychat:turns"]]$data, 2L)
-    session$setInputs(chat_user_input = "next")
+    submit_chat_input(session, "next")
     expect_warning(
       expect_warning(
         wait_for(session, function() length(store$puts) == 4L),
@@ -1015,7 +995,7 @@ test_that("an unowned UI append cannot settle an ordinary exchange", {
   client <- deterministic_chat(tail_for = function(seq) tail)
   store <- LoggingStore$new()
   with_v2_chat(client, store, {
-    session$setInputs(chat_user_input = "question")
+    submit_chat_input(session, "question")
     wait_for(session, function() {
       any(grepl("echo: question", unlist(spy$messages)))
     })
@@ -1040,7 +1020,7 @@ test_that("slash handler return cannot settle claimed streams or known deferred 
     pending <- promises::promise(function(resolve, reject) release <<- resolve)
     client <- deterministic_chat(tail_for = function(seq) pending)
     store <- LoggingStore$new()
-    with_v2_chat(client, store, correlated_input = TRUE, {
+    with_v2_chat(client, store, {
       chat$slash_command("deferred", "Deferred work", function() {
         switch(
           mode,
@@ -1080,7 +1060,7 @@ test_that("disconnect saves only a client descended from the live checkpoint", {
   client <- deterministic_chat(system_prompt = "Original prompt")
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    session$setInputs(chat_user_input = "original input")
+    submit_chat_input(session, "original input")
     wait_for(session, function() length(store$puts) == 2L)
 
     client$set_system_prompt("Attached edit")
@@ -1105,7 +1085,7 @@ test_that("disconnect saves only a client descended from the live checkpoint", {
     expect_length(store$puts, 3L)
     expect_identical(store$get(partition, saved$id), saved)
 
-    session$setInputs(chat_user_input = "new checkpoint")
+    submit_chat_input(session, "new checkpoint")
     wait_for(session, function() length(store$puts) == 5L)
     synced$set_system_prompt("New attached edit")
     expect_true(owner$save_on_disconnect())
@@ -1133,7 +1113,7 @@ test_that("a revoked slash swap cannot attach to another owner's same-numbered e
   target <- deterministic_chat(system_prompt = "Replacement prompt")
   store <- LoggingStore$new()
   next_store <- LoggingStore$new()
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     chat$slash_command("held", "Hold a slash stream", function() {
       result <- chat$append(client$stream_async("stale input"))
       promises::then(result, function(value) old_done <<- TRUE)
@@ -1160,7 +1140,10 @@ test_that("a revoked slash swap cannot attach to another owner's same-numbered e
       scope = "replacement-owner",
       session = session
     )
-    session$setInputs(chat_user_input = "fresh input")
+    # The replacement owner admits input at wire ingress, like the public
+    # registration it replaced, so the input goes through the harness
+    # admission instead of a raw setInputs on the native input.
+    submit_chat_input(session, "fresh input")
     wait_for(session, function() {
       any(grepl("echo: fresh input", unlist(spy$messages)))
     })
@@ -1203,7 +1186,7 @@ test_that("a client request during terminal persistence supersedes a held slash 
       super$put(partition, record)
     })
   )$new()
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     on_terminal_put <<- function() {
       shiny::isolate(chat$set_client(latest))
       expect_identical(chat$client, client)
@@ -1288,7 +1271,7 @@ test_that("terminal publication precedes reactive values settlement", {
       events <<- c(events, paste("capture", selection))
       list(dataset = selection)
     })
-    session$setInputs(chat_user_input = "use east")
+    submit_chat_input(session, "use east")
     wait_for(session, function() length(store$puts) >= 3L)
     expect_identical(
       events,
@@ -1323,7 +1306,7 @@ test_that("values JSON retains fractional precision", {
   store <- FileConversationStore$new(withr::local_tempdir())
   with_v2_chat(deterministic_chat(), store, {
     chat$history$on_save(function(values) x)
-    session$setInputs(chat_user_input = "precision")
+    submit_chat_input(session, "precision")
     wait_for(session, function() {
       ids <- store$list(partition)
       length(ids) &&
@@ -1370,7 +1353,7 @@ test_that("restore failure keeps the model and file and refuses correlated input
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir)
   with_v2_chat(deterministic_chat(), store, {
-    session$setInputs(chat_user_input = "saved exchange")
+    submit_chat_input(session, "saved exchange")
     wait_for(session, function() {
       ids <- store$list(partition)
       length(ids) &&
@@ -1392,7 +1375,7 @@ test_that("restore failure keeps the model and file and refuses correlated input
   client <- deterministic_chat(reply_for = function(...) {
     stop("provider must not run")
   })
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     observed <- character()
     chat$history$on_restore(function(values) {
@@ -1507,10 +1490,10 @@ test_that("a failed later admission capture warns and still settles", {
       }
       list(dataset = "sales")
     })
-    session$setInputs(chat_user_input = "first")
+    submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
     expect_warning(
-      session$setInputs(chat_user_input = "second"),
+      submit_chat_input(session, "second"),
       "Could not capture conversation values at admission"
     )
     expect_null(store$puts[[4]]$nodes$n_0002$state[["shinychat:values"]])
@@ -1523,7 +1506,7 @@ test_that("a failed later admission capture warns and still settles", {
 
 test_that("wire admission round-trips filtered attachments", {
   store <- FileConversationStore$new(dir = withr::local_tempdir())
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     attachment <- list(
       mime = "text/plain",
@@ -1556,7 +1539,7 @@ test_that("wire admission round-trips filtered attachments", {
 test_that("post-staging refusal conditions do not reject held edits", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     session$flushReact()
     owner$on_user_input("original")
@@ -1585,7 +1568,7 @@ test_that("post-staging refusal conditions do not reject held edits", {
 
 test_that("edit requests before admission are refused and completed", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+  with_v2_chat(deterministic_chat(), store, {
     session$flushReact()
     spy$messages <- list()
     expect_warning(
@@ -1613,35 +1596,36 @@ test_that("edit requests before admission are refused and completed", {
   })
 })
 
-test_that("native and correlated wire decoding persist the same attachments", {
+test_that("correlated wire decoding persists attachments", {
+  # C: the public registration admits input only through the correlated
+  # wire path, so the old native-vs-correlated comparison collapses to
+  # the correlated case (its uncorrelated twin is deleted).
   attachment <- list(
     mime = "text/plain",
     data_url = "data:text/plain;base64,YQ==",
     name = "file.txt",
     size = 1L
   )
-  for (correlated in c(FALSE, TRUE)) {
-    store <- LoggingStore$new()
-    client <- deterministic_chat(reply_for = function(prompt, seq) prompt[[1]])
-    with_v2_chat(client, store, correlated_input = correlated, {
-      value <- user_input_contents(
-        list(
-          text = "original",
-          attachments = list(attachment),
-          client_message_id = "file"
-        ),
-        session,
-        "chat_user_input"
-      )
-      expect_s3_class(value[[2]], "ellmer::ContentDocument")
-      session$setInputs(chat_user_input = value)
-      wait_for(session, function() length(store$puts) == 2L)
-      expect_identical(
-        store$puts[[1]]$nodes$n_0001$input$attachments,
-        list(attachment)
-      )
-    })
-  }
+  store <- LoggingStore$new()
+  client <- deterministic_chat(reply_for = function(prompt, seq) prompt[[1]])
+  with_v2_chat(client, store, {
+    value <- user_input_contents(
+      list(
+        text = "original",
+        attachments = list(attachment),
+        client_message_id = "file"
+      ),
+      session,
+      "chat_user_input"
+    )
+    expect_s3_class(value[[2]], "ellmer::ContentDocument")
+    session$setInputs(chat_user_input = value)
+    wait_for(session, function() length(store$puts) == 2L)
+    expect_identical(
+      store$puts[[1]]$nodes$n_0001$input$attachments,
+      list(attachment)
+    )
+  })
 })
 
 test_that("terminal app settlement blocks destructive transitions", {
@@ -1669,4 +1653,103 @@ test_that("terminal app settlement blocks destructive transitions", {
     owner$new_chat()
     expect_null(owner$record)
   })
+})
+
+# --- chat_history_on_response(): the stream-completion capture seam --------
+#
+# The seam moved from the retired v1 runtime to chat_history_v2.R (7npj).
+# With no ownership the stream passes through untouched; with ownership the
+# v2 owner captures the completed exchange, a capture failure notifies the
+# user without failing the stream, and a stream error propagates without
+# capturing or notifying.
+
+capture_owner <- function(on_response, is_replaying = FALSE) {
+  list(is_replaying = is_replaying, on_response = on_response)
+}
+
+test_that("chat_history_on_response() captures through the ownership and passes through its value", {
+  captured <- NULL
+  notified <- NULL
+  testthat::local_mocked_bindings(
+    notify_error = function(prefix, e) notified <<- prefix
+  )
+  ownership <- list(
+    owner = capture_owner(function(ownership) captured <<- ownership),
+    current = function() TRUE
+  )
+
+  p <- chat_history_on_response(
+    "chat",
+    promises::promise_resolve("stream-value"),
+    ownership = ownership
+  )
+  expect_equal(sync(p), "stream-value")
+  expect_identical(captured, ownership)
+  expect_null(notified)
+})
+
+test_that("chat_history_on_response() skips a stale ownership without capturing", {
+  captured <- FALSE
+  ownership <- list(
+    owner = capture_owner(function(ownership) captured <<- TRUE),
+    current = function() FALSE
+  )
+
+  p <- chat_history_on_response(
+    "chat",
+    promises::promise_resolve("stream-value"),
+    ownership = ownership
+  )
+  expect_equal(sync(p), "stream-value")
+  expect_false(captured)
+})
+
+test_that("chat_history_on_response() resolves with the stream value when saving fails", {
+  notified <- NULL
+  testthat::local_mocked_bindings(
+    notify_error = function(prefix, e) notified <<- prefix
+  )
+  ownership <- list(
+    owner = capture_owner(function(ownership) {
+      stop("simulated save failure")
+    }),
+    current = function() TRUE
+  )
+
+  p <- chat_history_on_response(
+    "chat",
+    promises::promise_resolve("stream-value"),
+    ownership = ownership
+  )
+  expect_equal(sync(p), "stream-value")
+  expect_equal(notified, "Could not save conversation")
+})
+
+test_that("chat_history_on_response() propagates stream errors without saving or notifying", {
+  notified <- NULL
+  captured <- FALSE
+  testthat::local_mocked_bindings(
+    notify_error = function(prefix, e) notified <<- prefix
+  )
+  ownership <- list(
+    owner = capture_owner(function(ownership) captured <<- TRUE),
+    current = function() TRUE
+  )
+
+  p <- chat_history_on_response(
+    "chat",
+    promises::promise_reject("model exploded"),
+    ownership = ownership
+  )
+  expect_error(sync(p), "model exploded")
+  expect_false(captured)
+  expect_null(notified)
+})
+
+test_that("chat_history_on_response() returns an unowned stream unchanged", {
+  p <- chat_history_on_response(
+    "chat",
+    promises::promise_resolve("stream-value")
+  )
+  expect_equal(sync(p), "stream-value")
 })

@@ -64,7 +64,8 @@
 #' ui <- page_fillable(
 #'   chat_ui(
 #'     "chat",
-#'     greeting = chat_greeting("## Welcome!\n\nHow can I help you today?")
+#'     greeting = chat_greeting("## Welcome!\n\nHow can I help you today?"),
+#'     history = FALSE
 #'   )
 #' )
 #'
@@ -318,7 +319,7 @@ chat_greeting <- function(
 #' library(shinychat)
 #'
 #' ui <- page_fillable(
-#'   chat_ui("chat", fill = TRUE)
+#'   chat_ui("chat", fill = TRUE, history = FALSE)
 #' )
 #'
 #' server <- function(input, output, session) {
@@ -433,6 +434,11 @@ chat_greeting <- function(
 #'   and [chat_drawer()] supplies its initial configuration.
 #' @param show_history Whether to show the built-in history selector. Defaults
 #'   to `TRUE`; setting it to `FALSE` only hides its presentation.
+#' @param history Whether a history-enabled [chat_server()] will drive this
+#'   chat. When `TRUE` (the default), the message box stays locked until the
+#'   server says history is ready. Use `FALSE` when you write the chat loop
+#'   yourself with `observeEvent(input$<id>_user_input)` and [chat_append()].
+#'   `show_history` stays as is: it only controls the drawer button.
 #' @param tool_grouping Controls how tool calls are grouped together in the
 #'   compact activity rows:
 #'   * `"tool"` (default): calls to the *same* tool within a turn's contiguous
@@ -469,6 +475,7 @@ chat_ui <- function(
   footer = NULL,
   toolbar_input = NULL,
   show_history = TRUE,
+  history = TRUE,
   show_thinking_after_s = 0,
   width = "min(clamp(680px, 50vw, 760px), 100%)",
   height = "auto",
@@ -505,6 +512,12 @@ chat_ui <- function(
     )
   }
   chat_validate_boolean(show_history, "show_history")
+  if (!rlang::is_bool(history)) {
+    rlang::abort(
+      "`history` must be `TRUE` or `FALSE`.",
+      class = "shinychat_error_invalid_input"
+    )
+  }
   drawer <- normalize_chat_drawer(drawer)
   # `NULL` (the default) means no assistant icon; `TRUE` opts back into the
   # built-in robot icon (see `resolve_icon_attr()`).
@@ -693,6 +706,9 @@ chat_ui <- function(
         format(show_thinking_after_s, scientific = FALSE)
       },
       `show-history` = if (!show_history) "false",
+      `data-shinychat-history-transition-protocol` = if (isTRUE(history)) {
+        "completion-v2"
+      },
       `allow-attachments` = attachment_attrs$allow,
       `attachment-accept` = attachment_attrs$accept,
       `max-attachment-size` = max_attachment_size,
@@ -938,7 +954,7 @@ resolve_aside_favicon <- function() {
 #' })
 #'
 #' ui <- page_fillable(
-#'   chat_ui("chat", fill = TRUE)
+#'   chat_ui("chat", fill = TRUE, history = FALSE)
 #' )
 #'
 #' server <- function(input, output, session) {
@@ -1411,7 +1427,7 @@ initial_message_payload <- function(msg, icon_attr) {
 #' })
 #'
 #' ui <- page_fillable(
-#'   chat_ui("chat", fill = TRUE)
+#'   chat_ui("chat", fill = TRUE, history = FALSE)
 #' )
 #'
 #' server <- function(input, output, session) {
@@ -1883,7 +1899,7 @@ chat_get_greeting <- function(id, session = getDefaultReactiveDomain()) {
 #' library(shinychat)
 #'
 #' # Static greeting set from the server
-#' ui <- page_fillable(chat_ui("chat"))
+#' ui <- page_fillable(chat_ui("chat", history = FALSE))
 #'
 #' server <- function(input, output, session) {
 #'   chat_set_greeting("chat", "## Welcome!\n\nHow can I help you today?")
@@ -1909,7 +1925,7 @@ chat_get_greeting <- function(id, session = getDefaultReactiveDomain()) {
 #'   }
 #' })
 #'
-#' ui <- page_fillable(chat_ui("chat"))
+#' ui <- page_fillable(chat_ui("chat", history = FALSE))
 #'
 #' server <- function(input, output, session) {
 #'   chat_set_greeting("chat", chat_greeting(greeting_generator()))
@@ -1927,7 +1943,7 @@ chat_get_greeting <- function(id, session = getDefaultReactiveDomain()) {
 #' library(shinychat)
 #'
 #' # LLM-generated greeting using greeting_requested
-#' ui <- page_fillable(chat_ui("chat"))
+#' ui <- page_fillable(chat_ui("chat", history = FALSE))
 #'
 #' server <- function(input, output, session) {
 #'   chat_client <- ellmer::chat_openai(model = "gpt-4o")
@@ -1954,7 +1970,7 @@ chat_get_greeting <- function(id, session = getDefaultReactiveDomain()) {
 #'
 #' # Regenerate pattern: chat_clear(greeting = TRUE) triggers greeting_requested
 #' ui <- page_fillable(
-#'   chat_ui("chat"),
+#'   chat_ui("chat", history = FALSE),
 #'   actionButton("regenerate", "New greeting")
 #' )
 #'
@@ -2175,7 +2191,7 @@ rlang::on_load(
 #' library(bslib)
 #'
 #' ui <- page_fillable(
-#'   chat_ui("chat", fill = TRUE),
+#'   chat_ui("chat", fill = TRUE, history = FALSE),
 #'   actionButton("clear", "Clear chat")
 #' )
 #'
@@ -2200,7 +2216,7 @@ rlang::on_load(
 #'
 #' # Regenerate greeting on clear
 #' ui <- page_fillable(
-#'   chat_ui("chat"),
+#'   chat_ui("chat", history = FALSE),
 #'   actionButton("new_chat", "New chat")
 #' )
 #'
@@ -2260,7 +2276,7 @@ chat_clear <- function(
 #' library(shinychat)
 #'
 #' ui <- page_fillable(
-#'   chat_ui("chat"),
+#'   chat_ui("chat", history = FALSE),
 #'   layout_columns(
 #'     fill = FALSE,
 #'     actionButton("update_placeholder", "Update placeholder"),

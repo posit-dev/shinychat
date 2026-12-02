@@ -29,8 +29,32 @@ store_file_snapshot <- function(path) {
   snapshot
 }
 
+# A v1-shaped record as a plain-list literal, replacing the
+# new_conversation_record() helper deleted with the v1 runtime (7npj):
+# every field a v1 record carries, with a fresh id and timestamp pair.
+store_v1_record <- function(
+  title,
+  id = new_conversation_id(),
+  now = utcnow_iso()
+) {
+  list(
+    schema_version = 1L,
+    id = id,
+    title = title,
+    title_source = NULL,
+    response_count = 0L,
+    created_at = now,
+    updated_at = now,
+    client_info = list(),
+    nodes = list(),
+    current_leaf = NULL,
+    values = list(),
+    bookmark_state_id = NULL
+  )
+}
+
 store_test_record <- function() {
-  rec <- new_conversation_record("rollback")
+  rec <- store_v1_record("rollback")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),
@@ -57,7 +81,7 @@ store_test_record_add_node <- function(rec) {
 
 test_that("InMemoryConversationStore: put and get", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   store$put(part(), rec)
 
   result <- store$get(part(), rec$id)
@@ -79,7 +103,7 @@ test_that("InMemoryConversationStore handles recorded HTML widgets", {
   recorded_turn <- ellmer::contents_record(
     ellmer::UserTurn(contents = list(tool_result))
   )
-  rec <- new_conversation_record("Map")
+  rec <- store_v1_record("Map")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -102,9 +126,9 @@ test_that("InMemoryConversationStore handles recorded HTML widgets", {
 
 test_that("InMemoryConversationStore: list returns newest first", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -118,9 +142,9 @@ test_that("InMemoryConversationStore: list returns newest first", {
 
 test_that("InMemoryConversationStore: update does not reorder list", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -136,7 +160,7 @@ test_that("InMemoryConversationStore: update does not reorder list", {
 
 test_that("InMemoryConversationStore: delete removes conversation", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   store$delete(part(), rec$id)
 
@@ -151,7 +175,7 @@ test_that("InMemoryConversationStore: get returns NULL for missing", {
 
 test_that("InMemoryConversationStore: scopes are isolated", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(scope = "user1"), rec)
 
   expect_null(store$get(part(scope = "user2"), rec$id))
@@ -162,7 +186,7 @@ test_that("InMemoryConversationStore partitions by chat id with same scope", {
   store <- InMemoryConversationStore$new()
   chat_a <- conversation_partition("chat-a", "browser-1")
   chat_b <- conversation_partition("chat-b", "browser-1")
-  rec <- new_conversation_record("private to chat a")
+  rec <- store_v1_record("private to chat a")
 
   store$put(chat_a, rec)
 
@@ -175,7 +199,7 @@ test_that("InMemoryConversationStore partition keys avoid delimiter collisions",
   store <- InMemoryConversationStore$new()
   partition_a <- conversation_partition("a", "b\rc")
   partition_b <- conversation_partition("a\rb", "c")
-  rec <- new_conversation_record("private to a")
+  rec <- store_v1_record("private to a")
 
   store$put(partition_a, rec)
 
@@ -239,8 +263,8 @@ test_that("resolve_store('memory') returns a fresh memory store", {
 
 test_that("ConversationStore: search filters by title", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("Penguin analysis")
-  rec2 <- new_conversation_record("Weather data")
+  rec1 <- store_v1_record("Penguin analysis")
+  rec2 <- store_v1_record("Weather data")
   store$put(part(), rec1)
   store$put(part(), rec2)
 
@@ -251,7 +275,7 @@ test_that("ConversationStore: search filters by title", {
 
 test_that("InMemoryConversationStore: list does not reserialize on repeat calls", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("t")
+  rec <- store_v1_record("t")
   store$put(part(), rec)
   store$list(part()) # warm cache
 
@@ -272,11 +296,11 @@ test_that("InMemoryConversationStore: list does not reserialize on repeat calls"
 test_that("InMemoryConversationStore: put updates warm cache", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  a <- new_conversation_record("first")
+  a <- store_v1_record("first")
   store$put(part(), a)
   store$list(part()) # warm
 
-  b <- new_conversation_record("second")
+  b <- store_v1_record("second")
   store$put(part(), b)
 
   cache <- store$.__enclos_env__$private$meta_cache[[key]]
@@ -286,7 +310,7 @@ test_that("InMemoryConversationStore: put updates warm cache", {
 test_that("InMemoryConversationStore: put does not create cache for cold scope", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  rec <- new_conversation_record("cold")
+  rec <- store_v1_record("cold")
   store$put(part(), rec)
   expect_null(store$.__enclos_env__$private$meta_cache[[key]])
 })
@@ -294,7 +318,7 @@ test_that("InMemoryConversationStore: put does not create cache for cold scope",
 test_that("InMemoryConversationStore: delete updates warm cache", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  rec <- new_conversation_record("t")
+  rec <- store_v1_record("t")
   store$put(part(), rec)
   store$list(part()) # warm
   store$delete(part(), rec$id)
@@ -305,7 +329,7 @@ test_that("InMemoryConversationStore: delete updates warm cache", {
 test_that("FileConversationStore: put and get round-trip via JSON", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   store$put(part(), rec)
 
   result <- store$get(part(), rec$id)
@@ -317,7 +341,7 @@ test_that("FileConversationStore: put and get round-trip via JSON", {
 test_that("FileConversationStore: response_count round-trips via JSON", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   rec$response_count <- 2L
   store$put(part(), rec)
 
@@ -329,7 +353,7 @@ test_that("FileConversationStore preserves recorded turn types", {
   skip_if_not_installed("ellmer")
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   recorded <- ellmer::contents_record(
     ellmer::AssistantTurn(
       contents = list(ellmer::ContentText("hello")),
@@ -365,7 +389,7 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
       json = list(1, "two")
     )
   )
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -394,8 +418,11 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
 
   result <- FileConversationStore$new(dir = dir)$get(part(), rec$id)
 
+  # The record's path is the linear n_0001 -> n_0002 chain, so its turns
+  # round-trip in path order (the deleted v1 path-flattening helper
+  # produced exactly this).
   expect_identical(
-    record_path_turns(result),
+    c(result$nodes$n_0001$turns, result$nodes$n_0002$turns),
     list(first_turn, second_turn)
   )
 })
@@ -403,7 +430,7 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
 test_that("FileConversationStore: files are written to disk", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Persisted")
+  rec <- store_v1_record("Persisted")
   store$put(part(), rec)
 
   chat_dir <- list.dirs(dir, recursive = FALSE)
@@ -420,7 +447,7 @@ test_that("FileConversationStore partitions by chat id on disk", {
   store <- FileConversationStore$new(dir = dir)
   chat_a <- conversation_partition("chat-a", "browser-1")
   chat_b <- conversation_partition("chat-b", "browser-1")
-  rec <- new_conversation_record("private to chat a")
+  rec <- store_v1_record("private to chat a")
 
   store$put(chat_a, rec)
 
@@ -433,7 +460,7 @@ test_that("FileConversationStore partitions by chat id on disk", {
 test_that("FileConversationStore: put errors when atomic rename fails", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Persisted")
+  rec <- store_v1_record("Persisted")
 
   partition <- part()
   # Warm the store's write-state cache and create a real record.json first,
@@ -621,9 +648,9 @@ test_that("FileConversationStore: get() miss after an external delete refreshes 
 test_that("FileConversationStore: list returns newest first, stable after update", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -640,7 +667,7 @@ test_that("FileConversationStore: list returns newest first, stable after update
 test_that("FileConversationStore: delete removes file", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("To delete")
+  rec <- store_v1_record("To delete")
   store$put(part(), rec)
   store$delete(part(), rec$id)
 
@@ -658,12 +685,12 @@ test_that("FileConversationStore: total_size grows with put", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   size1 <- store$total_size(part())
   expect_gt(size1, 0)
 
-  rec2 <- new_conversation_record("Test2")
+  rec2 <- store_v1_record("Test2")
   store$put(part(), rec2)
   expect_gt(store$total_size(part()), size1)
 })
@@ -672,8 +699,8 @@ test_that("FileConversationStore: total_size shrinks with delete", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec1 <- new_conversation_record("A")
-  rec2 <- new_conversation_record("B")
+  rec1 <- store_v1_record("A")
+  rec2 <- store_v1_record("B")
   store$put(part(), rec1)
   store$put(part(), rec2)
   total <- store$total_size(part())
@@ -690,12 +717,12 @@ test_that("InMemoryConversationStore: total_size is 0 for missing scope", {
 test_that("InMemoryConversationStore: total_size grows with put", {
   store <- InMemoryConversationStore$new()
 
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   size1 <- store$total_size(part())
   expect_gt(size1, 0)
 
-  rec2 <- new_conversation_record("Test2")
+  rec2 <- store_v1_record("Test2")
   store$put(part(), rec2)
   expect_gt(store$total_size(part()), size1)
 })
@@ -703,8 +730,8 @@ test_that("InMemoryConversationStore: total_size grows with put", {
 test_that("InMemoryConversationStore: total_size shrinks with delete", {
   store <- InMemoryConversationStore$new()
 
-  rec1 <- new_conversation_record("A")
-  rec2 <- new_conversation_record("B")
+  rec1 <- store_v1_record("A")
+  rec2 <- store_v1_record("B")
   store$put(part(), rec1)
   store$put(part(), rec2)
   total <- store$total_size(part())
@@ -717,7 +744,7 @@ test_that("FileConversationStore persists turns and ui across multiple put()s wi
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -798,7 +825,7 @@ test_that("FileConversationStore re-appends a node's ui when it grows across sav
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -841,7 +868,7 @@ test_that("FileConversationStore re-appends a node's ui when it grows across sav
 test_that("store fixture matrix: doubles round-trip", {
   case <- store_fixture_case("doubles_round_trip")
   store <- FileConversationStore$new(dir = withr::local_tempdir())
-  rec <- new_conversation_record("doubles")
+  rec <- store_v1_record("doubles")
   rec$values <- list(pi = case$value)
 
   store$put(part(), rec)
@@ -867,7 +894,7 @@ test_that("store fixture matrix: unreplayable turn value persists", {
   case <- store_fixture_case("unreplayable_turn_value")
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("opaque turn")
+  rec <- store_v1_record("opaque turn")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),
@@ -1011,7 +1038,7 @@ test_that("FileConversationStore preserves schema_version and children on round 
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -1050,7 +1077,7 @@ test_that("FileConversationStore preserves schema_version and children on round 
 test_that("FileConversationStore$get() treats a record.json missing schema_version as version 1", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   store$put(part(), rec)
 
   cdir <- file.path(
@@ -1074,7 +1101,7 @@ test_that("FileConversationStore$get() treats a record.json missing schema_versi
 test_that("FileConversationStore$get() aborts on an unsupported schema_version", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   store$put(part(), rec)
 
   cdir <- file.path(
@@ -1100,8 +1127,8 @@ test_that("FileConversationStore$get() aborts on an unsupported schema_version",
 test_that("FileConversationStore$list() skips a conversation with an unsupported schema_version", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  good <- new_conversation_record("good")
-  bad <- new_conversation_record("bad")
+  good <- store_v1_record("good")
+  bad <- store_v1_record("bad")
   store$put(part(), good)
   store$put(part(), bad)
 
@@ -1129,7 +1156,7 @@ test_that("FileConversationStore$list() skips a conversation with an unsupported
 test_that("FileConversationStore$put() rejects an unsupported schema_version and creates no directory", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$schema_version <- 99L
 
   expect_error(
@@ -1148,7 +1175,7 @@ test_that("FileConversationStore$put() rejects an unsupported schema_version and
 test_that("FileConversationStore$put() rejects overwriting an on-disk unsupported schema_version and leaves files untouched", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -1189,7 +1216,7 @@ test_that("FileConversationStore$put() rejects overwriting an on-disk unsupporte
   before <- lapply(files, function(f) readBin(f, "raw", file.size(f)))
   names(before) <- basename(files)
 
-  new_rec <- new_conversation_record("attempted overwrite")
+  new_rec <- store_v1_record("attempted overwrite")
   new_rec$id <- rec$id
 
   expect_error(
@@ -1206,7 +1233,7 @@ test_that("FileConversationStore$put() rejects overwriting an on-disk unsupporte
 
 test_that("InMemoryConversationStore$put() rejects an unsupported schema_version", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$schema_version <- 99L
 
   expect_error(
@@ -1282,7 +1309,7 @@ test_that("FileConversationStore round-trips a record with classed block segment
   dir <- withr::local_tempdir()
   partition <- part()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("tool call chat")
+  rec <- store_v1_record("tool call chat")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),

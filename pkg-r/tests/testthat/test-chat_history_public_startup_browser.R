@@ -1,0 +1,274 @@
+# Public history startup behavior, in real Chrome (a1ds, leaf E of the P6 C
+# cutover): the three R8 rows of the producer coverage map in
+# test-chat_history_public_browser.R.
+#
+# R8-1: a default (marked) chat_ui() with a history chat_server() keeps the
+#   composer blocked until the first history_update. A message typed and
+#   submitted right after load is held in the composer, not lost: nothing
+#   is submitted while history is outstanding, and once history is ready
+#   the same draft is admitted once and answered.
+# R8-2: a default chat_ui() with chat_server(history = FALSE) receives
+#   exactly one history_update with enabled = false, unlocks the composer,
+#   shows no Edit or sibling controls, and answers input.
+# R8-3: a chat_ui(history = FALSE) page driven by a hand-built
+#   observeEvent() + chat_append() loop (apps/history-public-manual, no
+#   chat_server() at all) accepts input right after load and answers.
+#
+# R8-1 and R8-2 both need code running before the app connects: to hold
+# the first history_update open-ended, and to catch the startup update a
+# marked page receives with the first Shiny flush. AppDriver$run_js() is
+# too late for both, so each installs a script with CDP
+# Page$addScriptToEvaluateOnNewDocument() and reboots the page with the
+# helper's pub_reload() (CDP Page$reload; a JS navigation would not end
+# the outgoing session). The R8-1 hold wraps window.WebSocket before the
+# page scripts run and queues every frame carrying a shinyChatMessage
+# envelope until window.__releaseChatFrames() replays them on the socket,
+# so the rest of Shiny (connect, outputs, busy state) behaves normally.
+
+# Type `text` into the composer without submitting (the shared helper's
+# pub_send types and submits in one step).
+pub_type <- function(app, text) {
+  app$run_js(sprintf(
+    "const box = %s; box.focus(); document.execCommand('insertText', false, %s);",
+    pub_composer,
+    jsonlite::toJSON(text, auto_unbox = TRUE)
+  ))
+}
+
+# The composer's startup block is visible on the send button: while the
+# first history_update is outstanding it keeps its native `disabled`
+# attribute even with text staged (see test-chat-ui-history-browser.R).
+pub_send_disabled <- "(() => {
+  const button = document.querySelector('#chat button[aria-label=\"Send message\"]');
+  return button !== null && button.disabled;
+})()"
+
+# No chat message control anywhere: neither the Edit affordance nor the
+# sibling navigation of a history-enabled chat.
+pub_no_history_controls <- "(() => {
+  if (document.querySelector('#chat button[aria-label=\"Edit message\"]') !== null) return false;
+  if (document.querySelector('#chat .shiny-chat-sibling-nav') !== null) return false;
+  if (document.querySelector('#chat button[aria-label=\"Previous version\"]') !== null) return false;
+  if (document.querySelector('#chat button[aria-label=\"Next version\"]') !== null) return false;
+  return true;
+})()"
+
+# Run `script` in every new document of the app's page, and return a
+# cleanup function that removes it again. The Page domain must be enabled
+# first: without it, Chrome accepts the addScriptToEvaluateOnNewDocument
+# command (it returns an identifier) but silently never runs the script on
+# a reload, so a hold built on it would be an unnoticed no-op and its test
+# would pass only by racing the startup update.
+pub_on_new_document <- function(app, script) {
+  session <- app$get_chromote_session()
+  session$Page$enable()
+  identifier <- session$Page$addScriptToEvaluateOnNewDocument(
+    source = script
+  )$identifier
+  function() {
+    session$Page$removeScriptToEvaluateOnNewDocument(
+      identifier = identifier
+    )
+  }
+}
+
+# Wraps window.WebSocket at document start: frames carrying a
+# shinyChatMessage envelope are queued and never reach Shiny until
+# window.__releaseChatFrames() replays them, in order, on the socket.
+pub_hold_chat_frames <- "(() => {
+  const RealWebSocket = window.WebSocket;
+  const HoldWebSocket = function(url, protocols) {
+    const ws = protocols === undefined
+      ? new RealWebSocket(url)
+      : new RealWebSocket(url, protocols);
+    window.__heldChatFrames = [];
+    window.__chatFramesReleased = false;
+    window.__releaseChatFrames = () => {
+      if (window.__chatFramesReleased) return;
+      window.__chatFramesReleased = true;
+      for (const frame of window.__heldChatFrames.splice(0)) {
+        ws.dispatchEvent(new MessageEvent('message', {data: frame}));
+      }
+    };
+    ws.addEventListener('message', (event) => {
+      if (window.__chatFramesReleased) return;
+      if (typeof event.data === 'string' && event.data.includes('shinyChatMessage')) {
+        window.__heldChatFrames.push(event.data);
+        event.stopImmediatePropagation();
+      }
+    });
+    return ws;
+  };
+  HoldWebSocket.prototype = RealWebSocket.prototype;
+  for (const state of ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED']) {
+    HoldWebSocket[state] = RealWebSocket[state];
+  }
+  window.WebSocket = HoldWebSocket;
+})()"
+
+# Counts every history_update action the page receives, from DOMContentLoaded
+# (before Shiny connects, so the startup update cannot slip past).
+pub_count_history_updates <- "(() => {
+  window.__historyUpdates = [];
+  document.addEventListener('DOMContentLoaded', () => {
+    $(document).on('shiny:message', ({message}) => {
+      const action = message.custom?.shinyChatMessage?.action;
+      if (action?.type === 'history_update') {
+        window.__historyUpdates.push(action);
+      }
+    });
+  });
+})()"
+
+test_that("startup: a marked chat holds the composer until history is ready, and an early message is not lost", {
+  history_dir <- pub_setup()
+  app <- shinytest2::AppDriver$new(test_path("apps/history-public"))
+  withr::defer(app$stop())
+
+  # Reboot with every chat frame held, so the page boots as a marked
+  # composer with no history_update in sight.
+  remove_hold <- pub_on_new_document(app, pub_hold_chat_frames)
+  pub_reload(app)
+
+  # The composer takes the draft, but the send button keeps its native
+  # `disabled` attribute: the page is blocked before the first
+  # history_update. The greeting is gated behind the same update.
+  pub_type(app, "early bird")
+  pub_wait_for(
+    app,
+    sprintf("%s.textContent.includes('early bird')", pub_composer)
+  )
+  expect_true(app$get_js(pub_send_disabled))
+  expect_false(app$get_js(
+    "document.querySelector('#chat').textContent.includes('Welcome')"
+  ))
+
+  # Enter against the blocked composer submits nothing: the draft stays in
+  # the composer, nothing is rendered, and the provider is never called.
+  pub_track_actions(app)
+  pub_press_enter(app)
+  pub_wait_idle(app)
+  expect_true(app$get_js(sprintf(
+    "%s.textContent.includes('early bird')",
+    pub_composer
+  )))
+  expect_true(app$get_js(pub_send_disabled))
+  # The hold is genuinely intercepting: the startup history_update and the
+  # greeting arrive from the reloaded session's boot and sit in the queue,
+  # not lost.
+  pub_wait_for(app, "window.__heldChatFrames.length >= 1")
+  expect_identical(
+    app$get_js(paste0(
+      "document.querySelectorAll('#chat [role=log]')[0].children.length"
+    )),
+    0L
+  )
+  expect_false(app$get_js(paste0(pub_log_text, ".includes('early bird')")))
+  pub_wait_for(
+    app,
+    "document.getElementById('provider_calls').textContent === '0'"
+  )
+  expect_identical(pub_output(app, "provider_calls"), "0")
+
+  # Release the held frames: the first history_update unlocks the page,
+  # the greeting arrives, and the held draft survives in the composer.
+  expect_true(app$get_js(
+    "typeof window.__releaseChatFrames === 'function'"
+  ))
+  app$run_js("window.__releaseChatFrames()")
+  remove_hold()
+  pub_wait_for(app, paste0("!", pub_send_disabled))
+  expect_true(app$get_js(sprintf(
+    "%s.getAttribute('aria-readonly') === null",
+    pub_composer
+  )))
+  expect_true(app$get_js(sprintf(
+    "%s.textContent.includes('early bird')",
+    pub_composer
+  )))
+  expect_true(app$get_js(
+    "document.querySelector('#chat').textContent.includes('Welcome')"
+  ))
+  expect_true(app$get_js(
+    "actions.some(a => a.type === 'history_update')"
+  ))
+
+  # The same draft is submitted now, admitted once, and answered.
+  pub_press_enter(app)
+  pub_wait_settled(app, "echo: early bird")
+  expect_identical(pub_messages(app), c("early bird", "echo: early bird"))
+  expect_identical(
+    app$get_js("actions.filter(a => a.type === 'input_received').length"),
+    1L
+  )
+  expect_identical(pub_output(app, "provider_calls"), "1")
+  record <- pub_wait_for_node(history_dir, "n_0001")
+  expect_named(record$nodes, c("n_0000", "n_0001"))
+  expect_identical(record$active_leaf, "n_0001")
+  expect_identical(record$response_count, 1L)
+  expect_identical(
+    record$nodes$n_0001$input$segments[[1]]$content,
+    "early bird"
+  )
+  expect_identical(record$nodes$n_0001$status, "ok")
+})
+
+test_that("startup: a history-off chat_server() sends exactly one history_update and answers with no edit controls", {
+  pub_setup()
+  app <- shinytest2::AppDriver$new(test_path("apps/history-off-echo"))
+  withr::defer(app$stop())
+
+  # The counter must be in place before the app connects: the marked page
+  # receives its startup history_update with the first Shiny flush.
+  remove_counter <- pub_on_new_document(app, pub_count_history_updates)
+  pub_reload(app)
+
+  pub_wait_for(app, "window.__historyUpdates.length === 1")
+  expect_true(app$get_js("window.__historyUpdates[0].enabled === false"))
+  expect_true(app$get_js("window.__historyUpdates[0].active_id === null"))
+  remove_counter()
+
+  # The startup update unlocks the composer: with text staged the send
+  # button is enabled and the composer is not locked.
+  pub_type(app, "hello")
+  expect_false(app$get_js(pub_send_disabled))
+  pub_wait_unlocked(app)
+
+  pub_press_enter(app)
+  pub_wait_settled(app, "echo: hello")
+  expect_identical(pub_messages(app), c("hello", "echo: hello"))
+
+  # Still exactly one history_update, and no Edit or sibling controls.
+  expect_identical(app$get_js("window.__historyUpdates.length"), 1L)
+  expect_true(app$get_js(pub_no_history_controls))
+})
+
+test_that("startup: a hand-built chat loop with chat_ui(history = FALSE) answers right after load", {
+  pub_setup()
+  app <- shinytest2::AppDriver$new(test_path("apps/history-public-manual"))
+  withr::defer(app$stop())
+  pub_wait_for(app, sprintf("%s !== null", pub_composer))
+
+  pub_track_actions(app)
+  # No history_update is coming for this page: chat_ui(history = FALSE)
+  # carries no mark, so the composer accepts input immediately.
+  pub_type(app, "manual one")
+  expect_false(app$get_js(pub_send_disabled))
+  pub_press_enter(app)
+  pub_wait_settled(app, "echo: manual one")
+  expect_identical(pub_messages(app), c("manual one", "echo: manual one"))
+  expect_true(app$get_js(pub_no_history_controls))
+
+  # The observeEvent() loop keeps answering, and no history machinery
+  # ever announces itself.
+  pub_send(app, "manual two")
+  expect_identical(
+    pub_messages(app),
+    c("manual one", "echo: manual one", "manual two", "echo: manual two")
+  )
+  expect_identical(
+    app$get_js("actions.filter(a => a.type === 'history_update').length"),
+    0L
+  )
+  expect_true(app$get_js(pub_no_history_controls))
+})

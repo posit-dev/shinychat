@@ -142,7 +142,6 @@ pe_session <- function(
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = on_save,
     restore_id = if (restore == "boot") id,
     {
@@ -351,7 +350,7 @@ test_that("the projection admits only the fixed strings", {
 
 test_that("C1 a pre-stream rejection is a valid error checkpoint with the user input only", {
   fx <- pe_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     parent <- pe_raw(fx)$nodes$n_0001
@@ -410,7 +409,7 @@ for (terminal_turns in c(FALSE, TRUE)) {
     ),
     {
       fx <- pe_fixture(terminal_turns)
-      with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+      with_v2_chat(fx$client, fx$store, {
         owner <- resolve_history_owner(session, "chat")
         pe_send(fx, owner, session, "X", 1L)
         spy$messages <- list()
@@ -450,7 +449,6 @@ test_that("C3 an error node is a candidate until settlement and then valid with 
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = pe_save_callback(fx),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -568,7 +566,7 @@ test_that("C3 a capture failure leaves the error node invalid and reloads as an 
 for (fault in c("start", "mid")) {
   test_that(paste("C4 the chat continues after a", fault, "error"), {
     fx <- pe_fixture()
-    with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+    with_v2_chat(fx$client, fx$store, {
       owner <- resolve_history_owner(session, "chat")
       pe_send(fx, owner, session, "X", 1L)
       pe_send(fx, owner, session, "B", 2L, fault = fault)
@@ -730,7 +728,7 @@ test_that("C5 reload shows the error footer and Retry makes a sibling, repeatedl
 
 test_that("C6 Retry of an error row with a later successful follow-up keeps the descendants", {
   fx <- pe_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "mid")
@@ -799,7 +797,7 @@ pe_not_retryable <- function(owner, spy, index = 2L) {
 test_that("C7 Retry of an error row is refused under every restriction", {
   fx <- pe_fixture()
   seen <- pe_notifications()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "mid")
@@ -841,7 +839,7 @@ test_that("C7 Retry of an error row is refused under every restriction", {
 test_that("C7 regenerate, request ids, a busy producer and an invalid parent are refused", {
   fx <- pe_fixture()
   seen <- pe_notifications()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "start")
@@ -1064,7 +1062,6 @@ for (callback in c(FALSE, TRUE)) {
       with_v2_chat(
         fx$client,
         fx$store,
-        correlated_input = TRUE,
         on_save = if (callback) pe_save_callback(fx),
         {
           owner <- resolve_history_owner(session, "chat")

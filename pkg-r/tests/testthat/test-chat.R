@@ -133,6 +133,24 @@ test_that("chat_ui() errors for an invalid tool_grouping value", {
   )
 })
 
+test_that("chat_ui() marks history-driven chats for startup unlock", {
+  # The mark holds the composer until the server's first `history_update`.
+  expect_equal(
+    chat_ui("chat")$attribs[["data-shinychat-history-transition-protocol"]],
+    "completion-v2"
+  )
+  expect_null(
+    chat_ui("chat", history = FALSE)$attribs[[
+      "data-shinychat-history-transition-protocol"
+    ]]
+  )
+})
+
+test_that("chat_ui() validates history", {
+  expect_snapshot(error = TRUE, chat_ui("chat", history = NA))
+  expect_snapshot(error = TRUE, chat_ui("chat", history = "yes"))
+})
+
 test_that("chat_ui(icon_assistant = FALSE) removes the icon", {
   # FALSE removes the icon: the container and each message carry icon="".
   ui <- suppressWarnings(

@@ -413,7 +413,7 @@ test_that("B2-1 a released v1 conversation restores, continues, and re-opens", {
 
       # Continue the conversation: the provider call receives the full
       # prior context (the recorded turns, before the new exchange).
-      session$setInputs(chat_user_input = "one more")
+      submit_chat_input(session, "one more")
       wait_for(session, function() {
         identical(owner$record@response_count, 3L)
       })
@@ -479,7 +479,6 @@ test_that("B2-2 reads never rewrite the v1 directory", {
   with_v2_chat(
     client,
     fx$store,
-    correlated_input = TRUE,
     restore_mode = "browser",
     {
       owner <- resolve_history_owner(session, "chat")
@@ -729,7 +728,7 @@ test_that("B2-5 a custom plain-list store upgrades on read and receives only v2"
 
     # Continue: the provider call receives the full prior context, and
     # the continuation publishes schema 2 back into the custom store.
-    session$setInputs(chat_user_input = "follow-up")
+    submit_chat_input(session, "follow-up")
     wait_for(session, function() {
       identical(owner$record@response_count, 2L)
     })
@@ -795,26 +794,363 @@ test_that("B2-6 an imported v1 record is an ordinary resolved record", {
   writeLines(b2_future_json, file.path(bad_dir, "record.json"))
   before <- b2_bytes(fx$cdir)
 
-  with_v2_chat(deterministic_chat(), fx$store, restore_id = fx$id, {
-    owner <- resolve_history_owner(session, "chat")
-    expect_identical(owner$record@id, fx$id)
+  # C: through public registration the owner is correlated, so the boot
+  # restore and the delete each send a navigation update that lists the
+  # partition, and the schema-3 fixture is skipped with the designed
+  # warning each time (an incompatible conversation never hides the
+  # others). The read gate still reports it as NULL, never unresolved.
+  expect_warning(
+    with_v2_chat(deterministic_chat(), fx$store, restore_id = fx$id, {
+      owner <- resolve_history_owner(session, "chat")
+      expect_identical(owner$record@id, fx$id)
 
-    # stored_unresolved reads through the gate: an imported record is
-    # never unresolved, and a record whose read errors is not unresolved
-    # either (the existing rule -- the error surfaces as NULL).
-    expect_false(b2_private(owner)$stored_unresolved(fx$id))
-    expect_false(b2_private(owner)$stored_unresolved("c_future"))
-    expect_identical(b2_bytes(fx$cdir), before)
+      # stored_unresolved reads through the gate: an imported record is
+      # never unresolved, and a record whose read errors is not unresolved
+      # either (the existing rule -- the error surfaces as NULL).
+      expect_false(b2_private(owner)$stored_unresolved(fx$id))
+      expect_false(b2_private(owner)$stored_unresolved("c_future"))
+      expect_identical(b2_bytes(fx$cdir), before)
 
-    # Writable like any resolved record: the first write is the upgrade.
-    expect_true(owner$save())
-    expect_identical(fx$store$get(partition, fx$id)$schema_version, 2L)
-    expect_setequal(list.files(fx$cdir), "record.json")
+      # Writable like any resolved record: the first write is the upgrade.
+      expect_true(owner$save())
+      expect_identical(fx$store$get(partition, fx$id)$schema_version, 2L)
+      expect_setequal(list.files(fx$cdir), "record.json")
 
-    # Deletable like any resolved record: its directory is removed.
-    owner$delete(fx$id)
-    expect_false(dir.exists(fx$cdir))
-    expect_null(owner$record)
-    expect_null(fx$store$get(partition, fx$id))
+      # Deletable like any resolved record: its directory is removed. The
+      # reset's navigation update lists the partition again, so the
+      # schema-3 fixture warns once more (muffled by its own expectation;
+      # the outer one covers the boot restore's list).
+      expect_warning(
+        owner$delete(fx$id),
+        "Skipping unreadable conversation c_future"
+      )
+      expect_false(dir.exists(fx$cdir))
+      expect_null(owner$record)
+      expect_null(fx$store$get(partition, fx$id))
+    }),
+    "Skipping unreadable conversation c_future"
+  )
+})
+
+# --- 7npj ports: replay fidelity of imported records ----------------------
+#
+# Ports of the retired test-chat_history.R replay_ui() fidelity tests,
+# against the v2 read gate's import (the public restore path) instead of
+# the v1 controller's replay_ui(). The v1 records are built with this
+# file's plain-list builders (the b2_v1_record family) and stored through
+# the real InMemoryConversationStore, so the read gate upgrades on read.
+
+# Recorded tool contents, in the exact shape a released R writer
+# serialized (b2_recorded_text_turn's sibling for tool calls).
+b2_recorded_text_content <- function(text) {
+  list(
+    class = "ellmer::ContentText",
+    version = 1,
+    props = list(text = text)
+  )
+}
+
+b2_recorded_tool_request <- function(id = "t1", name = "get_weather") {
+  list(
+    class = "ellmer::ContentToolRequest",
+    version = 1,
+    props = list(id = id, name = name, arguments = list(), extra = list())
+  )
+}
+
+b2_recorded_tool_result <- function(
+  id = "t1",
+  name = "get_weather",
+  value = "Sunny, 75F"
+) {
+  list(
+    class = "ellmer::ContentToolResult",
+    version = 1,
+    props = list(
+      value = value,
+      extra = list(),
+      request = b2_recorded_tool_request(id, name)
+    )
+  )
+}
+
+b2_recorded_turn <- function(class, contents) {
+  list(class = class, version = 1, props = list(contents = contents))
+}
+
+# One user turn plus a tool request, its result, and the final answer --
+# the recorded turns whose re-derived display interleaves structured
+# blocks with text segments.
+b2_tool_recorded_turns <- function() {
+  list(
+    b2_recorded_turn(
+      "ellmer::UserTurn",
+      list(
+        b2_recorded_text_content("what's the weather?")
+      )
+    ),
+    b2_recorded_turn(
+      "ellmer::AssistantTurn",
+      list(
+        b2_recorded_text_content("Let me check."),
+        b2_recorded_tool_request()
+      )
+    ),
+    b2_recorded_turn(
+      "ellmer::UserTurn",
+      list(
+        b2_recorded_tool_result()
+      )
+    ),
+    b2_recorded_turn(
+      "ellmer::AssistantTurn",
+      list(
+        b2_recorded_text_content("It's sunny and 75F!")
+      )
+    )
+  )
+}
+
+test_that("an imported record keeps cleaned user text matching a PDF filename", {
+  skip_if_not_installed("ellmer")
+  pdf_attachment <- list(
+    mime = "application/pdf",
+    name = "report.pdf",
+    size = 4L,
+    data_url = "data:application/pdf;base64,JVBERg=="
+  )
+  # The user typed exactly the attachment's filename; the recorded turn
+  # also carries the PDF content the model saw. A released writer's stored
+  # UI carries the stripped text (attachment_content_stripped) with the
+  # attachment riding along.
+  pdf_user_turn <- b2_recorded_turn(
+    "ellmer::UserTurn",
+    list(
+      b2_recorded_text_content("report.pdf"),
+      list(
+        class = "ellmer::ContentPDF",
+        version = 1,
+        props = list(
+          type = "application/pdf",
+          data = "JVBERg==",
+          filename = "report.pdf"
+        )
+      )
+    )
+  )
+  record <- b2_v1_record(
+    nodes = list(
+      n_0001 = b2_v1_node(
+        parent = NULL,
+        children = "n_0002",
+        turns = list(pdf_user_turn),
+        ui = list(list(
+          version = 1L,
+          role = "user",
+          segments = list(list(
+            content = "report.pdf",
+            content_type = "markdown"
+          )),
+          attachments = list(pdf_attachment),
+          attachment_content_stripped = TRUE
+        )),
+        selected_child = "n_0002"
+      ),
+      n_0002 = b2_v1_node(
+        parent = "n_0001",
+        children = character(0),
+        turns = list(b2_recorded_text_turn("assistant", "Here is my report.")),
+        ui = list(b2_versioned_ui("assistant", "Here is my report.")),
+        selected_child = NULL
+      )
+    ),
+    id = "c_pdf",
+    title = "report.pdf"
+  )
+  partition <- conversation_partition("chat", "u1")
+  store <- InMemoryConversationStore$new()
+  store$put(partition, record)
+
+  b2_expect_no_lossy_warnings(function() {
+    with_v2_chat(deterministic_chat(), store, restore_id = "c_pdf", {
+      expect_identical(
+        resolve_history_owner(session, "chat")$record@id,
+        "c_pdf"
+      )
+      message_actions <- Filter(
+        function(action) identical(action$type, "message"),
+        wire_actions(spy)
+      )
+      expect_length(message_actions, 2L)
+      # The displayed user text is still the cleaned filename: the strip
+      # that guards stored attachment content kept it.
+      expect_identical(
+        message_actions[[1]]$message$segments,
+        list(list(content = "report.pdf", content_type = "markdown"))
+      )
+      # The attachment rides along as a chip, never as body text.
+      expect_equal(
+        message_actions[[1]]$message$attachments,
+        list(pdf_attachment)
+      )
+      expect_identical(
+        message_actions[[2]]$message$segments,
+        list(list(content = "Here is my report.", content_type = "markdown"))
+      )
+    })
+  })
+})
+
+test_that("an imported record discards old-format stored UI and re-derives from turns", {
+  skip_if_not_installed("ellmer")
+  turns <- b2_tool_recorded_turns()
+  record <- b2_v1_record(
+    nodes = list(
+      n_0001 = b2_v1_node(
+        parent = NULL,
+        children = "n_0002",
+        turns = list(turns[[1]]),
+        ui = list(b2_unversioned_ui("user", "stale user UI")),
+        selected_child = "n_0002"
+      ),
+      n_0002 = b2_v1_node(
+        parent = "n_0001",
+        children = character(0),
+        turns = turns[2:4],
+        ui = list(b2_unversioned_ui(
+          "assistant",
+          "Let me check. [tool card] It's sunny!"
+        )),
+        selected_child = NULL
+      )
+    ),
+    id = "c_old_ui",
+    title = "Old UI"
+  )
+  partition <- conversation_partition("chat", "u1")
+  store <- InMemoryConversationStore$new()
+  store$put(partition, record)
+
+  # Unversioned UI is discarded silently when the turns can re-derive it:
+  # the import is not lossy.
+  b2_expect_no_lossy_warnings(function() {
+    with_v2_chat(deterministic_chat(), store, restore_id = "c_old_ui", {
+      expect_identical(
+        resolve_history_owner(session, "chat")$record@id,
+        "c_old_ui"
+      )
+      message_actions <- Filter(
+        function(action) identical(action$type, "message"),
+        wire_actions(spy)
+      )
+      expect_length(message_actions, 2L)
+      # The stale UI never shows; the display is re-derived from the
+      # recorded turns, with the tool blocks inline in order.
+      expect_identical(
+        message_actions[[1]]$message$segments,
+        list(list(content = "what's the weather?", content_type = "markdown"))
+      )
+      segments <- message_actions[[2]]$message$segments
+      expect_identical(
+        vapply(segments, function(segment) segment$type %||% "", character(1)),
+        c("", "tool_request", "tool_result", "")
+      )
+      expect_identical(segments[[1]]$content, "Let me check.")
+      expect_identical(segments[[2]]$request_id, "t1")
+      expect_identical(segments[[2]]$tool_name, "get_weather")
+      expect_identical(segments[[3]]$request_id, "t1")
+      expect_identical(segments[[3]]$tool_name, "get_weather")
+      expect_identical(segments[[4]]$content, "It's sunny and 75F!")
+    })
+  })
+})
+
+test_that("an imported record replays current-version stored UI verbatim", {
+  skip_if_not_installed("ellmer")
+  record <- b2_v1_record(
+    nodes = list(
+      n_0001 = b2_v1_node(
+        parent = NULL,
+        children = character(0),
+        turns = list(b2_recorded_text_turn(
+          "assistant",
+          "turn text that should NOT be replayed"
+        )),
+        ui = list(b2_versioned_ui("assistant", "stored UI replayed verbatim")),
+        selected_child = NULL
+      )
+    ),
+    id = "c_verbatim",
+    title = "Verbatim",
+    current_leaf = "n_0001",
+    response_count = 0L
+  )
+  partition <- conversation_partition("chat", "u1")
+  store <- InMemoryConversationStore$new()
+  store$put(partition, record)
+
+  b2_expect_no_lossy_warnings(function() {
+    with_v2_chat(deterministic_chat(), store, restore_id = "c_verbatim", {
+      expect_identical(
+        resolve_history_owner(session, "chat")$record@id,
+        "c_verbatim"
+      )
+      message_actions <- Filter(
+        function(action) identical(action$type, "message"),
+        wire_actions(spy)
+      )
+      expect_length(message_actions, 1L)
+      # Versioned UI replays verbatim; the node's turns are never
+      # re-derived for display.
+      expect_identical(
+        message_actions[[1]]$message$segments,
+        list(list(
+          content = "stored UI replayed verbatim",
+          content_type = "markdown"
+        ))
+      )
+    })
+  })
+})
+
+test_that("an imported record displays a node with neither UI nor turns as text-only", {
+  skip_if_not_installed("ellmer")
+  record <- b2_v1_record(
+    nodes = list(
+      n_0001 = b2_v1_node(
+        parent = NULL,
+        children = character(0),
+        turns = list(),
+        ui = NULL,
+        selected_child = NULL
+      )
+    ),
+    id = "c_bare",
+    title = "Bare",
+    current_leaf = "n_0001",
+    response_count = 0L
+  )
+  partition <- conversation_partition("chat", "u1")
+  store <- InMemoryConversationStore$new()
+  store$put(partition, record)
+
+  # No stored UI to lose and no turns to re-derive: the fallback is a
+  # text-only message, not a lossy import.
+  b2_expect_no_lossy_warnings(function() {
+    with_v2_chat(deterministic_chat(), store, restore_id = "c_bare", {
+      expect_identical(
+        resolve_history_owner(session, "chat")$record@id,
+        "c_bare"
+      )
+      message_actions <- Filter(
+        function(action) identical(action$type, "message"),
+        wire_actions(spy)
+      )
+      expect_length(message_actions, 1L)
+      expect_identical(
+        message_actions[[1]]$message$segments,
+        list(list(content = "", content_type = "markdown"))
+      )
+    })
   })
 })

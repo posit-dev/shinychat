@@ -75,25 +75,50 @@ only_record <- function(store, partition) {
   store$get(partition, metas[[1]]$id)
 }
 
-# Run `code` in a testServer where chat_server() (history disabled) and the
-# explicit v2 owner boot are both registered, as an isolated app would.
+# Run `code` in a testServer where the chat is registered the way an app
+# does: one `chat_server()` call with `history = history_options(...)`,
+# which boots the v2 owner itself, before the greeting and client-swap
+# wiring. All input is correlated (completion-v2 wire admission).
 with_v2_chat <- function(
   client,
   store,
   code,
   greeting = NULL,
   restore_id = NULL,
-  correlated_input = FALSE,
   on_save = NULL,
   title = NULL,
   restore_mode = "none",
   max_store_mb = NULL,
-  session = NULL
+  session = NULL,
+  scope = "u1"
 ) {
+  if (!is.null(restore_id) && identical(restore_mode, "bookmark")) {
+    stop(
+      "with_v2_chat(restore_id = , restore_mode = 'bookmark') is not ",
+      "supported: bookmark mode has no input-bound restore. Give the test ",
+      "a caller-provided session whose $restoreContext carries a ",
+      "chat_history_exchange_pointer (pattern in test-chat_history_v2_bookmark.R)."
+    )
+  }
+  # The harness's restore convenience goes through the public restore
+  # input: "none" has no restore input at all, so a restore_id switches
+  # the boot to "browser" and then sets that input.
+  if (!is.null(restore_id) && identical(restore_mode, "none")) {
+    restore_mode <- "browser"
+  }
   code <- rlang::enquo(code)
   spy <- new.env(parent = emptyenv())
   spy$messages <- list()
   server <- function(input, output, session) {
+    # Harness normalization: MockShinySession prefixes `ns()` with
+    # "mock-session-" where a real root ShinySession's `ns()` is identity,
+    # so `resolve_id()` (and with it the v2 partition, R4) would compute a
+    # different chat id here than in production. Reset a plain mock to
+    # identity; module scopes (SessionProxy) are left alone and keep their
+    # module prefix.
+    if (inherits(session, "MockShinySession")) {
+      session$.__enclos_env__$private$nsPrefix <- NULL
+    }
     session$sendCustomMessage <- function(type, message) {
       spy$messages[[length(spy$messages) + 1L]] <<- list(
         type = type,
@@ -104,20 +129,14 @@ with_v2_chat <- function(
       "chat",
       client,
       greeting = greeting,
-      history = FALSE,
+      history = history_options(
+        store = store,
+        scope = scope,
+        restore_mode = restore_mode,
+        title = title,
+        max_store_mb = max_store_mb
+      ),
       session = session
-    )
-    boot_history_owner_v2(
-      "chat",
-      client,
-      store,
-      scope = "u1",
-      session = session,
-      restore_id = restore_id,
-      correlated_input = correlated_input,
-      title = title,
-      restore_mode = restore_mode,
-      max_store_mb = max_store_mb
     )
     if (!is.null(on_save)) {
       chat$history$on_save(on_save)
@@ -127,9 +146,22 @@ with_v2_chat <- function(
   # its registrations instead of Shiny's no-op) takes the place of the
   # default `MockShinySession`.
   test_expr <- quote({
-    partition <- conversation_partition("chat", "u1")
+    # The default scope's partition, computed here so ~30 call sites keep
+    # using `partition` unchanged. With any other scope the owner has no
+    # partition at boot (R3) and each test computes its own.
+    partition <- if (identical(scope, "u1")) {
+      conversation_partition("chat", "u1")
+    }
     if (!is.null(restore_id)) {
-      session$flushReact()
+      restore_input <- if (identical(restore_mode, "url")) {
+        "chat_history_url_id"
+      } else {
+        "chat_history_current_id"
+      }
+      do.call(
+        session$setInputs,
+        stats::setNames(list(restore_id), restore_input)
+      )
     }
     rlang::eval_tidy(
       code,
@@ -152,4 +184,135 @@ with_v2_chat <- function(
 
 wire_actions <- function(spy) {
   lapply(spy$messages, function(message) message$message$action)
+}
+
+# Submit chat input the way the browser does: through the registered
+# "shinychat.userInput" handler. `session$setInputs()` alone skips input
+# handlers, so a history chat would never admit the message. The real
+# admission handler runs first; only an admitted (non-NULL) value becomes
+# `input$<id>_user_input`.
+submit_chat_input <- function(
+  session,
+  text,
+  id = "chat",
+  client_message_id = NULL
+) {
+  value <- list(
+    text = text,
+    client_message_id = client_message_id %||%
+      paste0("msg-", rlang::hash(list(text, Sys.time(), stats::runif(1))))
+  )
+  contents <- user_input_contents(
+    value,
+    session,
+    paste0(id, "_user_input:shinychat.userInput")
+  )
+  if (!is.null(contents)) {
+    args <- stats::setNames(list(contents), paste0(id, "_user_input"))
+    do.call(session$setInputs, args)
+  }
+  invisible(contents)
+}
+
+# Run one real exchange in a throwaway session and file the stored
+# conversation under `partition` of `store`. The deterministic client
+# reply is `echo: <text>`.
+seed_saved_conversation <- function(
+  store,
+  partition,
+  text = "hello",
+  on_save = NULL
+) {
+  seed_store <- InMemoryConversationStore$new()
+  seed_client <- deterministic_chat()
+  chat_module <- NULL
+  id <- NULL
+  shiny::testServer(
+    function(input, output, session) {
+      chat_module <<- chat_server(
+        "chat",
+        seed_client,
+        history = history_options(
+          store = seed_store,
+          scope = "seed",
+          title = NULL,
+          restore_mode = "none"
+        ),
+        session = session
+      )
+    },
+    {
+      if (!is.null(on_save)) {
+        chat_module$history$on_save(on_save)
+      }
+      submit_chat_input(session, text)
+      wait_for(session, function() length(seed_client$get_turns()) == 2L)
+      id <<- shiny::isolate(chat_module$history$conversation_id())
+      store$put(
+        partition,
+        seed_store$get(resolve_history_owner(session, "chat")$partition, id)
+      )
+    }
+  )
+  id
+}
+
+# Reach a stored conversation from a browser page that has just opened
+# (public url-mode restore). shinytest2 0.5.1's AppDriver has no URL
+# argument, so the page is navigated to `?shinychat_conversation_id=<id>`;
+# that assignment is a full page load, so the new Shiny session restores
+# through the public url input. Two things shinytest2 caches at
+# AppDriver$new() do not survive the navigation, so they are refreshed
+# here: the one-shot tracer (wait_for_idle() needs window.shinytest2) is
+# re-injected once the new page is connected, and the test-snapshot URL
+# (get_value() reads it over HTTP) names the new session id. The
+# __shinychat_nav marker keeps the old page's session from winning the
+# poll.
+open_conversation <- function(app, id) {
+  app$run_js(sprintf(
+    "window.__shinychat_nav = true; window.location.search = '?shinychat_conversation_id=%s'",
+    id
+  ))
+  deadline <- Sys.time() + 30
+  poll <- function(js) {
+    tryCatch(app$get_js(js), error = function(e) NULL)
+  }
+  repeat {
+    url <- poll(paste(
+      "(!window.__shinychat_nav && window.Shiny?.shinyapp?.getTestSnapshotBaseUrl)",
+      "? window.Shiny.shinyapp.getTestSnapshotBaseUrl({fullUrl: true}) : null"
+    ))
+    if (is.character(url) && nzchar(url)) {
+      break
+    }
+    if (Sys.time() > deadline) {
+      stop("The navigated page did not open a Shiny session")
+    }
+    Sys.sleep(0.1)
+  }
+  private_env <- app$.__enclos_env__$private
+  if (bindingIsLocked("shiny_test_url", private_env)) {
+    unlockBinding("shiny_test_url", private_env)
+  }
+  private_env$shiny_test_url <- url
+  # The page is connected, so the tracer takes its already-connected path
+  # and reports ready immediately.
+  app$run_js(paste(
+    readLines(system.file(
+      "internal",
+      "js",
+      "shiny-tracer.js",
+      package = "shinytest2"
+    )),
+    collapse = "\n"
+  ))
+  repeat {
+    if (identical(poll("window.shinytest2?.ready === true"), TRUE)) {
+      break
+    }
+    if (Sys.time() > deadline) {
+      stop("The shinytest2 tracer did not load on the navigated page")
+    }
+    Sys.sleep(0.1)
+  }
 }

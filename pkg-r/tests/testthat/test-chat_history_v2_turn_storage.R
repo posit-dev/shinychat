@@ -24,7 +24,7 @@ ts_text_of <- function(recorded_turn) {
 
 ts_exchange <- function(owner, store, partition, session, text) {
   n <- if (is.null(owner$record)) 1L else owner$record@response_count + 1L
-  session$setInputs(chat_user_input = text)
+  submit_chat_input(session, text)
   wait_for(session, function() {
     !is.null(owner$record) && identical(owner$record@response_count, n)
   })
@@ -282,7 +282,7 @@ test_that("a shrink below the admitted context is rejected without a new valid c
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     rec <- ts_exchange(owner, store, partition, session, "one")
-    session$setInputs(chat_user_input = "two")
+    submit_chat_input(session, "two")
     expect_warning(
       wait_for(session, function() {
         !identical(
@@ -731,7 +731,7 @@ test_that("failed values capture keeps the terminal turns as an exact delta and 
       }
       list(selection = "initial")
     })
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     expect_warning(
       wait_for(session, function() {
         !is.null(owner$record) &&
@@ -752,9 +752,18 @@ test_that("failed values capture keeps the terminal turns as an exact delta and 
         get_turns_recorded(client)
       )
     )
+    # C: the wire path reports the refused continuation as input_rejected.
+    spy$messages <- list()
     expect_warning(
-      session$setInputs(chat_user_input = "refused"),
+      submit_chat_input(session, "refused", client_message_id = "refused"),
       "Could not send message"
+    )
+    expect_identical(
+      Filter(
+        function(a) a$type %in% c("input_received", "input_rejected"),
+        wire_actions(spy)
+      ),
+      list(list(type = "input_rejected", id = "refused"))
     )
     expect_identical(only_record(store, partition), rec)
     expect_false(owner$save())
@@ -777,7 +786,7 @@ test_that("a failed starting capture leaves the first exchange as a complete sna
       list(position = calls)
     })
     expect_warning(
-      session$setInputs(chat_user_input = "first"),
+      submit_chat_input(session, "first"),
       "Could not capture starting conversation state"
     )
     wait_for(session, function() {
@@ -819,7 +828,7 @@ test_that("provider errors record the live turns and cancellation never leaks in
   )
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     expect_warning(
       expect_warning(
         wait_for(session, function() {
@@ -848,7 +857,7 @@ test_that("provider errors record the live turns and cancellation never leaks in
   })
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    session$setInputs(chat_user_input = "held")
+    submit_chat_input(session, "held")
     wait_for(session, function() any(grepl("echo: held", unlist(spy$messages))))
     session$setInputs(chat_cancel = 1L)
     chat_clear("chat", session = session)
@@ -856,8 +865,11 @@ test_that("provider errors record the live turns and cancellation never leaks in
     wait_for(session, function() {
       !identical(shiny::isolate(chat$status()), "streaming")
     })
-    shiny::isolate(chat$clear())
-    session$setInputs(chat_user_input = "fresh")
+    # C: discarding the cancelled draft goes through New chat (clear()
+    # refuses whenever history is on); the cancelled pending exchange is
+    # never saved and the fresh conversation starts from the live client.
+    shiny::isolate(chat$new_chat())
+    submit_chat_input(session, "fresh")
     wait_for(session, function() {
       !is.null(owner$record) &&
         identical(owner$record@nodes$n_0001@checkpoint, "valid")

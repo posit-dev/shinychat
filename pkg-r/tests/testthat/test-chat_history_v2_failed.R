@@ -180,7 +180,6 @@ test_that("FA1 a narrow fault leaves a not-sent selection and no restriction", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -242,7 +241,7 @@ test_that("FA1 a narrow fault leaves a not-sent selection and no restriction", {
 
 test_that("FA1 a failure before the first put also leaves no restriction", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -259,7 +258,6 @@ test_that("FA2 browsing a not-sent sibling is display-only and never locks the h
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -339,7 +337,6 @@ test_that("FA3 a parent-callback failure is a resolvable restriction", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -410,7 +407,7 @@ test_that("FA3 a parent-callback failure is a resolvable restriction", {
 
 test_that("FA3 a broken callback keeps the restriction when a valid target fails again", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -425,7 +422,7 @@ test_that("FA3 a broken callback keeps the restriction when a valid target fails
 
 test_that("leaving a display-only not-sent visit applies the whole target prompt", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -464,7 +461,7 @@ test_that("leaving a display-only not-sent visit applies the whole target prompt
 
 test_that("a failed put during a display-only visit changes nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -496,7 +493,7 @@ test_that("a failed put during a display-only visit changes nothing", {
 
 test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -516,7 +513,7 @@ test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
     reply_for = function(prompt, seq) stop("provider must not run")
   )
   restored <- 0L
-  with_v2_chat(fresh, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fresh, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     chat$history$on_restore(function(values) restored <<- restored + 1L)
     owner$restore(record$id)
@@ -567,7 +564,7 @@ test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
 
 test_that("FA4 a pending or candidate selection restores as an interrupted viewer", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     raw <- only_record(fx$store, partition)
@@ -602,7 +599,7 @@ test_that("FA5 a failed terminal put notifies once with the fixed text", {
     },
     .package = "shiny"
   )
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -647,7 +644,7 @@ test_that("FA5 a durable terminal put does not notify about storage", {
     },
     .package = "shiny"
   )
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -715,7 +712,6 @@ test_that("FB1 Retry restores the parent and admits a new sibling exactly once",
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -806,7 +802,7 @@ test_that("FB1 Retry restores the parent and admits a new sibling exactly once",
 
 test_that("FB1 Retry also recovers from a narrow model fault", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     expect_null(fa_private(owner)$restriction)
@@ -834,7 +830,6 @@ test_that("FB2 a repeat failure creates a failed sibling and leaves B' alone", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -909,7 +904,7 @@ test_that("FB2 a repeat failure creates a failed sibling and leaves B' alone", {
 
 test_that("FB2 a repeat narrow failure keeps the restriction clear and Retry still works", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     baseline <- fx$provider
@@ -935,7 +930,7 @@ test_that("FB2 a first failure of the clearing step keeps the restriction", {
   # succeed: a callback that succeeds but leaves the prompt unreadable must
   # not clear it.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw")
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -956,7 +951,6 @@ test_that("FB3 refusals are pre-staging and change nothing", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -1030,7 +1024,7 @@ test_that("FB3 refusals are pre-staging and change nothing", {
 test_that("FB3 Retry of a healthy row is refused and an ordinary error row is retryable only unrestricted", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     fx$mode <- "none"
@@ -1089,7 +1083,7 @@ test_that("FB3 Retry of a healthy row is refused and an ordinary error row is re
 test_that("FB3 a duplicate request ID causes no second mutation or notification", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     seen$text <- character()
@@ -1124,7 +1118,7 @@ test_that("FB3 a duplicate request ID causes no second mutation or notification"
 test_that("FB3 the owner rejects with the wire reason classes", {
   # Direct owner call: the reject classes are the wire contract.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     reason <- function(code) {
@@ -1155,7 +1149,6 @@ test_that("FB4 follow-up input and explicit save at a not-sent leaf change nothi
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(setting = "saved"),
     {
       owner <- resolve_history_owner(session, "chat")
@@ -1181,7 +1174,7 @@ test_that("FB4 follow-up input and explicit save at a not-sent leaf change nothi
 
 test_that("FB1 Edit of an earlier row from a not-sent selection skips outgoing capture", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -1207,7 +1200,7 @@ test_that("FB1 Edit of an earlier row from a not-sent selection skips outgoing c
 
 test_that("FB1 a not-sent selection restored at boot offers Retry once the starter exists", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
   })
@@ -1225,7 +1218,6 @@ test_that("FB1 a not-sent selection restored at boot offers Retry once the start
   with_v2_chat(
     fresh,
     fx$store,
-    correlated_input = TRUE,
     restore_id = record$id,
     {
       owner <- resolve_history_owner(session, "chat")
@@ -1251,7 +1243,7 @@ test_that("FB1 a not-sent selection restored at boot offers Retry once the start
 
 test_that("FB1 a successful Retry that changes the parent leaves the failed sibling alone", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow", descendant = FALSE)
     failed <- only_record(fx$store, partition)
@@ -1311,7 +1303,7 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
 
 test_that("an explicit save during a failing navigation callback persists nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     # A healthy edit leaves two valid siblings; B' is selected, unrestricted.
@@ -1345,7 +1337,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Retry recovers", 
   # The first read of the live turns used to happen only at admission, after
   # the restriction had already been cleared.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -1381,7 +1373,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Retry recovers", 
 
 test_that("FB2 a turns-only failure keeps the restriction when Edit recovers", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
+  with_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     failed <- only_record(fx$store, partition)
@@ -1408,7 +1400,6 @@ test_that("a not-sent restore invalidates the queued restore it replaces", {
   with_v2_chat(
     fx$client,
     fx$store,
-    correlated_input = TRUE,
     on_save = function(values) list(conversation = fx$conversation),
     {
       owner <- resolve_history_owner(session, "chat")

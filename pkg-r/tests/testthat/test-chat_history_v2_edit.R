@@ -19,7 +19,6 @@ for (keep_prefix in c(TRUE, FALSE)) {
       with_v2_chat(
         client,
         store,
-        correlated_input = TRUE,
         on_save = function(values) {
           list(setting = settings())
         },
@@ -99,7 +98,6 @@ test_that("editing the first question preserves root values and old snapshot pro
   with_v2_chat(
     client,
     store,
-    correlated_input = TRUE,
     on_save = function(values) {
       list(setting = setting())
     },
@@ -150,7 +148,7 @@ test_that("editing the first question preserves root values and old snapshot pro
 test_that("active staged admission consumes its identity before a replay", {
   store <- FileConversationStore$new(dir = withr::local_tempdir())
   client <- deterministic_chat("old")
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("X")
     session$setInputs(chat_user_input = "X")
@@ -222,7 +220,7 @@ for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
       calls$provider <- calls$provider + 1L
       "answer"
     })
-    with_v2_chat(client, store, correlated_input = TRUE, {
+    with_v2_chat(client, store, {
       owner <- resolve_history_owner(session, "chat")
       owner$on_user_input("X")
       session$setInputs(chat_user_input = "X")
@@ -336,7 +334,7 @@ test_that("an unpreservable outgoing descendant refuses edit before projection",
     calls$provider <- calls$provider + 1L
     "answer"
   })
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("X")
     session$setInputs(chat_user_input = "X")
@@ -389,7 +387,7 @@ test_that("navigation preflights target state and restricts a failed app restore
     calls <<- calls + 1L
     "answer"
   })
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     for (i in 1:2) {
       question <- c("X", "Y")[[i]]
@@ -514,7 +512,7 @@ for (write in c(
   test_that(paste("selected parent preserves descendant context on", write), {
     store <- FileConversationStore$new(dir = withr::local_tempdir())
     client <- deterministic_chat("old prompt")
-    with_v2_chat(client, store, correlated_input = TRUE, {
+    with_v2_chat(client, store, {
       owner <- resolve_history_owner(session, "chat")
       for (i in 1:2) {
         question <- c("X", "Y")[[i]]
@@ -638,7 +636,7 @@ test_that("wire edits validate and deduplicate request IDs before preflight", {
     calls <<- calls + 1L
     "answer"
   })
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("original")
     session$setInputs(chat_user_input = "original")
@@ -699,7 +697,7 @@ for (kickoff_fails in c(FALSE, TRUE)) {
     {
       store <- LoggingStore$new()
       client <- deterministic_chat("prompt")
-      with_v2_chat(client, store, correlated_input = TRUE, {
+      with_v2_chat(client, store, {
         owner <- resolve_history_owner(session, "chat")
         owner$on_user_input("original")
         session$setInputs(chat_user_input = "original")
@@ -751,7 +749,7 @@ for (kickoff_fails in c(FALSE, TRUE)) {
 test_that("root admission does not acknowledge an unpreservable turn delta", {
   store <- LoggingStore$new()
   client <- deterministic_chat("prompt")
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("original")
     session$setInputs(chat_user_input = "original")
@@ -784,7 +782,7 @@ test_that("root admission does not acknowledge an unpreservable turn delta", {
 test_that("refused prompt recapture leaves absence for a fresh client", {
   store <- LoggingStore$new()
   client <- deterministic_chat(system_prompt = NULL)
-  with_v2_chat(client, store, correlated_input = TRUE, {
+  with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("original")
     session$setInputs(chat_user_input = "original")
@@ -807,5 +805,68 @@ test_that("refused prompt recapture leaves absence for a fresh client", {
   fresh <- deterministic_chat("fresh default")
   with_v2_chat(fresh, store, restore_id = saved$id, {
     expect_identical(fresh$get_system_prompt(), "fresh default")
+  })
+})
+
+# 7npj port: the retired handle_edit() MIME guard, on the wire edit path.
+# An edit whose attachments include an unsupported MIME type is refused
+# before anything is written or resubmitted (the "target" refusal of
+# v2_run_history_transition: "This message can no longer be resubmitted.").
+test_that("an edit rejects unsupported attachment MIME types before resubmitting", {
+  store <- LoggingStore$new()
+  calls <- 0L
+  client <- deterministic_chat(reply_for = function(prompt, seq) {
+    calls <<- calls + 1L
+    paste0("echo: ", prompt)
+  })
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+
+    bad_attachment <- list(
+      mime = "application/octet-stream",
+      name = "x.bin",
+      size = 1L,
+      data_url = "data:application/octet-stream;base64,AA=="
+    )
+    before <- length(store$puts)
+    record_before <- owner$record
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "see attached",
+          requestId = "mime",
+          attachments = list(bad_attachment)
+        )
+      ),
+      "Could not edit the saved message"
+    )
+
+    # Refused as a history transition, and the request completes.
+    actions <- Filter(
+      function(action) {
+        action$type %in%
+          c("history_transition_rejected", "history_transition_complete")
+      },
+      wire_actions(spy)
+    )
+    expect_identical(
+      actions,
+      list(
+        list(
+          type = "history_transition_rejected",
+          requestId = "mime",
+          reason = "This message can no longer be resubmitted."
+        ),
+        list(type = "history_transition_complete", requestId = "mime")
+      )
+    )
+    # No store write, no provider call, no record mutation.
+    expect_identical(calls, 1L)
+    expect_identical(length(store$puts), before)
+    expect_identical(owner$record, record_before)
   })
 })

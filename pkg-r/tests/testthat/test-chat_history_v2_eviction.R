@@ -107,7 +107,7 @@ test_that("C1-1 an over-budget publish evicts the oldest other conversations fir
       hooks <<- c(hooks, paste0(id, ":", length(store$deletes)))
     })
     # 3 seeded puts; the exchange adds exactly two (admission, terminal).
-    session$setInputs(chat_user_input = "hello")
+    submit_chat_input(session, "hello")
     wait_for(session, function() length(store$puts) >= 5L)
 
     expect_identical(store$deletes, list("o_old_1", "o_old_2"))

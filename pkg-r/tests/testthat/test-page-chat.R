@@ -335,10 +335,27 @@ test_that("page_chat() has the agreed public signature", {
       "allow_attachments",
       "footer",
       "drawer",
+      "history",
       "window_title",
       "lang",
       "theme"
     )
+  )
+})
+
+test_that("page_chat() passes history to its chat_ui()", {
+  expect_equal(
+    page_chat_tag(
+      page_chat("T"),
+      "shiny-chat-container"
+    )$attribs[["data-shinychat-history-transition-protocol"]],
+    "completion-v2"
+  )
+  expect_null(
+    page_chat_tag(
+      page_chat("T", history = FALSE),
+      "shiny-chat-container"
+    )$attribs[["data-shinychat-history-transition-protocol"]]
   )
 })
 

@@ -195,30 +195,34 @@ test_that("user_input_contents builds a splat-ready, text-first content list", {
   expect_true(S7::S7_inherits(out[[2]], ellmer::ContentImage))
 })
 
-test_that("user_input_contents retains attachments for history restore", {
+test_that("user_input_contents decodes attachments carrying unknown wire fields", {
   session <- new.env(parent = emptyenv())
   session$userData <- new.env(parent = emptyenv())
   session$ns <- identity
-  attachments <- list(list(
-    mime = "text/markdown",
-    data_url = "data:text/markdown;base64,IyBOb3Rlcw==",
-    name = "notes.md",
-    size = 7L
-  ))
+  b64 <- "IyBOb3Rlcw=="
 
-  user_input_contents(
+  out <- user_input_contents(
     list(
       text = "See attached",
-      attachments = list(c(attachments[[1]], list(future_field = "drop")))
+      attachments = list(list(
+        mime = "text/markdown",
+        data_url = paste0("data:text/markdown;base64,", b64),
+        name = "notes.md",
+        size = 7L,
+        future_field = "drop"
+      ))
     ),
     session = session,
     name = "chat_user_input:shinychat.userInput"
   )
 
-  expect_equal(
-    get_session_chat_bookmark_info(session, "chat.pending-attachments"),
-    attachments
-  )
+  expect_length(out, 2)
+  expect_identical(out[[1]], "See attached")
+  doc <- out[[2]]
+  expect_true(S7::S7_inherits(doc, ellmer::ContentDocument))
+  expect_equal(doc@mime_type, "text/markdown")
+  expect_equal(doc@filename, "notes.md")
+  expect_equal(doc@data, b64)
 })
 
 test_that("user_input_contents drops empty text (attachment-only message)", {

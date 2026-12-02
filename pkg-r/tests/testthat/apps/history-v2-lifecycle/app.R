@@ -29,14 +29,18 @@ server <- function(input, output, session) {
     }
   )
   store <- FileConversationStore$new(Sys.getenv("SHINYCHAT_HISTORY_TEST_DIR"))
-  chat <- chat_server("chat", client, history = FALSE, greeting = "Welcome")
-  shinychat:::boot_history_owner_v2(
+  # One public registration: chat_server() boots the history owner with
+  # the test's restore mode (localStorage/browser by default).
+  chat <- chat_server(
     "chat",
     client,
-    store,
-    scope = "lifecycle",
-    correlated_input = TRUE,
-    restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE")
+    greeting = "Welcome",
+    history = history_options(
+      store = store,
+      scope = "lifecycle",
+      restore_mode = Sys.getenv("SHINYCHAT_TEST_RESTORE_MODE", "browser"),
+      title = NULL
+    )
   )
   chat$history$on_save(function(values) list(value = value()))
   chat$history$on_restore(function(values) value(values$value))

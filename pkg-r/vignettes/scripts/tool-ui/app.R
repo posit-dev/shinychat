@@ -285,7 +285,7 @@ build_state <- function(state) {
 
 ui <- function(req) {
   page_fillable(
-    chat_ui("chat")
+    chat_ui("chat", history = FALSE)
   )
 }
 
