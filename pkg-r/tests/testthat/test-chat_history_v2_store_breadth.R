@@ -1,5 +1,5 @@
-# U7-C2: edge cases and breadth for the owner's read gate and the store
-# seam (the scenarios C2-1..C2-7 of shinychat#71d2). Every case feeds the
+# Edge cases and breadth for the owner's read gate and the store
+# seam. Every case feeds the
 # owner something awkward a released v1 history, a custom store, a future
 # writer or a failing disk can produce, and pins what the owner does with it:
 # lost model context degrades to `model_unavailable`, reads never write,
@@ -214,7 +214,7 @@ sb_browser_boot <- function(client, store, code) {
   )
 }
 
-# --- C2-1: lost turns ----------------------------------------------------
+# --- Lost turns -----------------------------------------------------------
 
 # Assert the full lost-turns contract for a conversation `id` whose model
 # context cannot be rebuilt: the display is shown, the model is
@@ -237,7 +237,7 @@ sb_expect_lost_turns <- function(fx, id, expected_display, files = NULL) {
       # Never a silent empty context: the live client holds nothing.
       expect_length(counter$client$get_turns(), 0L)
 
-      # C: input goes through the wire admission handler, which refuses it
+      # input goes through the wire admission handler, which refuses it
       # (input_rejected) with no provider call.
       spy$messages <- list()
       expect_warning(
@@ -285,7 +285,7 @@ sb_python_fixture_dir <- function(env = parent.frame()) {
   fx
 }
 
-test_that("C2-1 a Python-written v1 record restores display-only as model_unavailable", {
+test_that("A Python-written v1 record restores display-only as model_unavailable", {
   skip_if_not_installed("ellmer")
   case <- sb_case("py_0_7_0_versioned_ui")
   fx <- sb_python_fixture_dir()
@@ -301,7 +301,7 @@ test_that("C2-1 a Python-written v1 record restores display-only as model_unavai
   expect_true(any(grepl("model context is unavailable", warnings)))
 })
 
-test_that("C2-1 a R-written v1 record with a malformed turns.jsonl line degrades the same way", {
+test_that("A R-written v1 record with a malformed turns.jsonl line degrades the same way", {
   skip_if_not_installed("ellmer")
   case <- sb_case("r_0_5_0")
   dir <- withr::local_tempdir()
@@ -325,7 +325,7 @@ test_that("C2-1 a R-written v1 record with a malformed turns.jsonl line degrades
 
 # --- synthetic v1 plain lists --------------------------------------------
 #
-# The released shape a custom store may hand back (A1's builders): a node
+# The released shape a custom store may hand back: a node
 # per turn, recorded turns in the jsonlite shape, versioned UI messages.
 
 sb_recorded_turn <- function(role, text) {
@@ -398,8 +398,6 @@ sb_cancelled_leaf_record <- function(id = "c_cancelled") {
   )
 }
 
-# --- C2-2: a cancelled bare-exchange leaf --------------------------------
-
 # ellmer's set_turns() and contents_replay() accept a context that ends in
 # an unanswered user turn (normalize_turns() checks only the turn class), so
 # the cancelled leaf is a normal, continuable conversation rather than a
@@ -409,7 +407,7 @@ sb_cancelled_leaf_record <- function(id = "c_cancelled") {
 # bare_exchange) pins only the import structure -- the bare exchange is
 # `cancelled`, the path stops there, turns fold up to that input -- and
 # asserts no restore behavior, so this pins the R restore it implies.
-test_that("C2-2 a cancelled bare-exchange leaf restores and continues with the unanswered turn", {
+test_that("A cancelled bare-exchange leaf restores and continues with the unanswered turn", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()$seed(sb_cancelled_leaf_record())
   seen <- NULL
@@ -458,7 +456,7 @@ test_that("C2-2 a cancelled bare-exchange leaf restores and continues with the u
   })
 })
 
-# --- C2-3: custom plain-list store, malformed v1 shapes -------------------
+# --- Custom plain-list store, malformed v1 shapes -------------------------
 
 sb_good_v1_record <- function(id = "c_good", title = "Good v1") {
   sb_v1_record(
@@ -564,7 +562,7 @@ sb_expect_switch_failure <- function(store, bad_id, good_id = "c_good") {
 for (bad_id in names(sb_malformed_v1_records())) {
   test_that(
     paste0(
-      "C2-3 a malformed v1 record (",
+      "A malformed v1 record (",
       bad_id,
       ") fails restore through the boot path"
     ),
@@ -580,7 +578,7 @@ for (bad_id in names(sb_malformed_v1_records())) {
 
   test_that(
     paste0(
-      "C2-3 a malformed v1 record (",
+      "A malformed v1 record (",
       bad_id,
       ") fails a switch without leaving the active conversation"
     ),
@@ -596,7 +594,7 @@ for (bad_id in names(sb_malformed_v1_records())) {
 # record with no `nodes` is a valid, empty conversation, not a failure. It
 # restores empty with one lossy-import warning and is never written by the
 # read.
-test_that("C2-3 a v1 record without nodes imports as an empty conversation, unwritten", {
+test_that("A v1 record without nodes imports as an empty conversation, unwritten", {
   skip_if_not_installed("ellmer")
   record <- sb_good_v1_record("c_empty")
   record$nodes <- NULL
@@ -624,7 +622,7 @@ test_that("C2-3 a v1 record without nodes imports as an empty conversation, unwr
   expect_identical(sb_store_state(store), before)
 })
 
-test_that("C2-3 the importer rejects mistyped v1 containers as invalid records", {
+test_that("The importer rejects mistyped v1 containers as invalid records", {
   good <- sb_good_v1_record()
   expect_no_error(v2_import_v1_record(good))
   mutate <- function(f) {
@@ -674,7 +672,7 @@ test_that("C2-3 the importer rejects mistyped v1 containers as invalid records",
   }
 })
 
-# --- C2-5: malformed v2 reads --------------------------------------------
+# --- Malformed v2 reads ---------------------------------------------------
 
 sb_text_segments <- function(text) {
   list(list(content = text, content_type = "markdown"))
@@ -787,12 +785,12 @@ sb_malformed_v2_lists <- function() {
   )
 }
 
-test_that("C2-5 a good v2 plain list is accepted by the typed reader", {
+test_that("A good v2 plain list is accepted by the typed reader", {
   record <- v2_record_from_list(sb_good_v2_list())
   expect_identical(v2_detach_record(record), sb_good_v2_list(record@id))
 })
 
-test_that("C2-5 every malformed v2 shape is an invalid record from the typed reader", {
+test_that("Every malformed v2 shape is an invalid record from the typed reader", {
   for (name in names(sb_malformed_v2_lists())) {
     expect_error(
       v2_record_from_list(sb_malformed_v2_lists()[[name]]),
@@ -820,7 +818,7 @@ sb_seed_malformed_v2 <- function(store) {
 for (bad_id in names(sb_malformed_v2_lists())) {
   test_that(
     paste0(
-      "C2-5 a malformed v2 record (",
+      "A malformed v2 record (",
       bad_id,
       ") fails restore through the boot path"
     ),
@@ -832,7 +830,7 @@ for (bad_id in names(sb_malformed_v2_lists())) {
 
   test_that(
     paste0(
-      "C2-5 a malformed v2 record (",
+      "A malformed v2 record (",
       bad_id,
       ") fails a switch without leaving the active conversation"
     ),
@@ -843,7 +841,7 @@ for (bad_id in names(sb_malformed_v2_lists())) {
   )
 }
 
-test_that("C2-5 list() skips an unreadable record with a warning and lists the rest", {
+test_that("List() skips an unreadable record with a warning and lists the rest", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
   partition <- conversation_partition("chat", "u1")
@@ -877,7 +875,7 @@ test_that("C2-5 list() skips an unreadable record with a warning and lists the r
   expect_identical(sb_snapshot(dir), before)
 })
 
-# --- C2-4: unknown fields through a JSON-round-tripping plain-list store --
+# --- Unknown fields through a JSON-round-tripping plain-list store --------
 
 # What a newer writer might add: falsy values are state, not absent fields.
 sb_future <- list(
@@ -965,7 +963,7 @@ sb_without_nulls <- function(x) {
   lapply(x, sb_without_nulls)
 }
 
-test_that("C2-4 an inactive rename keeps every unknown field on every node", {
+test_that("An inactive rename keeps every unknown field on every node", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
@@ -1001,7 +999,7 @@ sb_expect_node_preserved <- function(after, before, nid) {
   )
 }
 
-test_that("C2-4 restore, continue, and save keep unknown fields; nulls drop compactly", {
+test_that("Restore, continue, and save keep unknown fields; nulls drop compactly", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
@@ -1053,7 +1051,7 @@ test_that("C2-4 restore, continue, and save keep unknown fields; nulls drop comp
   expect_identical(sibling$input$future_note, "kept")
 })
 
-test_that("C2-4 a recaptured state entry is replaced whole", {
+test_that("A recaptured state entry is replaced whole", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
@@ -1089,7 +1087,55 @@ test_that("C2-4 a recaptured state entry is replaced whole", {
   sb_expect_node_preserved(after, stamped, "n_0002")
 })
 
-test_that("C2-4 editing an earlier message keeps the original descendants' fields", {
+# Storage preserves an entry name this client does not know; only applying it
+# (restore) fails closed. The stamp goes on an active-path node, so it is
+# separate from `sb_stamp_future` (inactive n_0002, which the tests above
+# rely on).
+# Python: test_history_controller.py boot restore of an unknown state name.
+test_that("An unknown entry on the active path round-trips but restore refuses it", {
+  skip_if_not_installed("ellmer")
+  store <- SbJsonStore$new()
+  id <- sb_write_branching(store)
+  raw <- store$records[[id]]
+  raw$nodes$n_0001$state[["x:future_entry"]] <- list(
+    kind = "x:future_entry",
+    version = 3L,
+    mode = "snapshot",
+    data = list(note = "kept", flag = FALSE),
+    future_zero = 0L
+  )
+  store$seed(raw)
+  stamped <- store$get(NULL, id)
+  expect_true("x:future_entry" %in% names(stamped$nodes$n_0001$state))
+
+  # A typed get/put round trip keeps the entry byte-identical.
+  store$put(
+    sb_partition(),
+    v2_record_to_list(v2_record_from_list(stamped))
+  )
+  after_put <- store$get(NULL, id)
+  expect_identical(
+    after_put$nodes$n_0001$state[["x:future_entry"]],
+    stamped$nodes$n_0001$state[["x:future_entry"]]
+  )
+  puts <- length(store$puts)
+
+  client <- deterministic_chat()
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_error(
+      owner$restore(id),
+      "Unsupported restore state entry 'x:future_entry'",
+      class = "shinychat_error_unknown_state_entry"
+    )
+    expect_null(owner$record)
+    expect_length(client$get_turns(), 0L)
+  })
+  expect_length(store$puts, puts)
+  expect_identical(store$get(NULL, id), after_put)
+})
+
+test_that("Editing an earlier message keeps the original descendants' fields", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
@@ -1136,7 +1182,7 @@ test_that("C2-4 editing an earlier message keeps the original descendants' field
   expect_identical(after$future_note, "kept")
 })
 
-# --- C2-6: publication failures on the paths U7 widened -------------------
+# --- Publication failures -------------------------------------------------
 #
 # A failed put/delete must leave the stored record unchanged, the owner's
 # in-memory view consistent with it, and surface the existing notification
@@ -1153,7 +1199,7 @@ sb_logging_seed <- function(...) {
   store
 }
 
-test_that("C2-6 a failed rename of a v2 record leaves the store and the open view alone", {
+test_that("A failed rename of a v2 record leaves the store and the open view alone", {
   skip_if_not_installed("ellmer")
   store <- sb_logging_seed(sb_good_v2_list("c_a", "Title A"))
   before <- store$get(sb_partition(), "c_a")
@@ -1161,7 +1207,7 @@ test_that("C2-6 a failed rename of a v2 record leaves the store and the open vie
   seen <- sb_mock_notify()
 
   # Inactive: no open conversation. The ready() gate keeps transitions
-  # out until the initial decision settles (R5), so settle it with an
+  # out until the initial decision settles, so settle it with an
   # empty selection first: the rename then fails on its own.
   sb_warnings(sb_browser_boot(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
@@ -1191,7 +1237,7 @@ test_that("C2-6 a failed rename of a v2 record leaves the store and the open vie
   }))
 })
 
-test_that("C2-6 a failed rename of a v1 record leaves the v1 directory byte-identical", {
+test_that("A failed rename of a v1 record leaves the v1 directory byte-identical", {
   skip_if_not_installed("ellmer")
   dir <- withr::local_tempdir()
   fx <- sb_v1_fixture(sb_case("r_0_5_0"), dir, store_class = SbFailingFileStore)
@@ -1214,7 +1260,7 @@ test_that("C2-6 a failed rename of a v1 record leaves the v1 directory byte-iden
   }))
 })
 
-test_that("C2-6 a failing eviction delete never fails the save or leaves the view behind", {
+test_that("A failing eviction delete never fails the save or leaves the view behind", {
   skip_if_not_installed("ellmer")
   other <- function(id, days) {
     stamp <- format(
@@ -1252,7 +1298,7 @@ test_that("C2-6 a failing eviction delete never fails the save or leaves the vie
   expect_true(any(grepl("Could not evict conversation o_old", warned$warnings)))
 })
 
-test_that("C2-6 a failed outgoing save keeps the switch from half-happening", {
+test_that("A failed outgoing save keeps the switch from half-happening", {
   skip_if_not_installed("ellmer")
   store <- sb_logging_seed(
     sb_good_v2_list("c_a", "Title A"),
@@ -1282,4 +1328,47 @@ test_that("C2-6 a failed outgoing save keeps the switch from half-happening", {
     expect_identical(store$get(sb_partition(), "c_b"), before_b)
     expect_length(store$puts, 0L)
   }))
+})
+
+# --- Store-seam read and rewrite gaps -------------------------------------
+
+# Reading a released v1 record is lazy conversion: get() builds the
+# v1-shaped list in memory and must never rewrite a byte on disk.
+test_that("Get() of a released v1 record changes nothing on disk", {
+  dir <- withr::local_tempdir()
+  fx <- sb_v1_fixture(sb_case("r_0_5_0"), dir)
+  files <- sort(list.files(dir, recursive = TRUE))
+  full <- file.path(dir, files)
+  info <- file.info(full)[, c("size", "mtime")]
+  bytes <- sb_snapshot(dir)
+
+  record <- fx$store$get(fx$partition, fx$id)
+  expect_identical(record$schema_version, 1L)
+  expect_identical(record$id, fx$id)
+
+  expect_identical(sort(list.files(dir, recursive = TRUE)), files)
+  expect_identical(file.info(full)[, c("size", "mtime")], info)
+  expect_identical(sb_snapshot(dir), bytes)
+})
+
+# A future writer's unknown non-null top-level record field survives a
+# get() -> put() cycle through the file store (record-level forward
+# compatibility; the node, message and state-entry levels are pinned by
+# the unknown-fields cases above).
+test_that("An unknown non-null top-level record field survives get() and put()", {
+  partition <- conversation_partition("chat", "u1")
+  dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir = dir)
+  raw <- v2_detach_record(v2_open_exchange(new_v2_record("Saved")))
+  raw$future_note <- "kept by a newer writer"
+  store$put(partition, raw)
+
+  saved <- store$get(partition, raw$id)
+  expect_identical(saved$future_note, "kept by a newer writer")
+  store$put(partition, saved)
+
+  expect_identical(
+    FileConversationStore$new(dir = dir)$get(partition, raw$id)$future_note,
+    "kept by a newer writer"
+  )
 })

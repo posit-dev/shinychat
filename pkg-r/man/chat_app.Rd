@@ -126,11 +126,20 @@ persistence. \code{saved <- chat_module$history$save()} saves only the
 existing active conversation and returns whether it was saved. Storage
 and bookmark errors propagate to the caller.
 \code{history$on_save(fn)} and \code{history$on_restore(fn)} register
-\verb{function(values)} callbacks. \code{on_save} runs when a response settles
-and on an explicit \code{save()} (not when you leave a conversation); it
-receives a named list, adds any per-conversation state to keep, and
-returns it. \code{on_restore} runs after a stored conversation becomes
-active, in every restore mode, with the list \code{on_save} returned.
+\verb{function(values)} callbacks. \code{on_save} runs when a response settles,
+on an explicit \code{save()}, when a submission is admitted (before the
+model call), and to capture the starting state when a conversation
+begins; it does not run when you leave a conversation. It receives a
+named list, adds any per-conversation state to keep, and returns it.
+The returned value must be a named, JSON-serializable list: no
+functions or environments, and no \code{NaN} or infinite numbers. A
+malformed value aborts that capture, and no app values are stored
+for it. \code{on_restore} runs after a stored conversation becomes
+active, in every restore mode, with the list \code{on_save} returned. It
+also runs when a Retry or Edit restores the parent position before
+a replacement attempt, receiving the app values saved there. It does
+not run when you load or browse a position that was never sent to
+the model, because no app values were saved for it.
 Callbacks run in registration order. Saved values are never
 migrated, so handle missing keys (for example,
 \code{values$key \%||\% default}).

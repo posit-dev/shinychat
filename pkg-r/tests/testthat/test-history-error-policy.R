@@ -1,3 +1,8 @@
+# Divergence from Python: R has no `on_error = "unhandled"` mode (Python
+# `Chat(on_error=)`). Live chat errors follow `shiny.sanitize.errors` (pinned
+# below), and history notifications are always safe regardless of sanitization
+# (pinned below).
+
 test_that("history notifications are safe independently of Shiny sanitization", {
   notifications <- list()
   local_mocked_bindings(

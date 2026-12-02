@@ -116,11 +116,11 @@ test_that("file-backed history restores after reload", {
   expect_true(app$get_js(
     "typeof messageId === 'string' && messageId.length > 0"
   ))
-  # C: v2 renders a submission only after admission, not optimistically.
+  # v2 renders a submission only after admission, not optimistically.
   expect_equal(sum(unlist(messages()) == "first"), 0)
   app$run_js("releaseFirst();")
   wait_for_message("echo: first")
-  # C: v2 acknowledges every admitted browser submission with input_received.
+  # v2 acknowledges every admitted browser submission with input_received.
   expect_identical(
     app$get_js(
       "admissionActions.map((a) => [a.type, a.id])"
@@ -132,7 +132,7 @@ test_that("file-backed history restores after reload", {
   partition <- conversation_partition("chat", "playwright-user")
   metas <- store$list(partition)
   expect_length(metas, 1L)
-  # C: the exchange-tree store writes schema_version 2.
+  # the exchange-tree store writes schema_version 2.
   expect_identical(store$get(partition, metas[[1]]$id)$schema_version, 2L)
 
   reload_app()

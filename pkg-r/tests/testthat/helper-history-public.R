@@ -1,4 +1,4 @@
-# Shared driver for the public end-to-end history tests (a1ds): the chain in
+# Shared driver for the public end-to-end history tests: the chain in
 # test-chat_history_public_browser.R and the per-producer proofs that build on
 # it. Everything here goes through public surfaces only: real keyboard
 # events, button clicks, `Shiny.setInputValue()` for app-level controls, and

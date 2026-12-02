@@ -1,6 +1,43 @@
 # Faithful not-sent positions: a failed edit leaves a not-sent sibling that
 # can be browsed, reloaded and replayed without ever being written or applied.
 
+# Python: test_history_node_first.py
+# test_terminal_incomplete_predicate_requires_status_input_checkpoint_not_sent
+# holds the same matrix over `node_is_terminal_incomplete`.
+test_that("v2_node_not_sent() requires all four not-sent facts", {
+  node <- function(status, checkpoint, not_sent, has_input) {
+    node <- new_v2_exchange_node(
+      parent_id = "n_0001",
+      status = status,
+      checkpoint = checkpoint
+    )
+    if (isTRUE(has_input)) {
+      node@input <- new_v2_stored_message(
+        "user",
+        list(list(content = "B", content_type = "markdown"))
+      )
+    }
+    node@not_sent <- not_sent
+    node
+  }
+  # Only the full conjunction classifies a known stopped attempt.
+  expect_true(v2_node_not_sent(node("error", "invalid", TRUE, TRUE)))
+  # Each single missing fact does not: a bare terminal status, or an
+  # invalid checkpoint without the not-sent marker, never classifies.
+  expect_false(v2_node_not_sent(node("error", "invalid", NULL, TRUE)))
+  expect_false(v2_node_not_sent(node("error", "invalid", FALSE, TRUE)))
+  expect_false(v2_node_not_sent(node("error", "invalid", TRUE, FALSE)))
+  expect_false(v2_node_not_sent(node("error", "valid", TRUE, TRUE)))
+  expect_false(v2_node_not_sent(node("error", "candidate", TRUE, TRUE)))
+  # Only a failed status is terminal; a live pending producer is not.
+  expect_false(v2_node_not_sent(node("pending", "invalid", TRUE, TRUE)))
+  expect_false(v2_node_not_sent(node("ok", "invalid", TRUE, TRUE)))
+  expect_false(v2_node_not_sent(node("cancelled", "invalid", TRUE, TRUE)))
+  # Python also covers a missing checkpoint; a V2ExchangeNode always
+  # carries a character checkpoint (derived on load), so the
+  # NULL-checkpoint case cannot be constructed in R.
+})
+
 FailPutStore <- R6::R6Class(
   "FailPutStore",
   inherit = FileConversationStore,
@@ -208,7 +245,7 @@ test_that("FA1 a narrow fault leaves a not-sent selection and no restriction", {
       expect_false("input_received" %in% types)
       expect_identical(sum(types == "history_edit_projection"), 1L)
 
-      # D2 fields, no own state, attachments kept.
+      # Error fields, no own state, attachments kept.
       after <- only_record(fx$store, partition)
       node <- after$nodes$n_0004
       expect_identical(node$status, "error")
@@ -635,6 +672,61 @@ test_that("FA5 a failed terminal put notifies once with the fixed text", {
   })
 })
 
+test_that("FA5 a failed terminal put and list still settle and unlock the client", {
+  # A store that is degraded for writes and reads: `fail_staged()`'s
+  # navigation update reads `list()`, and its failure must neither keep the
+  # `preparation_failed` metadata and `remove_loading` from the wire nor
+  # replace the primary `shinychat_failed_edit_not_saved` error.
+  ListFailStore <- R6::R6Class(
+    "ListFailStore",
+    inherit = FailPutStore,
+    public = list(
+      fail_list = FALSE,
+      list = function(partition) {
+        if (self$fail_list) {
+          stop("list failed")
+        }
+        super$list(partition)
+      }
+    )
+  )
+  fx <- fa_fixture()
+  fx$store <- ListFailStore$new(dir = fx$dir)
+  local_mocked_bindings(
+    showNotification = function(ui, ...) invisible(),
+    .package = "shiny"
+  )
+  with_v2_chat(fx$client, fx$store, {
+    owner <- resolve_history_owner(session, "chat")
+    fa_build(owner, session)
+    fa_add_callback(fx, owner)
+    fx$mode <- "narrow"
+    fx$store$fail_from <- fx$store$puts + 2L
+    fx$store$fail_list <- TRUE
+    warnings <- character()
+    spy$messages <- list()
+    withCallingHandlers(
+      fa_edit(session),
+      warning = function(w) {
+        warnings <<- c(warnings, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      }
+    )
+    # The primary error is the (silently handled) failed-edit-not-saved
+    # error: a list failure never surfaces as the edit's error.
+    expect_false(any(grepl("Could not edit the saved message", warnings)))
+    expect_true(any(grepl("could not be saved", warnings)))
+    expect_true(any(grepl("Could not announce the failed message", warnings)))
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_true("remove_loading" %in% types)
+    expect_true(
+      fa_last(spy, "update_exchange_metadata")$data[["2"]]$preparation_failed
+    )
+    expect_identical(sum(types == "history_transition_complete"), 1L)
+    expect_true(fa_private(owner)$selected_not_sent())
+  })
+})
+
 test_that("FA5 a durable terminal put does not notify about storage", {
   fx <- fa_fixture()
   notifications <- character()
@@ -654,7 +746,7 @@ test_that("FA5 a durable terminal put does not notify about storage", {
   })
 })
 
-# ---- FB: Retry and Edit from a not-sent position -------------------------
+# --- Retry and Edit from a not-sent position ------------------------------
 
 fb_resubmit <- function(session, id, kind = "retry", index = 2L) {
   session$setInputs(
@@ -1050,7 +1142,7 @@ test_that("FB3 Retry of a healthy row is refused and an ordinary error row is re
     expect_identical(fb_snapshot(fx, owner), before)
 
     # An ordinary error row (provider failure) is not a not-sent position.
-    # Leaf C makes it retryable, but only while nothing restricts the
+    # It is retryable, but only while nothing restricts the
     # conversation (the error rows themselves are covered in
     # test-chat_history_v2_errors.R).
     record <- v2_finish_exchange(
@@ -1440,6 +1532,80 @@ test_that("a not-sent restore invalidates the queued restore it replaces", {
       expect_true(
         fa_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
       )
+    }
+  )
+})
+
+# Browsing an incompatible sibling under app_restore_failed applies the
+# target's values but never its (unusable) model, keeps the first reason, and
+# stays recoverable: back on the failed leaf a healed Retry restores the
+# parent, never the poisoned detour model. Python:
+# test_recovery_unavailable_target_model_cannot_clear_app_failure /
+# test_recovery_unavailable_detour_keeps_app_failure_recoverable /
+# test_recovery_retry_after_unavailable_detour_restores_parent.
+test_that("FA3 an unavailable detour under app_restore_failed stays display-only and recoverable", {
+  fx <- fa_fixture()
+  with_v2_chat(
+    fx$client,
+    fx$store,
+    on_save = function(values) list(setting = "saved"),
+    {
+      owner <- resolve_history_owner(session, "chat")
+      fb_failed(fx, owner, session, "throw", descendant = FALSE)
+      failed <- only_record(fx$store, partition)
+      baseline <- fx$provider
+
+      # Heal the callback, then make the edited row's recorded context
+      # (still a browsable sibling) unusable: a browse to it cannot clear
+      # app_restore_failed.
+      fx$mode <- "none"
+      record <- owner$record
+      entry <- record@nodes$n_0002@state[["shinychat:turns"]]
+      record@nodes$n_0002@state[["shinychat:turns"]] <- new_v2_state_entry(
+        "shinychat:turns",
+        2L,
+        entry@mode,
+        entry@data
+      )
+      owner$record <- record
+
+      calls <- fx$restore_calls
+      spy$messages <- list()
+      expect_true(owner$navigate(2L, "prev", "unavailable-detour"))
+      expect_identical(owner$record@active_leaf, "n_0002")
+      # Values apply even when the model does not.
+      expect_identical(fx$restore_calls, calls + 1L)
+      expect_identical(fx$values, list(setting = "saved"))
+      expect_identical(fx$client$get_system_prompt(), "poisoned")
+      expect_identical(fa_private(owner)$restriction, "app_restore_failed")
+      update <- fa_last(spy, "history_update")
+      expect_true(update$active_read_only)
+      expect_identical(update$active_read_only_reason, "app_restore_failed")
+      expect_false(fa_private(owner)$can_resubmit())
+
+      # Back on the failed B': the offer to retry is back.
+      expect_true(owner$navigate(2L, "next", "return-failed"))
+      expect_identical(owner$record@active_leaf, "n_0003")
+      expect_identical(fa_private(owner)$restriction, "app_restore_failed")
+      expect_true(fa_private(owner)$can_resubmit())
+
+      # A healed Retry restores the parent, never the poisoned detour
+      # model, and clears the restriction.
+      spy$messages <- list()
+      fb_resubmit(session, "detour-retry")
+      wait_for(session, function() identical(owner$record@response_count, 3L))
+      expect_identical(fx$provider, baseline + 1L)
+      expect_null(fa_private(owner)$restriction)
+      expect_identical(owner$record@active_leaf, "n_0004")
+      expect_identical(fx$client$get_system_prompt(), "old")
+      expect_false(fa_last(spy, "history_update")$active_read_only)
+
+      # The failed node and the parent's recorded context are untouched
+      # (only the deliberately corrupted entry and the selections moved).
+      after <- only_record(fx$store, partition)
+      expect_identical(after$nodes$n_0003, failed$nodes$n_0003)
+      expect_identical(after$nodes$n_0001$state, failed$nodes$n_0001$state)
+      expect_identical(after$nodes$n_0004$checkpoint, "valid")
     }
   )
 })

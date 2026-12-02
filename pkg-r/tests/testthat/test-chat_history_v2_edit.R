@@ -294,6 +294,20 @@ for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
         expect_identical(node@checkpoint, "invalid")
         expect_true(node@not_sent)
         expect_true("remove_loading" %in% types)
+        # The client settles before its composer unlocks. The last
+        # `history_update` and `update_exchange_metadata` precede
+        # `remove_loading`, and neither follows it before the transition
+        # completes (Python's `_fail_staged_input` never unlocks first
+        # either).
+        complete <- which(types == "history_transition_complete")
+        unlock <- which(types == "remove_loading")
+        settled <- seq_len(unlock - 1L)
+        expect_true(any(types[settled] == "history_update"))
+        expect_true(any(types[settled] == "update_exchange_metadata"))
+        expect_false(any(
+          types[seq_along(types) > unlock & seq_along(types) < complete] %in%
+            c("history_update", "update_exchange_metadata")
+        ))
         expect_true(any(vapply(
           wire_actions(spy),
           function(action) {
@@ -373,7 +387,8 @@ test_that("an unpreservable outgoing descendant refuses edit before projection",
     expect_identical(only_record(store, partition), before)
     types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
     expect_false("history_edit_projection" %in% types)
-    expect_true("history_transition_rejected" %in% types)
+    # Malformed state is an unexpected failure, not a safe refusal.
+    expect_false("history_transition_rejected" %in% types)
     expect_true("history_transition_complete" %in% types)
     expect_error(owner$save_on_disconnect(), "Cannot replace a shared prefix")
     owner$replace_client(client, sync = FALSE)
@@ -414,9 +429,11 @@ test_that("navigation preflights target state and restricts a failed app restore
     before <- only_record(store, partition)
     turns <- client$get_turns()
     spy$messages <- list()
+    # Malformed state propagates as a plain error; only the generic
+    # notification reports it, never a refusal.
     expect_error(
       owner$navigate(2L, "prev", "bad"),
-      class = "shinychat_history_rejected"
+      "Invalid shinychat:values snapshot"
     )
     expect_identical(owner$record, broken)
     expect_identical(client$get_turns(), turns)
@@ -432,11 +449,10 @@ test_that("navigation preflights target state and restricts a failed app restore
       ),
       "Could not switch to the saved version"
     )
-    rejection <- Filter(
-      function(x) identical(x$type, "history_transition_rejected"),
-      wire_actions(spy)
-    )[[1]]
-    expect_match(rejection$reason, "saved version cannot be shown")
+    expect_false(
+      "history_transition_rejected" %in%
+        vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    )
 
     for (entry in list(
       new_v2_state_entry("wrong", 1L, "snapshot", "readable"),
@@ -453,7 +469,7 @@ test_that("navigation preflights target state and restricts a failed app restore
       owner$record <- broken
       expect_error(
         owner$navigate(2L, "prev", "invalid"),
-        class = "shinychat_history_rejected"
+        "Invalid model system prompt"
       )
       expect_identical(owner$record, broken)
       expect_identical(only_record(store, partition), before)
@@ -478,7 +494,22 @@ test_that("navigation preflights target state and restricts a failed app restore
       function(x) identical(x$type, "update_exchange_metadata"),
       wire_actions(spy)
     )[[1]]$data
-    expect_identical(metadata[["2"]]$exchange_id, "n_0003")
+    # With `exchange_id` gone from the wire shape (it matches Python's
+    # ExchangeMetadata), locate the entry's node through the record instead:
+    # metadata keys are the path message index where each node's exchange
+    # starts.
+    metadata_node <- function(record, key) {
+      at <- 0L
+      for (node_id in v2_path_node_ids(record)) {
+        node <- record@nodes[[node_id]]
+        if (!is.null(node@input) && identical(at, key)) {
+          return(node_id)
+        }
+        at <- at + length(node@messages)
+      }
+      NULL
+    }
+    expect_identical(metadata_node(owner$record, 2L), "n_0003")
     expect_false(metadata[["2"]]$parent_editable)
     spy$messages <- list()
     owner$add_restore_callback(function(values) stop("restore broke"))
@@ -808,7 +839,7 @@ test_that("refused prompt recapture leaves absence for a fresh client", {
   })
 })
 
-# 7npj port: the retired handle_edit() MIME guard, on the wire edit path.
+# Port of the retired handle_edit() MIME guard, on the wire edit path.
 # An edit whose attachments include an unsupported MIME type is refused
 # before anything is written or resubmitted (the "target" refusal of
 # v2_run_history_transition: "This message can no longer be resubmitted.").
@@ -868,5 +899,424 @@ test_that("an edit rejects unsupported attachment MIME types before resubmitting
     expect_identical(calls, 1L)
     expect_identical(length(store$puts), before)
     expect_identical(owner$record, record_before)
+  })
+})
+
+# The browser's edit wire may carry attachment fields no reader knows (a
+# newer client, or anything else the client chooses). stage_resubmit()
+# filters every attachment to the four known keys (filter_wire_attachments)
+# before validating, staging and projecting, so an unknown field never
+# reaches the staged input, the projection or the store.
+test_that("an edit discards unknown attachment wire fields before staging", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat(reply_for = function(prompt, seq) "answer")
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+
+    expected <- list(list(
+      mime = "text/plain",
+      data_url = "data:text/plain;base64,aGVsbG8=",
+      name = "notes.txt",
+      size = 5L
+    ))
+    spy$messages <- list()
+    session$setInputs(
+      chat_message_edit = list(
+        index = 0L,
+        content = "see attached",
+        requestId = "edit-attach",
+        exchange_id = "n_0001",
+        attachments = list(c(
+          expected[[1]],
+          list(
+            browser_only_field = list(payload = "x" |> strrep(10L))
+          )
+        ))
+      )
+    )
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+
+    staged <- owner$record@active_leaf
+    expect_identical(
+      owner$record@nodes[[staged]]@input@attachments,
+      expected
+    )
+    stored <- only_record(store, partition)
+    expect_identical(stored$nodes[[staged]]$input$attachments, expected)
+    projection <- Filter(
+      function(action) identical(action$type, "history_edit_projection"),
+      wire_actions(spy)
+    )[[1]]
+    expect_identical(projection$attachments, expected)
+  })
+})
+
+# The client's row index is untrusted: every malformed shape (not a single
+# finite number, or a number that matches no row) is a "target" refusal
+# before any staging, projection or mutation -- locate_input's integerish
+# check and its path walk. Python #463 pins None/"0"/True/-1; R refuses the
+# same shapes through the same fixed reason.
+test_that("a malformed wire index refuses the edit without mutation", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    before <- owner$record
+    puts_before <- length(store$puts)
+    malformed <- list(
+      NULL,
+      "0",
+      TRUE,
+      -1L,
+      c(0L, 1L),
+      list(0L),
+      NA_integer_,
+      NaN,
+      Inf,
+      -Inf,
+      0.5,
+      99L
+    )
+    for (i in seq_along(malformed)) {
+      index <- malformed[[i]]
+      request <- sprintf("bad-index-%d", i)
+      spy$messages <- list()
+      expect_warning(
+        session$setInputs(
+          chat_message_edit = list(
+            index = index,
+            content = "replacement",
+            requestId = request,
+            exchange_id = "n_0001"
+          )
+        ),
+        "Could not edit the saved message"
+      )
+      expect_identical(
+        wire_actions(spy),
+        list(
+          list(
+            type = "history_transition_rejected",
+            requestId = request,
+            reason = "This message can no longer be resubmitted."
+          ),
+          list(type = "history_transition_complete", requestId = request)
+        )
+      )
+      expect_identical(owner$record, before)
+    }
+    expect_identical(length(store$puts), puts_before)
+  })
+})
+
+# An unexpected failure (a bug, not a classed refusal) is never mislabeled
+# as a safe refusal: no history_transition_rejected, one notification
+# carrying only the fixed heading -- never the exception text -- the
+# developer warning keeps the cause, and the request still completes.
+# Python #463 pins the same contract for retry and regenerate kinds; R's
+# resubmit shares this wrapper (v2_run_history_transition, the only
+# transition seam).
+test_that("an unexpected edit failure completes without a rejection and notifies the fixed heading", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  shown <- character()
+  testthat::local_mocked_bindings(
+    showNotification = function(ui, ...) shown <<- c(shown, ui),
+    .package = "shiny"
+  )
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    before <- owner$record
+    spy$messages <- list()
+    parent_detail <- NULL
+    expect_warning(
+      withCallingHandlers(
+        v2_run_history_transition(
+          "chat",
+          session,
+          list(requestId = "bug"),
+          function(request_id) stop("private preflight detail"),
+          operation = "edit"
+        ),
+        warning = function(w) {
+          parent_detail <<- conditionMessage(w$parent %||% w)
+        }
+      ),
+      "Could not edit the saved message"
+    )
+    # The real notify_error path: the user sees only the fixed heading,
+    # never the exception text; the cause stays in the warning's parent.
+    expect_identical(shown, "Could not edit the saved message")
+    expect_false(any(grepl("private preflight detail", shown, fixed = TRUE)))
+    expect_match(parent_detail, "private preflight detail")
+    expect_identical(
+      wire_actions(spy),
+      list(list(type = "history_transition_complete", requestId = "bug"))
+    )
+    expect_identical(owner$record, before)
+  })
+})
+
+# Preflight exceptions are unexpected failures, not safe refusals: malformed
+# state on the resubmit path completes through the generic notification, never
+# `history_transition_rejected`, and nothing moves.
+# Python: _history_controller.py `except Exception -> _fail_staged_input`
+# (test_history_model_recovery.py pins the plain ValueError path).
+test_that("a malformed preflight state fails generically instead of refusing", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat("old")
+  shown <- character()
+  testthat::local_mocked_bindings(
+    showNotification = function(ui, ...) shown <<- c(shown, ui),
+    .package = "shiny"
+  )
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    healthy <- owner$record
+    record <- healthy
+    record@nodes$n_0001@state[["shinychat:system_prompt"]] <-
+      new_v2_state_entry("shinychat:system_prompt", 1L, "snapshot", 7L)
+    owner$record <- record
+    store$put(partition, v2_detach_record(record))
+    before <- only_record(store, partition)
+    puts <- length(store$puts)
+    turns <- client$get_turns()
+    spy$messages <- list()
+    parent_detail <- NULL
+    expect_warning(
+      withCallingHandlers(
+        session$setInputs(
+          chat_message_edit = list(
+            index = 0L,
+            content = "replacement",
+            requestId = "malformed"
+          )
+        ),
+        warning = function(w) {
+          parent_detail <<- conditionMessage(w$parent %||% w)
+        }
+      ),
+      "Could not edit the saved message"
+    )
+    expect_identical(shown, "Could not edit the saved message")
+    expect_match(parent_detail, "Invalid model system prompt")
+    expect_identical(
+      wire_actions(spy),
+      list(list(type = "history_transition_complete", requestId = "malformed"))
+    )
+    expect_identical(owner$record, record)
+    expect_identical(length(store$puts), puts)
+    expect_identical(only_record(store, partition), before)
+    expect_identical(client$get_turns(), turns)
+    # Leave a healthy record so the disconnect save has nothing to report.
+    owner$record <- healthy
+  })
+})
+
+# Python: navigation preflight failures take the unexpected-failure path.
+test_that("a malformed navigation destination fails generically instead of refusing", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  client <- deterministic_chat("prompt")
+  shown <- character()
+  testthat::local_mocked_bindings(
+    showNotification = function(ui, ...) shown <<- c(shown, ui),
+    .package = "shiny"
+  )
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    for (i in 1:2) {
+      question <- c("X", "Y")[[i]]
+      owner$on_user_input(question)
+      session$setInputs(chat_user_input = question)
+      wait_for(session, function() identical(owner$record@response_count, i))
+    }
+    session$setInputs(
+      chat_message_edit = list(
+        index = 2L,
+        content = "replacement",
+        requestId = "edit"
+      )
+    )
+    wait_for(session, function() identical(owner$record@response_count, 3L))
+    broken <- v2_set_state_entry(
+      owner$record,
+      "n_0002",
+      new_v2_state_entry("shinychat:values", 1L, "snapshot", list("bad"))
+    )
+    owner$record <- broken
+    before <- only_record(store, partition)
+    spy$messages <- list()
+    parent_detail <- NULL
+    expect_warning(
+      withCallingHandlers(
+        session$setInputs(
+          chat_message_navigate = list(
+            index = 2L,
+            direction = "prev",
+            requestId = "bad-nav"
+          )
+        ),
+        warning = function(w) {
+          parent_detail <<- conditionMessage(w$parent %||% w)
+        }
+      ),
+      "Could not switch to the saved version"
+    )
+    expect_identical(shown, "Could not switch to the saved version")
+    expect_match(parent_detail, "Invalid shinychat:values snapshot")
+    expect_identical(
+      wire_actions(spy),
+      list(list(type = "history_transition_complete", requestId = "bad-nav"))
+    )
+    expect_identical(owner$record, broken)
+    expect_identical(only_record(store, partition), before)
+  })
+})
+
+# An unsupported (well-formed) turns version raised while capturing the
+# OUTGOING leaf still refuses the resubmit: for an edit at index 0 the
+# corrupted n_0001 is the target being captured, not the parent, so the
+# refusal comes from capture_live_model's v2_resolve_turns inside the
+# narrowed catch. That overlap is the accepted residual (plan flag 2, R
+# design call: the class-based catch refuses wherever the class arises);
+# Python makes the same capture failure a generic toast
+# (_history_controller.py `except Exception -> _fail_staged_input`), and
+# navigate, whose handler was removed, keeps it generic.
+test_that("an unsupported turns version on the captured outgoing leaf still refuses the resubmit", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat("old")
+  shown <- character()
+  testthat::local_mocked_bindings(
+    showNotification = function(ui, ...) shown <<- c(shown, ui),
+    .package = "shiny"
+  )
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    healthy <- owner$record
+    record <- healthy
+    entry <- record@nodes$n_0001@state[["shinychat:turns"]]
+    record@nodes$n_0001@state[["shinychat:turns"]] <- new_v2_state_entry(
+      entry@kind,
+      99L,
+      entry@mode,
+      entry@data
+    )
+    owner$record <- record
+    store$put(partition, v2_detach_record(record))
+    before <- only_record(store, partition)
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "replacement",
+          requestId = "unsupported"
+        )
+      ),
+      "Could not edit the saved message"
+    )
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_true("history_transition_rejected" %in% types)
+    expect_true("history_transition_complete" %in% types)
+    expect_false("history_edit_projection" %in% types)
+    expect_match(shown[[1]], "Please try again")
+    expect_identical(owner$record, record)
+    expect_identical(only_record(store, partition), before)
+    owner$record <- healthy
+  })
+})
+
+# preflight_rewind deliberately re-raises an unreplayable parent as a classed
+# refusal before staging or capture: editing the second exchange makes the
+# corrupted n_0001 the parent, so the abort fires in preflight (not in the
+# outgoing capture the previous test pins), the wire carries only the
+# rejection and the completion, and nothing moves.
+# Python: an unreplayable parent raises a plain ValueError
+# (_history_plan.py, no refusal pinned); the R design call keeps the safe
+# refusal.
+test_that("an unsupported parent context refuses the resubmit before staging", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat("old")
+  shown <- character()
+  testthat::local_mocked_bindings(
+    showNotification = function(ui, ...) shown <<- c(shown, ui),
+    .package = "shiny"
+  )
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "original")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    submit_chat_input(session, "second")
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    healthy <- owner$record
+    record <- healthy
+    # The index 2 edit (the wire index counts every message) targets the
+    # second exchange, whose parent is the first: leave the parent's
+    # turns well-formed but at an unsupported version.
+    entry <- record@nodes$n_0001@state[["shinychat:turns"]]
+    record@nodes$n_0001@state[["shinychat:turns"]] <- new_v2_state_entry(
+      entry@kind,
+      99L,
+      entry@mode,
+      entry@data
+    )
+    owner$record <- record
+    store$put(partition, v2_detach_record(record))
+    before <- only_record(store, partition)
+    spy$messages <- list()
+    cause <- NULL
+    expect_warning(
+      withCallingHandlers(
+        session$setInputs(
+          chat_message_edit = list(
+            index = 2L,
+            content = "replacement",
+            requestId = "unsupported-parent"
+          )
+        ),
+        warning = function(w) {
+          cause <<- w$parent$parent %||% w$parent %||% w
+        }
+      ),
+      "Could not edit the saved message"
+    )
+    # The preserved cause proves this is preflight_rewind's parent abort,
+    # not the outgoing capture path.
+    expect_s3_class(cause, "shinychat_error_model_context_unsupported")
+    expect_match(
+      conditionMessage(cause),
+      "parent's model context is unavailable"
+    )
+    expect_identical(
+      wire_actions(spy),
+      list(
+        list(
+          type = "history_transition_rejected",
+          requestId = "unsupported-parent",
+          reason = "This message cannot be resubmitted right now. Please try again."
+        ),
+        list(
+          type = "history_transition_complete",
+          requestId = "unsupported-parent"
+        )
+      )
+    )
+    expect_identical(
+      shown,
+      "This message cannot be resubmitted right now. Please try again."
+    )
+    expect_identical(owner$record, record)
+    expect_identical(only_record(store, partition), before)
+    owner$record <- healthy
   })
 })

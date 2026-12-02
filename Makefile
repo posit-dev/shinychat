@@ -106,7 +106,7 @@ r-check-package:  ## [r] Check package
 r-check-tests:  ## [r] Check tests (FILTER=... to select tests)
 	@echo ""
 	@echo "🧪 Running R tests"
-	cd $(PATH_PKG_R) && FILTER="$(FILTER)" Rscript -e 'filter <- Sys.getenv("FILTER"); devtools::test(filter = if (nzchar(filter)) filter else NULL)'
+	cd $(PATH_PKG_R) && FILTER="$(FILTER)" Rscript -e 'filter <- Sys.getenv("FILTER"); devtools::test(filter = if (nzchar(filter)) filter else NULL, stop_on_failure = TRUE)'
 
 .PHONY: r-check-format
 r-check-format:  ## [r] Check format

@@ -289,12 +289,10 @@ test_that("restriction helpers keep the first reason and gate resolvability by t
   })
 })
 
-# --- A1 -------------------------------------------------------------------
-
 for (kind in names(rc_incompatible)) {
   test_that(
     paste0(
-      "A1 boot restore of incompatible context (",
+      "Boot restore of incompatible context (",
       kind,
       ") is a read-only view"
     ),
@@ -372,12 +370,10 @@ for (kind in names(rc_incompatible)) {
   )
 }
 
-# --- A2 -------------------------------------------------------------------
-
 for (kind in names(rc_incompatible)) {
   test_that(
     paste0(
-      "A2 compatible B <-> incompatible C (",
+      "Compatible B <-> incompatible C (",
       kind,
       ") browses without model rewind"
     ),
@@ -450,9 +446,7 @@ for (kind in names(rc_incompatible)) {
   )
 }
 
-# --- A3 -------------------------------------------------------------------
-
-test_that("A3 a display-only detour never clears model_unavailable", {
+test_that("A display-only detour never clears model_unavailable", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
   rc_rewrite(fx, id, "n_0003", rc_unsupported)
@@ -484,7 +478,7 @@ test_that("A3 a display-only detour never clears model_unavailable", {
   })
 })
 
-test_that("A3 a compatible target whose on_restore throws keeps model_unavailable", {
+test_that("A compatible target whose on_restore throws keeps model_unavailable", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "C")
   rc_rewrite(fx, id, "n_0003", rc_unsupported)
@@ -510,9 +504,7 @@ test_that("A3 a compatible target whose on_restore throws keeps model_unavailabl
   })
 })
 
-# --- A4 -------------------------------------------------------------------
-
-test_that("A4 a live-model validation failure marks model_unavailable without raising", {
+test_that("A live-model validation failure marks model_unavailable without raising", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "C")
   b_turns <- lapply(
@@ -554,12 +546,9 @@ test_that("A4 a live-model validation failure marks model_unavailable without ra
   })
 })
 
-# --- A5 -------------------------------------------------------------------
-
 for (action in c("retry", "edit")) {
   test_that(
     paste0(
-      "A5 ",
       action,
       " of the selected not-sent leaf recovers model_unavailable"
     ),
@@ -624,7 +613,7 @@ for (action in c("retry", "edit")) {
   )
 }
 
-test_that("A5 other targets under model_unavailable are refused read_only without mutation", {
+test_that("Other targets under model_unavailable are refused read_only without mutation", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
   rc_rewrite(fx, id, "n_0003", rc_unsupported)
@@ -667,9 +656,7 @@ test_that("A5 other targets under model_unavailable are refused read_only withou
   })
 })
 
-# --- A6 -------------------------------------------------------------------
-
-test_that("A6 a live producer, busy response or open edit blocks recovery", {
+test_that("A live producer, busy response or open edit blocks recovery", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
   rc_rewrite(fx, id, "n_0003", rc_unsupported)
@@ -709,9 +696,7 @@ test_that("A6 a live producer, busy response or open edit blocks recovery", {
   })
 })
 
-# --- A7 -------------------------------------------------------------------
-
-test_that("A7 a malformed entry (non-list data) fails preflight and is not model_unavailable", {
+test_that("A malformed entry (non-list data) fails preflight and is not model_unavailable", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "B")
   # Both malformed and unsupported on one path: malformed wins.
@@ -728,11 +713,12 @@ test_that("A7 a malformed entry (non-list data) fails preflight and is not model
     calls <- fx$restore_calls
     live <- rc_turns(fx$client)
     spy$messages <- list()
-    err <- tryCatch(
+    # Malformed state is a plain propagating error (the generic transition
+    # failure), not a refusal.
+    expect_error(
       owner$navigate(2L, "next", "to-c"),
-      shinychat_history_rejected = function(e) e$message
+      "Invalid shinychat:turns entry"
     )
-    expect_identical(err, "unavailable")
     expect_null(rc_private(owner)$restriction)
     expect_identical(owner$record@active_leaf, "n_0002")
     expect_identical(rc_bytes(fx, id), before)
@@ -752,7 +738,7 @@ test_that("A7 a malformed entry (non-list data) fails preflight and is not model
   })
 })
 
-test_that("A7 a bad mode never parses, so restore aborts before any mutation", {
+test_that("A bad mode never parses, so restore aborts before any mutation", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "B")
   rc_rewrite(fx, id, "n_0002", function(entry) {
@@ -772,7 +758,7 @@ test_that("A7 a bad mode never parses, so restore aborts before any mutation", {
   })
 })
 
-test_that("A7 a malformed prompt entry is not model_unavailable either", {
+test_that("A malformed prompt entry is not model_unavailable either", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "B")
   raw <- fx$store$get(conversation_partition("chat", "u1"), id)
@@ -787,15 +773,158 @@ test_that("A7 a malformed prompt entry is not model_unavailable either", {
 
   rc_session(fx, {
     rc_restore(owner, session, id)
-    expect_identical(
-      tryCatch(
-        owner$navigate(2L, "next", "to-c"),
-        shinychat_history_rejected = function(e) e$message
-      ),
-      "unavailable"
+    expect_error(
+      owner$navigate(2L, "next", "to-c"),
+      "Invalid model system prompt"
     )
     expect_null(rc_private(owner)$restriction)
     expect_identical(rc_bytes(fx, id), before)
+  })
+})
+
+# An entry name this client does not read was written by a client that knows
+# more: applying the record without it would silently drop state, so every
+# path that applies state fails closed. Storage still preserves it.
+# Python: _history_plan.preflight_state's name loop; boot restore pinned by
+# test_history_controller.py (phase "restore"), navigation by the rewind
+# phase.
+rc_add_unknown_entry <- function(fx, id, node_id, name = "x:future_entry") {
+  raw <- fx$store$get(conversation_partition("chat", "u1"), id)
+  raw$nodes[[node_id]]$state[[name]] <- list(
+    kind = name,
+    version = 1L,
+    mode = "snapshot",
+    data = list(note = "kept")
+  )
+  fx$store$put(conversation_partition("chat", "u1"), raw)
+  invisible(raw)
+}
+
+test_that("An unknown state entry refuses restore before any mutation", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, select = "B")
+  rc_add_unknown_entry(fx, id, "n_0001")
+  before <- rc_bytes(fx, id)
+
+  rc_session(fx, {
+    fx$client$set_system_prompt("live")
+    expect_error(
+      owner$restore(id),
+      "Unsupported restore state entry 'x:future_entry'",
+      class = "shinychat_error_unknown_state_entry"
+    )
+    expect_null(owner$record)
+    expect_null(rc_private(owner)$restriction)
+    expect_identical(fx$client$get_system_prompt(), "live")
+    expect_length(fx$client$get_turns(), 0L)
+    expect_identical(fx$restore_calls, 0L)
+    expect_identical(rc_bytes(fx, id), before)
+  })
+})
+
+test_that("An unknown state entry refuses restore of an interrupted record too", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, select = "B")
+  # The active leaf is neither a valid checkpoint nor not-sent: unresolved.
+  raw <- fx$store$get(conversation_partition("chat", "u1"), id)
+  raw$nodes$n_0002$checkpoint <- "invalid"
+  fx$store$put(conversation_partition("chat", "u1"), raw)
+
+  # Without the unknown entry the record opens as a read-only view.
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    expect_identical(rc_private(owner)$restriction, "interrupted")
+  })
+
+  rc_add_unknown_entry(fx, id, "n_0001")
+  before <- rc_bytes(fx, id)
+  rc_session(fx, {
+    expect_error(
+      owner$restore(id),
+      "Unsupported restore state entry",
+      class = "shinychat_error_unknown_state_entry"
+    )
+    expect_null(owner$record)
+    expect_null(rc_private(owner)$restriction)
+    expect_identical(rc_bytes(fx, id), before)
+  })
+})
+
+test_that("An unknown state entry on the active path stops resubmit and navigation", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    expect_true(owner$navigate(2L, "next", "to-n"))
+    expect_true(rc_private(owner)$can_resubmit())
+    private <- rc_private(owner)
+    private$send_metadata()
+    expect_true(
+      rc_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
+    )
+
+    # Another client leaves an entry this one does not read on the path.
+    healthy <- owner$record
+    record <- healthy
+    record@nodes$n_0001@state[["x:future_entry"]] <- new_v2_state_entry(
+      "x:future_entry",
+      1L,
+      "snapshot",
+      list(note = "kept")
+    )
+    owner$record <- record
+    before <- rc_bytes(fx, id)
+    baseline <- fx$provider
+
+    # Retry is no longer advertised.
+    expect_false(private$can_resubmit())
+    private$send_metadata()
+    private$send_navigation_update()
+    expect_false(
+      rc_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
+    )
+    expect_false(rc_last(spy, "history_update")$active_can_resubmit)
+
+    # Resubmit aborts with the classed error, before staging.
+    expect_error(
+      owner$resubmit(2L, "retry", "unknown"),
+      "Unsupported rewind state entry 'x:future_entry'",
+      class = "shinychat_error_unknown_state_entry"
+    )
+    # On the wire this is an unexpected failure, never a refusal.
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_resubmit = list(
+          index = 2L,
+          kind = "retry",
+          requestId = "unknown-wire"
+        )
+      ),
+      "Could not retry the saved message"
+    )
+    transition <- Filter(
+      function(x) startsWith(x$type %||% "", "history_transition"),
+      wire_actions(spy)
+    )
+    expect_identical(
+      transition,
+      list(
+        list(type = "history_transition_complete", requestId = "unknown-wire")
+      )
+    )
+
+    # Navigation aborts the same way, not as a refusal.
+    expect_error(
+      owner$navigate(2L, "prev", "to-c"),
+      "Unsupported rewind state entry",
+      class = "shinychat_error_unknown_state_entry"
+    )
+    expect_identical(owner$record, record)
+    expect_identical(rc_bytes(fx, id), before)
+    expect_identical(fx$provider, baseline)
+    expect_identical(owner$record@active_leaf, "n_0004")
+    owner$record <- healthy
   })
 })
 
@@ -821,5 +950,183 @@ test_that("the unavailable-context warning is raised after replay has finished",
     expect_false(replaying)
     expect_identical(restriction, "model_unavailable")
     expect_false(owner$is_replaying)
+  })
+})
+
+# --- The not-sent leaf under model_unavailable ------------------------------
+
+# The Retry advertisement must classify the saved parent state without
+# reading (let alone capturing) the poisoned live client: the getters raise,
+# so any live read would fail the offer that Python's
+# test_kvte_notsent_after_unavailable_detour_restores_parent_before_admission
+# proves is computed from the record alone.
+test_that("The retry advertisement never reads the poisoned live model", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
+  rc_rewrite(fx, id, "n_0003", rc_unsupported)
+
+  rc_session(fx, {
+    rc_restore_unavailable(owner, session, id)
+    expect_true(owner$navigate(2L, "next", "to-n"))
+    expect_identical(rc_private(owner)$restriction, "model_unavailable")
+    fx$client$set_system_prompt("poisoned")
+    turns_reader <- fx$client$get_turns
+
+    # Any live-model read raises; classifying the saved state alone must not.
+    rc_set_reader(fx$client, function() stop("live prompt read"))
+    unlockBinding("get_turns", fx$client)
+    fx$client$get_turns <- function(...) stop("live turns read")
+    lockBinding("get_turns", fx$client)
+
+    expect_true(rc_private(owner)$can_resubmit())
+    private <- rc_private(owner)
+    private$send_metadata()
+    private$send_navigation_update()
+    expect_true(
+      rc_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
+    )
+    update <- rc_last(spy, "history_update")
+    expect_true(update$active_read_only)
+    expect_identical(update$active_read_only_reason, "model_unavailable")
+    expect_true(update$active_can_resubmit)
+
+    rc_set_reader(fx$client, fx$reader)
+    unlockBinding("get_turns", fx$client)
+    fx$client$get_turns <- turns_reader
+    lockBinding("get_turns", fx$client)
+    expect_identical(fx$client$get_system_prompt(), "poisoned")
+  })
+})
+
+# A Retry from the selected not-sent leaf under model_unavailable whose
+# parent restore fails again must attach the outcome to the staged node as a
+# NEW not-sent sibling, admit no input, and keep the first reason (the failed
+# retry is still recoverable). Python: test_kvte_failed_parent_recovery_
+# never_admits_input.
+test_that("A retry whose parent restore fails again never admits input", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
+  rc_rewrite(fx, id, "n_0003", rc_unsupported)
+
+  rc_session(fx, {
+    rc_restore_unavailable(owner, session, id)
+    expect_true(owner$navigate(2L, "next", "to-n"))
+    expect_identical(rc_private(owner)$restriction, "model_unavailable")
+    baseline <- fx$provider
+    failed <- rc_parsed(fx, id)@nodes$n_0004
+    fx$client$set_system_prompt("poisoned")
+    fx$mode <- "throw"
+
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_resubmit = list(
+          index = 2L,
+          kind = "retry",
+          requestId = "parent-failure"
+        )
+      ),
+      "Could not retry the saved message"
+    )
+
+    # A NEW not-sent sibling, never a rewrite and never an admission.
+    expect_identical(fx$provider, baseline)
+    expect_identical(owner$record@active_leaf, "n_0005")
+    expect_true(v2_node_not_sent(owner$record@nodes$n_0005))
+    expect_identical(owner$record@nodes$n_0005@parent_id, "n_0001")
+    expect_length(owner$record@nodes$n_0005@state, 0L)
+    expect_identical(
+      owner$record@nodes$n_0001@children,
+      c("n_0002", "n_0003", "n_0004", "n_0005")
+    )
+    saved <- rc_parsed(fx, id)
+    expect_identical(saved@nodes$n_0004, failed)
+    expect_false(grepl(
+      "poisoned",
+      rawToChar(rc_bytes(fx, id)),
+      fixed = TRUE
+    ))
+
+    # First reason wins: the failed retry keeps model_unavailable, and the
+    # offer to try again survives it.
+    expect_identical(rc_private(owner)$restriction, "model_unavailable")
+    expect_true(rc_private(owner)$can_resubmit())
+    update <- rc_last(spy, "history_update")
+    expect_true(update$active_read_only)
+    expect_identical(update$active_read_only_reason, "model_unavailable")
+    expect_true(update$active_can_resubmit)
+    expect_true(
+      rc_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
+    )
+
+    # The healed retry restores the parent and admits the stored input.
+    fx$mode <- "none"
+    spy$messages <- list()
+    session$setInputs(
+      chat_message_resubmit = list(
+        index = 2L,
+        kind = "retry",
+        requestId = "healed"
+      )
+    )
+    wait_for(session, function() identical(owner$record@response_count, 4L))
+    expect_identical(fx$provider, baseline + 1L)
+    expect_null(rc_private(owner)$restriction)
+    expect_identical(owner$record@active_leaf, "n_0006")
+    expect_identical(fx$client$get_system_prompt(), "old")
+    expect_false(rc_last(spy, "history_update")$active_read_only)
+  })
+})
+
+# A not-sent leaf whose parent context is unusable (a turns entry whose kind
+# is not shinychat:turns, or malformed data) must not advertise or accept a
+# Retry: the refusal is the preflight abort, before any staging, and nothing
+# moves. Python: test_kvte_notsent_recovery_rejects_unusable_parent_before_
+# staging (its unavailable_model param corrupts the entry kind).
+test_that("An unusable parent context refuses the Retry before staging", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
+  rc_rewrite(fx, id, "n_0003", rc_unsupported)
+
+  rc_session(fx, {
+    rc_restore_unavailable(owner, session, id)
+    expect_true(owner$navigate(2L, "next", "to-n"))
+    expect_true(rc_private(owner)$can_resubmit())
+
+    # Corrupt the parent's turns entry in memory, as another version might
+    # have left it: resubmit can no longer restore that context.
+    record <- owner$record
+    entry <- record@nodes$n_0001@state[["shinychat:turns"]]
+    record@nodes$n_0001@state[["shinychat:turns"]] <- new_v2_state_entry(
+      "unsupported",
+      entry@version,
+      entry@mode,
+      entry@data
+    )
+    owner$record <- record
+
+    expect_false(rc_private(owner)$can_resubmit())
+    private <- rc_private(owner)
+    private$send_metadata()
+    private$send_navigation_update()
+    expect_false(
+      rc_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
+    )
+    update <- rc_last(spy, "history_update")
+    expect_false(update$active_can_resubmit)
+    expect_identical(update$active_read_only_reason, "model_unavailable")
+
+    before <- rc_bytes(fx, id)
+    baseline <- fx$provider
+    # The entry is malformed (its kind is wrong), so the preflight abort is
+    # a plain propagating error, not a refusal.
+    expect_error(
+      owner$resubmit(2L, "retry", "unusable"),
+      "Invalid shinychat:turns entry"
+    )
+    expect_identical(rc_bytes(fx, id), before)
+    expect_identical(fx$provider, baseline)
+    expect_identical(rc_private(owner)$restriction, "model_unavailable")
+    expect_identical(owner$record@active_leaf, "n_0004")
   })
 })

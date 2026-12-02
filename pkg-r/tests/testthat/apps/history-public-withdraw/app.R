@@ -1,10 +1,10 @@
-# The public withdrawal app (a1ds): the R9 soft-deprecated manual history
+# The public withdrawal app: the soft-deprecated manual history
 # path. chat_server() registers the chat with history off, then
 # chat_enable_history() wires file-backed history to it and returns the
 # cancel() that withdraws the registration. A button exposes that cancel()
 # so a browser test can press it and assert that the withdrawal keeps the
-# transcript and removes Edit (the stale sibling controls are the known
-# backlog item pmn7). Conventions match the other history apps: a file
+# transcript and removes Edit (the stale sibling controls are a known
+# backlog item). Conventions match the other history apps: a file
 # store under SHINYCHAT_HISTORY_TEST_DIR and the deterministic echo client.
 
 library(shiny)
@@ -13,8 +13,8 @@ library(rlang)
 
 library(shinychat)
 
-# chat_enable_history() is soft-deprecated (R9); test-chat_history_public.R
-# "B-11" covers the warning itself, so this app silences it to keep its
+# chat_enable_history() is soft-deprecated; test-chat_history_public.R
+# covers the warning itself, so this app silences it to keep its
 # startup log clean.
 options(lifecycle_verbosity = "quiet")
 

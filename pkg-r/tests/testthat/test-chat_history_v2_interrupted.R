@@ -270,7 +270,7 @@ ri_input <- function(owner, text, id) {
   )
 }
 
-# --- pure helpers ---------------------------------------------------------
+# --- Pure helpers ---------------------------------------------------------
 
 ri_node <- function(
   record,
@@ -349,9 +349,7 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
   expect_length(empty@nodes[[root]]@children, 0L)
 })
 
-# --- B1 -------------------------------------------------------------------
-
-test_that("B1 a stopped stream reloads as an interrupted viewer at its checkpoint", {
+test_that("A stopped stream reloads as an interrupted viewer at its checkpoint", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   stored <- ri_parsed(fx, id)
@@ -439,7 +437,7 @@ test_that("B1 a stopped stream reloads as an interrupted viewer at its checkpoin
   expect_identical(fx$provider, 0L)
 })
 
-test_that("B1 an interrupted record with no checkpoint restores an empty view", {
+test_that("An interrupted record with no checkpoint restores an empty view", {
   fx <- ri_fixture()
   id <- ri_write(fx, "root")
   stored <- ri_parsed(fx, id)
@@ -461,9 +459,7 @@ test_that("B1 an interrupted record with no checkpoint restores an empty view", 
   expect_identical(ri_snapshot(fx), before)
 })
 
-# --- B4 -------------------------------------------------------------------
-
-test_that("B4 an invalid leaf reloads as an interrupted viewer at its ancestor", {
+test_that("An invalid leaf reloads as an interrupted viewer at its ancestor", {
   fx <- ri_fixture()
   id <- ri_write(fx, "invalid")
   stored <- ri_parsed(fx, id)
@@ -488,7 +484,7 @@ test_that("B4 an invalid leaf reloads as an interrupted viewer at its ancestor",
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("B4 New chat from an interrupted root-only view starts a normal chat", {
+test_that("New chat from an interrupted root-only view starts a normal chat", {
   fx <- ri_fixture()
   id <- ri_write(fx, "root")
   before <- ri_snapshot(fx)
@@ -572,8 +568,6 @@ test_that("an interrupted record can restore at a not-sent position", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-# --- B2 -------------------------------------------------------------------
-
 # A viewer on the same store as a live producer. Nested testServer() calls are
 # not allowed, so the viewer is a second owner in the producer's session, with
 # its own client and registration, reading the producer's partition.
@@ -594,7 +588,7 @@ ri_viewer <- function(fx, session, store, partition) {
   viewer
 }
 
-test_that("B2 a viewer never overwrites a producer that is still streaming", {
+test_that("A viewer never overwrites a producer that is still streaming", {
   fx <- ri_fixture()
   seen <- ri_notifications()
   with_v2_chat(fx$client, fx$store, {
@@ -664,7 +658,7 @@ test_that("B2 a viewer never overwrites a producer that is still streaming", {
   expect_identical(ri_parsed(fx, ri_ids(fx))@response_count, 2L)
 })
 
-# --- B3: one test per write-isolation row ----------------------------------
+# --- One test per write-isolation row -------------------------------------
 
 # A fresh interrupted viewer restored from the "branch" file.
 ri_viewer_session <- function(fx, id, code) {
@@ -685,7 +679,7 @@ ri_viewer_session <- function(fx, id, code) {
   })
 }
 
-test_that("B3 correlated admission and Edit/Retry are refused without writes", {
+test_that("Correlated admission and Edit/Retry are refused without writes", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -720,7 +714,7 @@ test_that("B3 correlated admission and Edit/Retry are refused without writes", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("B3 navigation keeps the selection in memory and never persists", {
+test_that("Navigation keeps the selection in memory and never persists", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -735,7 +729,7 @@ test_that("B3 navigation keeps the selection in memory and never persists", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("B3 save, disconnect, outgoing and New chat captures are no-ops", {
+test_that("Save, disconnect, outgoing and New chat captures are no-ops", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -757,7 +751,7 @@ test_that("B3 save, disconnect, outgoing and New chat captures are no-ops", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("B3 the persist chokepoint refuses an interrupted source", {
+test_that("The persist chokepoint refuses an interrupted source", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -781,7 +775,7 @@ test_that("B3 the persist chokepoint refuses an interrupted source", {
   })
 })
 
-test_that("B3 rename, retitle and delete of the isolated active record are refused", {
+test_that("Rename, retitle and delete of the isolated active record are refused", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -833,7 +827,7 @@ test_that("B3 rename, retitle and delete of the isolated active record are refus
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("B3 rename and delete of an inactive unresolved record are refused", {
+test_that("Rename and delete of an inactive unresolved record are refused", {
   fx <- ri_fixture()
   stopped <- ri_write(fx, "stopped")
   # A second, healthy record in the same drawer.
@@ -884,7 +878,7 @@ test_that("B3 rename and delete of an inactive unresolved record are refused", {
   expect_identical(ri_bytes(fx, stopped), before$files[[stopped]])
 })
 
-test_that("B3 delete of a healthy active record refuses a stored unresolved leaf", {
+test_that("Delete of a healthy active record refuses a stored unresolved leaf", {
   fx <- ri_fixture()
   with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
@@ -910,7 +904,7 @@ test_that("B3 delete of a healthy active record refuses a stored unresolved leaf
   })
 })
 
-test_that("B3 a writable pending record of this session still renames", {
+test_that("A writable pending record of this session still renames", {
   fx <- ri_fixture()
   with_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
@@ -923,7 +917,7 @@ test_that("B3 a writable pending record of this session still renames", {
   })
 })
 
-test_that("B3 bookmark pointers are never written by a viewer", {
+test_that("Bookmark pointers are never written by a viewer", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
@@ -939,9 +933,7 @@ test_that("B3 bookmark pointers are never written by a viewer", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-# --- B5 -------------------------------------------------------------------
-
-test_that("B5 New chat after a queued restore keeps the old values out", {
+test_that("New chat after a queued restore keeps the old values out", {
   fx <- ri_fixture()
   healthy <- NULL
   with_v2_chat(fx$client, fx$store, {
@@ -973,7 +965,7 @@ test_that("B5 New chat after a queued restore keeps the old values out", {
   })
 })
 
-test_that("B5 a queued restore is refused for a different selected record", {
+test_that("A queued restore is refused for a different selected record", {
   fx <- ri_fixture()
   healthy <- NULL
   with_v2_chat(fx$client, fx$store, {
@@ -996,9 +988,7 @@ test_that("B5 a queued restore is refused for a different selected record", {
   })
 })
 
-# --- B6 -------------------------------------------------------------------
-
-test_that("B6 interrupted never leaks into a healthy switch", {
+test_that("Interrupted never leaks into a healthy switch", {
   fx <- ri_fixture()
   stopped <- ri_write(fx, "stopped")
   healthy <- NULL

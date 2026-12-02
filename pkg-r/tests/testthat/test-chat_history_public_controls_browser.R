@@ -1,5 +1,5 @@
-# Public history control-surface proofs in real Chrome (a1ds, replicator
-# batch 2): the rows the chain left UNCOVERED that concern Edit and the
+# Public history control-surface proofs in real Chrome: the rows the
+# chain left UNCOVERED that concern Edit and the
 # sibling controls. Reuses helper-history-public.R (the shared driver) and
 # apps/history-public unchanged; the harness facts and shinytest2 0.5.1
 # pitfalls are recorded in helper-history-public.R.
@@ -10,11 +10,11 @@
 #   is not valid offers no enabled Edit affordance -- the disabled button
 #   with "This message can't be edited." instead -- while the conversation
 #   itself stays writable and continues to answer.
-# - U0 Edit/cancel: canceling an open edit keeps the message text and sends
+# - Edit/cancel: canceling an open edit keeps the message text and sends
 #   nothing: no chat_message_edit reaches the server, no provider call is
 #   made, the store file is untouched, and no transition appears on the
 #   wire.
-# - U0 prev/next: each sibling press sends exactly one navigation
+# - prev/next: each sibling press sends exactly one navigation
 #   (chat_message_navigate), and the server settles each press with exactly
 #   one correlated history_transition_complete -- no doubles.
 

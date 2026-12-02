@@ -6,7 +6,7 @@ library(shinychat)
 
 source(Sys.getenv("SHINYCHAT_DETERMINISTIC_CHAT"), local = TRUE)
 
-# The public end-to-end app (a1ds). It is apps/history-v2-failed plus a
+# The public end-to-end app. It is apps/history-v2-failed plus a
 # greeting and a visible provider context, so one session can show that a
 # restored transcript gets no greeting and that the provider is called with
 # the restored turns. Conventions match the other history apps: a file store
@@ -64,7 +64,7 @@ server <- function(input, output, session) {
     }
   })
   observeEvent(input$fault, fault(input$fault))
-  # Public composer control (a1ds coverage map, batch 1): the browser
+  # Public composer control: the browser
   # drives update_chat_user_input() through these inputs the way an app
   # would from a button. prog_draft sets the draft text, prog_attach stages
   # an attachment built with chat_attachment(), and prog_submit submits once

@@ -112,7 +112,7 @@ with_v2_chat <- function(
   server <- function(input, output, session) {
     # Harness normalization: MockShinySession prefixes `ns()` with
     # "mock-session-" where a real root ShinySession's `ns()` is identity,
-    # so `resolve_id()` (and with it the v2 partition, R4) would compute a
+    # so `resolve_id()` (and with it the v2 partition) would compute a
     # different chat id here than in production. Reset a plain mock to
     # identity; module scopes (SessionProxy) are left alone and keep their
     # module prefix.
@@ -148,7 +148,7 @@ with_v2_chat <- function(
   test_expr <- quote({
     # The default scope's partition, computed here so ~30 call sites keep
     # using `partition` unchanged. With any other scope the owner has no
-    # partition at boot (R3) and each test computes its own.
+    # partition at boot and each test computes its own.
     partition <- if (identical(scope, "u1")) {
       conversation_partition("chat", "u1")
     }

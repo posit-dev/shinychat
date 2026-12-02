@@ -15,7 +15,7 @@ v1_import_case <- function(name) {
 }
 
 # A v1 node with one recorded text turn and matching versioned UI --
-# the shape of most A2 fixtures below.
+# the shape of most import fixtures below.
 v1_text_node <- function(
   parent,
   children = character(0),
@@ -62,7 +62,7 @@ v1_expect_pointers_consistent <- function(record) {
   }
 }
 
-# A2-7: an imported record round trips through the typed reader and is
+# An imported record round trips through the typed reader and is
 # never unresolved, even when the active leaf is a cancelled bare
 # exchange.
 v1_expect_valid_v2 <- function(record) {
@@ -74,8 +74,8 @@ v1_expect_valid_v2 <- function(record) {
 # Write a fixture's three files into a temp store directory in the store's
 # own on-disk layout (scope folders carry the sanitize_scope hash), and
 # return the store, partition and conversation id; tests then read through
-# the real FileConversationStore$get(). Shared with A2/B2: this is the
-# fixture helper the A1 brief names. `dir` comes from the caller's
+# the real FileConversationStore$get(). Shared with the v2 import tests:
+# this is the released-writer fixture helper. `dir` comes from the caller's
 # withr::local_tempdir() so the directory lives as long as the test.
 v1_fixture_store <- function(case, dir) {
   conv_id <- jsonlite::fromJSON(case$files$record.json)$id
@@ -98,7 +98,7 @@ v1_fixture_store <- function(case, dir) {
 
 # The exchange-tree display projection, straight off the record,
 # mirroring the owner's replay_display: an exchange's captured messages
-# (which, under the R-native shape -- router decision on shinychat#jvr6
+# (which, under the R-native shape -- a recorded design decision
 # -- lead with the input row as an identity copy), plus the input itself
 # only for a not-sent row, whose messages are empty. Proves rendering an
 # imported record needs no live provider client or session.
@@ -309,7 +309,7 @@ v1_two_node_record <- function(...) {
   )
 }
 
-test_that("A1-1 r_0_5_0: imports the R 0.5.0 fixture with full fidelity", {
+test_that("r_0_5_0: imports the R 0.5.0 fixture with full fidelity", {
   case <- v1_import_case("r_0_5_0")
   fx <- v1_fixture_store(case, dir = withr::local_tempdir())
   v1 <- fx$store$get(fx$partition, fx$id)
@@ -344,7 +344,7 @@ test_that("A1-1 r_0_5_0: imports the R 0.5.0 fixture with full fidelity", {
   expect_null(record@nodes[[root_id]]@state[["shinychat:turns"]])
 })
 
-test_that("A1-1 py_0_7_0: versioned-ui fixture imports with undecodable turns", {
+test_that("py_0_7_0: versioned-ui fixture imports with undecodable turns", {
   case <- v1_import_case("py_0_7_0_versioned_ui")
   fx <- v1_fixture_store(case, dir = withr::local_tempdir())
   # The R reader cannot decode py-written turns: every turns.jsonl line
@@ -371,7 +371,7 @@ test_that("A1-1 py_0_7_0: versioned-ui fixture imports with undecodable turns", 
   )
 })
 
-test_that("A1-1 py_0_7_1: attachment-bearing fixture imports with stripped UI", {
+test_that("py_0_7_1: attachment-bearing fixture imports with stripped UI", {
   case <- v1_import_case("py_0_7_1_attachments")
   fx <- v1_fixture_store(case, dir = withr::local_tempdir())
   v1 <- v1_get_with_turns_warnings(fx, 4L)
@@ -390,12 +390,12 @@ test_that("A1-1 py_0_7_1: attachment-bearing fixture imports with stripped UI", 
   )
 })
 
-test_that("A1-1 py_0_6: unversioned-ui fixture with undecodable turns imports", {
+test_that("py_0_6: unversioned-ui fixture with undecodable turns imports", {
   # Deliberate R divergence from the Python matrix, by design: Python
   # decodes this fixture's turns, so it imports as a paired tree. The R
   # reader cannot decode py-written turns at all, so every node's
   # unversioned UI is dropped (re-derived from no turns into a bare
-  # assistant placeholder). A2's full structure algorithm imports the
+  # assistant placeholder). The full structure algorithm imports the
   # degraded record instead of aborting: every node classifies as a
   # response, so no pairing applies and each node keeps its own bare
   # exchange in a linear chain under the synthesized root.
@@ -450,7 +450,7 @@ test_that("A1-1 py_0_6: unversioned-ui fixture with undecodable turns imports", 
   v1_expect_valid_v2(record)
 })
 
-test_that("A1-2: versioned stored UI is carried verbatim", {
+test_that("Versioned stored UI is carried verbatim", {
   v1 <- v1_two_node_record()
   derived <- v1_display_messages(v1)
   expect_identical(derived$warnings, character(0))
@@ -477,7 +477,7 @@ test_that("A1-2: versioned stored UI is carried verbatim", {
   )
 })
 
-test_that("A1-2: unversioned UI is re-derived from its turns", {
+test_that("Unversioned UI is re-derived from its turns", {
   # The stored UI is stale and unversioned; the turns are authoritative.
   v1 <- v1_two_node_record()
   v1$nodes$n_0001$ui <- list(list(
@@ -498,7 +498,7 @@ test_that("A1-2: unversioned UI is re-derived from its turns", {
   )
 })
 
-test_that("A1-2: an HTML-bearing turn degrades to text without a session", {
+test_that("An HTML-bearing turn degrades to text without a session", {
   request <- ellmer::ContentToolRequest(
     id = "t1",
     name = "map",
@@ -554,7 +554,7 @@ test_that("A1-2: an HTML-bearing turn degrades to text without a session", {
   expect_identical(blocks[[1]]$value_type, "html")
 })
 
-test_that("A1-2: more than one unversioned UI message warns and keeps one", {
+test_that("More than one unversioned UI message warns and keeps one", {
   v1 <- v1_two_node_record()
   v1$nodes$n_0001$ui <- list(
     list(
@@ -589,7 +589,7 @@ test_that("A1-2: more than one unversioned UI message warns and keeps one", {
   )
 })
 
-test_that("A1-2: unversioned UI with no turns warns and drops", {
+test_that("Unversioned UI with no turns warns and drops", {
   v1 <- v1_two_node_record()
   v1$nodes$n_0001$ui <- list(list(
     role = "user",
@@ -618,7 +618,7 @@ test_that("A1-2: unversioned UI with no turns warns and drops", {
   )
 })
 
-test_that("A1-2: system-role and invalid versioned messages warn and drop", {
+test_that("System-role and invalid versioned messages warn and drop", {
   v1 <- v1_two_node_record()
   v1$nodes$n_0002$ui <- list(
     v1_versioned_ui("assistant", "kept"),
@@ -640,7 +640,7 @@ test_that("A1-2: system-role and invalid versioned messages warn and drop", {
   expect_true(any(grepl("(invalid message: ", warns, fixed = TRUE)))
 })
 
-test_that("A1-2: user attachment content is stripped exactly once", {
+test_that("User attachment content is stripped exactly once", {
   attachment <- list(
     mime = "image/png",
     name = "plot.png",
@@ -684,7 +684,7 @@ test_that("A1-2: user attachment content is stripped exactly once", {
   expect_identical(record@nodes$n_0002@input@attachments, list(attachment))
 })
 
-test_that("A1-3: metadata is carried verbatim; values land on the leaf", {
+test_that("Metadata is carried verbatim; values land on the leaf", {
   v1 <- v1_two_node_record(
     id = "c_meta",
     title = "Custom title",
@@ -734,7 +734,7 @@ test_that("A1-3: metadata is carried verbatim; values land on the leaf", {
   expect_length(v2_resolve_values(record), 0L)
 })
 
-test_that("A1-4: the imported record is a valid, continuable v2 record", {
+test_that("The imported record is a valid, continuable v2 record", {
   v1 <- v1_two_node_record()
   v1_before <- rlang::duplicate(v1)
 
@@ -764,7 +764,7 @@ test_that("A1-4: the imported record is a valid, continuable v2 record", {
   expect_identical(v1, v1_before)
 })
 
-test_that("A1-5: a turns_missing node imports as the version-0 sentinel", {
+test_that("A turns_missing node imports as the version-0 sentinel", {
   v1 <- v1_two_node_record()
   v1$nodes$n_0001$turns_missing <- TRUE
 
@@ -788,7 +788,7 @@ test_that("A1-5: a turns_missing node imports as the version-0 sentinel", {
   )
 })
 
-test_that("A1-5: a plain list without the marker imports its turns normally", {
+test_that("A plain list without the marker imports its turns normally", {
   v1 <- v1_two_node_record()
   expect_false("turns_missing" %in% names(v1$nodes$n_0001))
   expect_false("turns_missing" %in% names(v1$nodes$n_0002))
@@ -809,8 +809,8 @@ test_that("A1-5: a plain list without the marker imports its turns normally", {
   expect_null(record@nodes[[root_id]]@state[["shinychat:turns"]])
 })
 
-test_that("A2-6: a branching v1 record now imports", {
-  # Replaces A1-6 (which asserted the unsupported-shape abort): the same
+test_that("A branching v1 record now imports", {
+  # Replaces the earlier unsupported-shape-abort case: the same
   # branching record now imports as sibling pair exchanges sharing the
   # input (Python: test_regenerate_responses_become_sibling_exchanges_
   # sharing_input, the branching shape).
@@ -851,7 +851,7 @@ test_that("A2-6: a branching v1 record now imports", {
     v1_message_content(record@nodes[["n_0002"]]@input),
     "Hello"
   )
-  # Router decision on shinychat#jvr6 (R-native shape): the input row
+  # Recorded design decision (R-native shape): the input row
   # also leads the exchange's messages as a captured identity copy, so
   # imported records are structurally indistinguishable from native v2
   # records.
@@ -867,7 +867,7 @@ test_that("A2-6: a branching v1 record now imports", {
 })
 
 
-test_that("A2-1: a linear record pairs into one exchange per turn", {
+test_that("A linear record pairs into one exchange per turn", {
   # Python: test_linear_record_pairs_into_one_exchange_per_turn. R
   # divergence: R records one turn kind ("shinychat:turns"); Python
   # infers "chatlas" from the stored turn shape.
@@ -891,7 +891,7 @@ test_that("A2-1: a linear record pairs into one exchange per turn", {
   expect_identical(pair@status, "ok")
   expect_identical(pair@input@role, "user")
   expect_identical(v1_message_content(pair@input), "Hello")
-  # Router decision on shinychat#jvr6 (R-native shape): the input row
+  # Recorded design decision (R-native shape): the input row
   # also leads the messages as a captured identity copy.
   expect_identical(v1_message_contents(pair@messages), c("Hello", "Hi there"))
 
@@ -923,7 +923,7 @@ test_that("A2-1: a linear record pairs into one exchange per turn", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-1: regenerate responses become sibling exchanges sharing input", {
+test_that("Regenerate responses become sibling exchanges sharing input", {
   # Python: test_regenerate_responses_become_sibling_exchanges_sharing_input
   v1 <- v1_test_record(
     nodes = list(
@@ -961,7 +961,7 @@ test_that("A2-1: regenerate responses become sibling exchanges sharing input", {
   expect_identical(regenerated@parent_id, "n_0000")
   expect_identical(v1_message_content(first@input), "Hello")
   expect_identical(v1_message_content(regenerated@input), "Hello")
-  # Router decision on shinychat#jvr6 (R-native shape): each sibling's
+  # Recorded design decision (R-native shape): each sibling's
   # messages lead with the shared input row as a captured identity copy.
   expect_identical(
     v1_message_contents(first@messages),
@@ -979,7 +979,7 @@ test_that("A2-1: regenerate responses become sibling exchanges sharing input", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-1: multiple roots re-parent under the synthesized root", {
+test_that("Multiple roots re-parent under the synthesized root", {
   # Python: test_multiple_roots_reparent_under_synthesized_root
   v1 <- v1_test_record(
     nodes = list(
@@ -1025,7 +1025,7 @@ test_that("A2-1: multiple roots re-parent under the synthesized root", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-2: foreign ids are reused verbatim", {
+test_that("Foreign ids are reused verbatim", {
   # Python: test_foreign_ids_are_reused_verbatim. Ids are never parsed:
   # membership checks only, so custom ids import as-is.
   v1 <- v1_test_record(
@@ -1057,7 +1057,7 @@ test_that("A2-2: foreign ids are reused verbatim", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-2: a v1 node named n_0000 imports under a suffixed root", {
+test_that("A v1 node named n_0000 imports under a suffixed root", {
   # Python: test_v1_node_named_n_0000_imports_under_a_suffixed_root. The
   # input node folds into its response's pair exchange, so the v1 node
   # drops its id; the collision case is visible only in the root's name.
@@ -1090,7 +1090,7 @@ test_that("A2-2: a v1 node named n_0000 imports under a suffixed root", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-2: a root id colliding with a v1 node id mints a suffix", {
+test_that("A root id colliding with a v1 node id mints a suffix", {
   # Python: test_root_id_colliding_with_a_v1_node_id_mints_a_suffix. The
   # v1 node n_0000 is a user node, not a root: the synthesized root mints
   # the next free id by membership check, never by parsing.
@@ -1123,7 +1123,7 @@ test_that("A2-2: a root id colliding with a v1 node id mints a suffix", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-3: an interrupted input becomes a cancelled bare exchange", {
+test_that("An interrupted input becomes a cancelled bare exchange", {
   # Python: test_interrupted_input_becomes_cancelled_bare_exchange --
   # v1's navigate-and-edit shape: the first input keeps a bare exchange,
   # the edited user node re-parents under it, and the response-less
@@ -1181,7 +1181,7 @@ test_that("A2-3: an interrupted input becomes a cancelled bare exchange", {
   # exchange under n_0002.
   bare <- record@nodes[["n_0003"]]
   expect_identical(v1_message_content(bare@input), "u2")
-  # Router decision on shinychat#jvr6 (R-native shape): the input row
+  # Recorded design decision (R-native shape): the input row
   # leads the messages as a captured identity copy even on a cancelled
   # bare exchange, so the input still displays after restore.
   expect_identical(v1_message_contents(bare@messages), "u2")
@@ -1222,7 +1222,7 @@ test_that("A2-3: an interrupted input becomes a cancelled bare exchange", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-3: an input-node leaf ends the path at its bare exchange", {
+test_that("An input-node leaf ends the path at its bare exchange", {
   # Python: test_input_node_leaf_ends_path_at_its_bare_exchange. A v1
   # leaf saved at an input node that has a response child it could have
   # followed (mid-regenerate, or after a cancelled regenerate) displayed
@@ -1275,7 +1275,7 @@ test_that("A2-3: an input-node leaf ends the path at its bare exchange", {
   bare <- record@nodes[["n_0003"]]
   expect_identical(bare@parent_id, "n_0002")
   expect_identical(v1_message_content(bare@input), "Try again")
-  # Router decision on shinychat#jvr6 (R-native shape): the input row
+  # Recorded design decision (R-native shape): the input row
   # leads the messages as a captured identity copy even on a cancelled
   # bare exchange.
   expect_identical(v1_message_contents(bare@messages), "Try again")
@@ -1292,7 +1292,7 @@ test_that("A2-3: an input-node leaf ends the path at its bare exchange", {
     pair <- record@nodes[[pair_id]]
     expect_identical(pair@parent_id, "n_0002")
     expect_identical(v1_message_content(pair@input), "Try again")
-    # Router decision on shinychat#jvr6 (R-native shape): the input row
+    # Recorded design decision (R-native shape): the input row
     # leads the messages as a captured identity copy.
     expect_identical(
       v1_message_contents(pair@messages),
@@ -1319,13 +1319,13 @@ test_that("A2-3: an input-node leaf ends the path at its bare exchange", {
       list(role = "user", content = "Try again", attachments = list())
     )
   )
-  # A2-7: a cancelled bare-exchange leaf is a restorable position, never
+  # A cancelled bare-exchange leaf is a restorable position, never
   # an unresolved record.
   expect_false(v2_unresolved_record(record))
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-3: a pointerless input folds into its last response like v1", {
+test_that("A pointerless input folds into its last response like v1", {
   # Python: test_pointerless_input_folds_into_last_response_like_v1. py
   # 0.6.x records carry no selected_child at all: v1's own subtree
   # fallback follows the last child, so the import pairs the input with
@@ -1375,7 +1375,7 @@ test_that("A2-3: a pointerless input folds into its last response like v1", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-4: a stale off-path pointer is order independent", {
+test_that("A stale off-path pointer is order independent", {
   # Python: test_stale_off_path_pointer_is_order_independent. U's entry
   # precedes its parent P's in record order (as foreign-id JSON key order
   # can produce); the remembered continuation from P must be the pair
@@ -1467,7 +1467,7 @@ test_that("A2-4: a stale off-path pointer is order independent", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-4: an orphan parent missing from nodes re-parents under root", {
+test_that("An orphan parent missing from nodes re-parents under root", {
   # Python: test_orphan_parent_missing_from_nodes_reparents_under_root
   v1 <- v1_test_record(
     nodes = list(
@@ -1498,7 +1498,7 @@ test_that("A2-4: an orphan parent missing from nodes re-parents under root", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-4: a one-sided link appends to the parent's children", {
+test_that("A one-sided link appends to the parent's children", {
   # Python: test_one_sided_link_appends_to_parent_children. n_0004's
   # parent names n_0002, but n_0002 does not list n_0004 among its
   # children. The exchange must still hang under n_0002's covering
@@ -1556,7 +1556,7 @@ test_that("A2-4: a one-sided link appends to the parent's children", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-4: a one-sided pointer to a non-child imports without error", {
+test_that("A one-sided pointer to a non-child imports without error", {
   # Python: test_one_sided_pointer_to_non_child_imports_without_error.
   # U's stored pointer selects U2, a one-sided-link input child missing
   # from U's children list. A pointer that does not name an existing child
@@ -1618,7 +1618,7 @@ test_that("A2-4: a one-sided pointer to a non-child imports without error", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-4: a stale pointer to a non-child writes no dangling v2 pointer", {
+test_that("A stale pointer to a non-child writes no dangling v2 pointer", {
   # Python: test_stale_pointer_to_non_child_writes_no_dangling_v2_pointer.
   # n_0003 keeps a bare exchange (it has a non-response child), and its
   # stored pointer names its own parent -- a real node in the record that
@@ -1667,7 +1667,7 @@ test_that("A2-4: a stale pointer to a non-child writes no dangling v2 pointer", 
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-5: a dangling current leaf warns and imports the best-effort leaf", {
+test_that("A dangling current leaf warns and imports the best-effort leaf", {
   # Python: test_dangling_current_leaf_warns_and_imports_best_effort_leaf
   v1 <- v1_two_node_record()
   v1$current_leaf <- "n_9999"
@@ -1687,7 +1687,7 @@ test_that("A2-5: a dangling current leaf warns and imports the best-effort leaf"
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-5: a pointerless record imports at the synthesized root", {
+test_that("A pointerless record imports at the synthesized root", {
   # Python: test_pointerless_record_imports_at_the_synthesized_root. A v1
   # record with no nodes and no current leaf imports as a well-formed
   # empty v2 record -- the same shape a fresh v2 record has -- so restore
@@ -1718,7 +1718,7 @@ test_that("A2-5: a pointerless record imports at the synthesized root", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-5: metadata is carried verbatim", {
+test_that("Metadata is carried verbatim", {
   # Python: test_metadata_is_carried_verbatim. R divergence: R v1
   # records carry no next_node_seq (the R v1 writer never stored one), so
   # the imported record starts at 1 and mints collision-free ids from
@@ -1758,8 +1758,8 @@ test_that("A2-5: metadata is carried verbatim", {
   v1_expect_valid_v2(record)
 })
 
-test_that("A2-7: an imported record is a valid, continuable v2 record", {
-  # A2-7: every A2 fixture result round trips through the typed reader
+test_that("An imported record is a valid, continuable v2 record", {
+  # Every fixture result round trips through the typed reader
   # (asserted per test via v1_expect_valid_v2). Here a record whose
   # active leaf IS the cancelled bare exchange -- the shape a v1
   # interruption produces -- is explicitly never unresolved, and a

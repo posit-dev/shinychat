@@ -10,12 +10,16 @@ are partitioned by a \code{conversation_partition()} (chat id + owner scope);
 implementations should not need to know about users, sessions, or Shiny
 beyond that.
 
-A conversation record is a list with fields \code{schema_version}, \code{id},
-\code{title}, \code{title_source} (\code{"llm"}, \code{"user"}, or \code{NULL}), \code{response_count},
-\code{created_at}, \code{updated_at} (ISO 8601 strings), \code{client_info}, \code{nodes} (a
-named list of turn nodes forming the conversation tree), \code{current_leaf}
-(id of the most recent node, or \code{NULL}), \code{values} (the app state dict
-captured by \code{on_save}), and \code{bookmark_state_id}. A conversation meta list
+A schema-2 conversation record is a list with fields \code{schema_version}
+(\code{2}), \code{id}, \code{title}, \code{title_source} (\code{"llm"}, \code{"user"}, or \code{NULL}),
+\code{response_count}, \code{created_at}, \code{updated_at} (ISO 8601 strings),
+\code{client_info}, \code{nodes}, \code{next_node_seq}, \code{active_leaf} (id of the selected
+leaf node), and \code{bookmark_state_id}. \code{nodes} is a named list of exchange
+nodes forming the conversation tree. Each node has fields such as
+\code{parent_id}, \code{children}, \code{selected_child}, \code{status}, \code{checkpoint},
+\code{not_sent}, and \code{state}. App values captured by \code{on_save} are stored in a
+node's \code{state} under the \code{"shinychat:values"} entry, not in a record-level
+field. A conversation meta list
 is the lightweight summary returned by \code{list()}: \code{id}, \code{title},
 \code{created_at}, \code{updated_at}, and \code{size_bytes} (the backend's storage
 footprint for that conversation, e.g. on-disk bytes).
@@ -27,10 +31,10 @@ the v1 importer (\code{chat_history_v1_import.R}), calls
 \code{check_schema_version()} on every record it reads from a store and every
 record it is about to write, so a custom store doesn't need to check it
 itself. Records come in
-two shapes: \code{get()} may return either a v1-shaped plain list (the
-framework upgrades it on read) or a detached schema-2 plain list, while
-\code{put()} only ever receives detached schema-2 plain lists -- a store never
-needs to convert between the two schemas.
+two shapes: \code{get()} may return either a v1-shaped plain list (written by
+shinychat 0.5.0; the framework upgrades it on read) or a detached schema-2
+plain list, while \code{put()} only ever receives detached schema-2 plain lists
+-- a store never needs to convert between the two schemas.
 }
 \section{Methods}{
 \subsection{Public methods}{
@@ -108,8 +112,9 @@ conversation meta list.}
     \if{html}{\out{<div class="arguments">}}
     \describe{
       \item{\code{partition}}{A \code{conversation_partition()}.}
-      \item{\code{record}}{A conversation record, in the same shape returned by
-\code{get()}.}
+      \item{\code{record}}{A detached schema-2 conversation record (a plain list).
+\code{put()} never receives v1-shaped records, although \code{get()} may return
+them.}
     }
     \if{html}{\out{</div>}}
   }

@@ -30,7 +30,7 @@ store_file_snapshot <- function(path) {
 }
 
 # A v1-shaped record as a plain-list literal, replacing the
-# new_conversation_record() helper deleted with the v1 runtime (7npj):
+# new_conversation_record() helper deleted with the v1 runtime:
 # every field a v1 record carries, with a fresh id and timestamp pair.
 store_v1_record <- function(
   title,

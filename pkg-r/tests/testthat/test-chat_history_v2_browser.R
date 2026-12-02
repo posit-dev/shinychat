@@ -384,7 +384,7 @@ test_that("a new browser continues the exact saved provider context", {
     "!lateActions.some(type => type.startsWith('chunk'))"
   ))
   expect_identical(read_record(), cancelled)
-  # C: discarding the cancelled draft goes through New chat. Through
+  # discarding the cancelled draft goes through New chat. Through
   # public registration clear() no longer resets the cancelled record
   # (reset_cancelled_stream is gone), so an input onto the cancelled
   # pending leaf would be refused; New chat leaves the stored cancelled
@@ -993,10 +993,11 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
     SHINYCHAT_TEST_LIFECYCLE = events,
-    # The reload must reopen the pending conversation, which browser-mode
-    # localStorage cannot name (the client is only told the active id once
-    # the exchange settles), so the reloaded page reaches it through the
-    # public url restore (?shinychat_conversation_id).
+    # The reload reopens the pending conversation through the public url
+    # restore (?shinychat_conversation_id): this test pins that restore
+    # path itself (browser-mode localStorage, which the admission-time
+    # history_update now fills, is pinned by the browser-mode reload test
+    # below).
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_HISTORY_SEED = "no",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
@@ -1024,11 +1025,9 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
   pending_record <- jsonlite::fromJSON(pending)
   expect_identical(pending_record$nodes$n_0001$checkpoint, "candidate")
   app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
-  # Mechanism change: the reload reaches the pending record through the
-  # public url restore instead of browser-mode localStorage (while the
-  # exchange is pending the client has not been told the active id, so
-  # localStorage cannot name it). The query param is set without a
-  # navigation (history.replaceState) and the reload both opens it as a
+  # The reload reaches the pending record through the public url restore
+  # rather than browser-mode localStorage. The query param is set without
+  # a navigation (history.replaceState) and the reload both opens it as a
   # new session and closes the old one, whose cleanup this test asserts:
   # a JS-initiated navigation would keep the old websocket alive and its
   # session-end callbacks would never run (verified empirically).
@@ -1036,6 +1035,101 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
     "window.history.replaceState(null, '', '?shinychat_conversation_id=%s')",
     pending_record$id
   ))
+  app$get_chromote_session()$Page$reload()
+  app$wait_for_js(
+    "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
+  )
+  app$wait_for_js("window.earlySent === true")
+  app$wait_for_js(
+    "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
+  )
+  expect_null(app$get_js(
+    "document.querySelector('#shiny-disconnected-overlay')"
+  ))
+  expect_equal(
+    app$get_js("earlyActions.filter(a => a.type === 'input_received').length"),
+    0
+  )
+  expect_true(app$get_js(
+    "earlyActions.some(a => a.type === 'history_update' && a.active_read_only === true && a.active_read_only_reason === 'interrupted')"
+  ))
+  expect_identical(
+    readLines(events),
+    c(
+      "boot",
+      "ready",
+      "terminal-save",
+      "provider",
+      "cleaned",
+      "released",
+      "boot",
+      "ready"
+    )
+  )
+  expect_identical(readLines(files[[1]]), pending)
+  expect_false(any(grepl(
+    "Cannot restore a conversation",
+    app$get_logs()$message,
+    fixed = TRUE
+  )))
+  # The unfinished exchange is not shown, and the late old tail never arrives.
+  expect_false(app$get_js(
+    "document.querySelector('#chat')?.innerText.includes('unfinished') ?? false"
+  ))
+  expect_false(app$get_js(
+    "document.querySelector('#chat')?.innerText.includes('late old tail') ?? false"
+  ))
+  # The viewer's own disconnect does not write either.
+  app$stop()
+  expect_identical(readLines(files[[1]]), pending)
+})
+
+test_that("a browser-mode reload during the first response reopens the pending conversation", {
+  skip_if_shinytest2_unavailable()
+  history_dir <- withr::local_tempdir()
+  events <- tempfile()
+  withr::defer(unlink(events))
+  withr::local_envvar(
+    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    SHINYCHAT_TEST_LIFECYCLE = events,
+    # Browser-mode restore: the admission-time history_update announces the
+    # new conversation, and the client writes the id to its
+    # shinychat-current:chat localStorage key (ChatApp.tsx ->
+    # setCurrentConversationId()), so the reload alone reopens it -- no url
+    # param needed.
+    SHINYCHAT_TEST_RESTORE_MODE = "browser",
+    SHINYCHAT_HISTORY_SEED = "no",
+    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
+      "helper-deterministic-chat.R"
+    ))
+  )
+  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
+  withr::defer(app$stop())
+  app$run_js("Shiny.setInputValue('hold_terminal', true)")
+  app$wait_for_idle()
+  app$run_js(
+    "Shiny.setInputValue('draft', {value: 'unfinished', submit: true})"
+  )
+  app$wait_for_js(
+    "document.querySelector('#chat [role=log]')?.innerText.includes('echo: unfinished')"
+  )
+  files <- list.files(
+    history_dir,
+    "^record\\.json$",
+    recursive = TRUE,
+    full.names = TRUE
+  )
+  expect_length(files, 1L)
+  pending <- readLines(files[[1]])
+  pending_record <- jsonlite::fromJSON(pending)
+  expect_identical(pending_record$nodes$n_0001$checkpoint, "candidate")
+  # The admission-time announcement is what names the pending
+  # conversation in localStorage, before the held response settles.
+  expect_identical(
+    app$get_js("localStorage.getItem('shinychat-current:chat')"),
+    pending_record$id
+  )
+  app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
   app$get_chromote_session()$Page$reload()
   app$wait_for_js(
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
@@ -1238,10 +1332,10 @@ exercise_claimed_slash_swap <- function(mode) {
   before <- jsonlite::fromJSON(file, simplifyVector = FALSE)
   expect_identical(before$nodes$n_0001$status, "pending")
   if (mode == "reject") {
-    # C: the try_clear refusal segment asserted the can_clear() exception
-    # C1 deleted from client_clear(). clear() refuses again on every path
+    # The try_clear refusal segment asserted the can_clear() exception
+    # deleted from client_clear(). clear() refuses again on every path
     # with a registered owner (this proof app included); the refusal's
-    # unit coverage is B-7 in test-chat_history_public.R, so the segment
+    # unit coverage is the clear() test in test-chat_history_public.R, so the segment
     # stays removed and the rejection trace it shared the branch with
     # runs on.
     expect_identical(
@@ -1548,9 +1642,9 @@ test_that("idle slash can swap immediately and capture display with the live cli
     )
   )
 
-  # C: the try_clear refusal segment asserted the can_clear() exception
-  # C1 deleted from client_clear(). clear() refuses again on every path
-  # with a registered owner (B-7, test-chat_history_public.R); the
+  # The try_clear refusal segment asserted the can_clear() exception
+  # deleted from client_clear(). clear() refuses again on every path
+  # with a registered owner (test-chat_history_public.R); the
   # segment stays removed and the chain continues from the live turn
   # state.
 
@@ -1598,9 +1692,9 @@ test_that("idle slash can swap immediately and capture display with the live cli
       input = "after quiet swap"
     )
   )
-  # C: the tryclear/quietclear refusal segments asserted the can_clear()
-  # exception C1 deleted from client_clear(). clear() refuses again on
-  # every path with a registered owner (B-7, test-chat_history_public.R);
+  # The tryclear/quietclear refusal segments asserted the can_clear()
+  # exception deleted from client_clear(). clear() refuses again on
+  # every path with a registered owner (test-chat_history_public.R);
   # the segments stay removed and the reload-restore tail keeps its
   # saved-record comparison.
   saved_record <- read_record()

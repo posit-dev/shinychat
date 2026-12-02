@@ -44,7 +44,9 @@ example \code{session$groups[[1]]} to scope by group, or a constant like
 
 \item{title}{Title generation strategy. \code{"auto"} (default) for LLM-generated
 titles, a \verb{function(recorded_turns)} for custom titles, or \code{NULL} to skip
-LLM titling (the conversation keeps its initial timestamp-based name).}
+LLM titling (the conversation keeps its fallback title: the first user
+message capped at 50 characters, ending in \code{"..."} when truncated, or
+\code{"New chat"} when there is none).}
 
 \item{max_store_mb}{Maximum total storage in megabytes per chat history
 partition. Oldest conversations are evicted when the limit is exceeded.

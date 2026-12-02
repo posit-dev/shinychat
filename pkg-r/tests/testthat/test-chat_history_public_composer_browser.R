@@ -1,4 +1,4 @@
-# Public composer rows of the a1ds producer coverage map (see the header of
+# Public composer rows of the producer coverage map (see the header of
 # test-chat_history_public_browser.R). Three previously uncovered halves:
 # - input_rejected: a refused ordinary draft keeps its ATTACHMENTS (the text
 #   half is covered by test-chat_history_v2_browser.R). The attachment is
@@ -8,7 +8,7 @@
 # - attachments on input: the accepted ordinary path, which no browser test
 #   staged on the composer before (the edit path is covered by
 #   test-chat_history_v2_held_browser.R).
-# - U0 programmatic draft update + attachment staging, and programmatic
+# - programmatic draft update + attachment staging, and programmatic
 #   update_chat_user_input(submit = TRUE): one wire send, one admission and
 #   one answer, driven through the public hook apps/history-public exposes
 #   (input$prog_draft, input$prog_attach, input$prog_submit).

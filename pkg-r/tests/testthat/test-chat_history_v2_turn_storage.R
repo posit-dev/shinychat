@@ -1,4 +1,4 @@
-# U5: exact-prefix turn storage through the native owner and a real
+# Exact-prefix turn storage through the native owner and a real
 # FileConversationStore. Assertions read the parsed production file record and
 # compare resolved/restored turns and prompts exactly, not entry modes alone.
 
@@ -752,7 +752,7 @@ test_that("failed values capture keeps the terminal turns as an exact delta and 
         get_turns_recorded(client)
       )
     )
-    # C: the wire path reports the refused continuation as input_rejected.
+    # the wire path reports the refused continuation as input_rejected.
     spy$messages <- list()
     expect_warning(
       submit_chat_input(session, "refused", client_message_id = "refused"),
@@ -865,7 +865,7 @@ test_that("provider errors record the live turns and cancellation never leaks in
     wait_for(session, function() {
       !identical(shiny::isolate(chat$status()), "streaming")
     })
-    # C: discarding the cancelled draft goes through New chat (clear()
+    # discarding the cancelled draft goes through New chat (clear()
     # refuses whenever history is on); the cancelled pending exchange is
     # never saved and the fresh conversation starts from the live client.
     shiny::isolate(chat$new_chat())

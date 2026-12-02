@@ -452,6 +452,36 @@ v2_turns_entry_for <- function(parent_turns, child_turns) {
 
 V2_TURNS_VERSION <- 1L
 
+# The state entry names this client reads. R has no hook registry, so these
+# three are the whole known set; any other name was written by a client that
+# knows more, and applying the record without it would silently drop state.
+V2_KNOWN_STATE_ENTRY_KINDS <- c(
+  "shinychat:turns",
+  "shinychat:system_prompt",
+  "shinychat:values"
+)
+
+# Side-effect-free: fail closed on a state entry this client cannot apply
+# anywhere on the path to `node_id`. Storage still preserves unknown entries
+# byte for byte; only applying (restore, rewind, navigation) refuses them.
+v2_check_known_state_entries <- function(
+  record,
+  node_id = record@active_leaf,
+  phase = "restore"
+) {
+  for (id in v2_path_node_ids(record, node_id)) {
+    for (name in names(record@nodes[[id]]@state)) {
+      if (!name %in% V2_KNOWN_STATE_ENTRY_KINDS) {
+        rlang::abort(
+          paste0("Unsupported ", phase, " state entry '", name, "'."),
+          class = "shinychat_error_unknown_state_entry"
+        )
+      }
+    }
+  }
+  invisible(NULL)
+}
+
 # Record-level restrictions that keep a restored or browsed conversation
 # from being continued. The first reason set wins; a resolvable reason is
 # cleared only by a recovery that applied the model, ran `on_restore` and
@@ -954,6 +984,32 @@ v2_node_from_list <- function(data, node_id) {
   } else {
     lapply(data$state, v2_state_entry_from_list)
   }
+  status <- as.character(data$status)
+  # A record whose nodes predate checkpoints (or whose writer omits null
+  # fields) stores no value: derive it with Python's
+  # ExchangeNode.checkpoint_state rule. An explicit value always wins --
+  # an app-set `candidate`, or a failed `invalid` -- and the derived value
+  # is materialized in the in-memory node and written on the next persist.
+  # Python derives it lazily and keeps NULL in memory
+  # (`ExchangeNode.checkpoint_state`), writing the derived value only in
+  # persist_record_locked; the persisted result is the same.
+  checkpoint <- if (is.null(data$checkpoint)) {
+    if (!identical(status, "pending")) {
+      # A settled exchange is a restorable position.
+      "valid"
+    } else if (
+      is.null(data$parent_id) &&
+        is.null(data$input) &&
+        length(data$messages %||% list()) == 0L
+    ) {
+      # A pending, empty, parentless node is a fresh conversation root.
+      "valid"
+    } else {
+      "candidate"
+    }
+  } else {
+    data$checkpoint
+  }
   node <- V2ExchangeNode(
     parent_id = data$parent_id,
     children = if (is.null(data$children)) {
@@ -963,7 +1019,7 @@ v2_node_from_list <- function(data, node_id) {
     },
     selected_child = data$selected_child,
     created_at = as.character(data$created_at),
-    status = as.character(data$status),
+    status = status,
     input = if (is.null(data$input)) {
       NULL
     } else {
@@ -980,7 +1036,7 @@ v2_node_from_list <- function(data, node_id) {
     } else {
       v2_error_entry_from_list(data$error)
     },
-    checkpoint = data$checkpoint,
+    checkpoint = checkpoint,
     not_sent = data$not_sent,
     extra = v2_extract_extra(
       data,

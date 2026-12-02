@@ -41,13 +41,10 @@ JSON, and source files), \code{FALSE} to disable, or a character vector of MIME
 types to restrict what is accepted (each must be one of the supported
 types).
 
-The shape of \verb{input$<id>_user_input} is determined by this argument, so it
-is predictable for a given app. When attachments are disabled (the
-default), it is the typed text as a character string, exactly as before.
-When attachments are enabled, it is always a list of ellmer
-\link[ellmer:Content]{ellmer::Content} objects (the typed text, if any, followed by one content
-object per attachment) - a list even when no files were attached. Splice
-the list into a chat method's \code{...} with \verb{!!!}, e.g.
+\verb{input$<id>_user_input} is always a list of ellmer \link[ellmer:Content]{ellmer::Content}
+objects: the typed text (when not empty) followed by one content per
+attachment, whatever this argument is set to - a list even when no files
+were attached. Splice it into a chat method's \code{...} with \verb{!!!}, e.g.
 \verb{client$stream_async(!!!input$<id>_user_input)}. (No \code{\link[rlang:inject]{rlang::inject()}} is
 needed: ellmer's chat methods collect \code{...} with dynamic dots.)
 

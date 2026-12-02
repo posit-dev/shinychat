@@ -145,6 +145,28 @@ test_that("v2 file serialization and rename failures leave the saved file intact
   )
 })
 
+test_that("A failed publish leaves the same store instance's list() on the previous state", {
+  dir <- withr::local_tempdir()
+  partition <- conversation_partition("chat", "u1")
+  store <- FileConversationStore$new(dir = dir)
+  saved <- v2_detach_record(new_v2_record("Saved"))
+  store$put(partition, saved)
+  # Warm the instance's meta cache first: the pin below is about what the
+  # same store reports after a failed publish, not a cold re-scan.
+  before <- store$list(partition)
+  expect_length(before, 1L)
+
+  update <- saved
+  update$title <- "Unsaved"
+  update$unsupported <- new.env()
+  expect_error(store$put(partition, update), "No method.*environment")
+
+  after <- store$list(partition)
+  expect_identical(after, before)
+  expect_identical(after[[1]]$title, "Saved")
+  expect_identical(after[[1]]$updated_at, saved$updated_at)
+})
+
 test_that("prompt recapture pins inheritance across a turn snapshot", {
   record <- v2_open_exchange(new_v2_record("Saved"))
   root <- v2_root_id(record)
@@ -325,5 +347,92 @@ test_that("recapture never pins turns into a not-sent child", {
   expect_identical(
     pinned@nodes[[fixture$ordinary]]@state[["shinychat:turns"]]@data,
     old
+  )
+})
+
+# #452's deepest levels: a newer writer may add fields INSIDE a stored
+# input's attachments and inside a message segment's sources. Both live in
+# plain lists the typed reader and writer never rewrite, so a file
+# read-modify-write (here: a rename) carries them through untouched. The
+# record, node, message, error, input and state-entry levels, and the
+# null-as-absent rule, are pinned above and in the store-breadth
+# unknown-fields cases.
+test_that("a file read-modify-write keeps unknown fields inside attachments and sources", {
+  partition <- conversation_partition("chat", "u1")
+  dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir = dir)
+  input <- new_v2_stored_message(
+    "user",
+    list(list(content = "see attached", content_type = "markdown")),
+    attachments = list(list(
+      mime = "text/plain",
+      name = "a.txt",
+      size = 1L,
+      data_url = "data:text/plain;base64,YQ=="
+    ))
+  )
+  record <- v2_open_exchange(new_v2_record("Saved"), input)
+  raw <- v2_detach_record(record)
+  raw$nodes$n_0001$input$attachments[[1]]$future_attachment <- "kept"
+  raw$nodes$n_0001$input$segments[[1]]$future_segment <- list(rank = 0L)
+  raw$nodes$n_0001$messages <- list(list(
+    role = "assistant",
+    segments = list(list(
+      type = "web_search_results",
+      version = 1L,
+      sources = list(list(url = "https://x.test", future_source = "kept"))
+    ))
+  ))
+  store$put(partition, raw)
+  saved <- store$get(partition, raw$id)
+
+  # A whole-record read-modify-write through the typed reader/writer.
+  typed <- v2_record_from_list(saved)
+  typed@title <- "Renamed"
+  store$put(partition, v2_detach_record(typed))
+
+  persisted <- FileConversationStore$new(dir = dir)$get(partition, raw$id)
+  expect_identical(persisted$title, "Renamed")
+  stored_input <- persisted$nodes$n_0001$input
+  expect_identical(
+    stored_input$attachments[[1]]$future_attachment,
+    "kept"
+  )
+  expect_identical(stored_input$segments[[1]]$future_segment, list(rank = 0L))
+  block <- persisted$nodes$n_0001$messages[[1]]$segments[[1]]
+  expect_identical(block$sources[[1]]$future_source, "kept")
+})
+
+# #452's sparse-capture rule: a values capture matching the parent's
+# resolved values drops the child's own entry, and the entry's unknown
+# fields (a newer writer's) never keep it alive. The typed reader keeps
+# them in `extra`; the drop decision (v2_sparse_values_entry) consults only
+# the values JSON, so the whole entry goes.
+test_that("a parent-matching values capture drops a child entry with unknown fields", {
+  record <- new_v2_record("Values")
+  root <- v2_root_id(record)
+  record <- v2_sparse_values_entry(record, root, list(dataset = "west"))
+  record <- v2_open_exchange(record)
+  child <- record@active_leaf
+  # The child starts with its own diverging entry; a newer writer's
+  # unknown fields ride on it.
+  record <- v2_sparse_values_entry(record, child, list(dataset = "south"))
+  raw <- v2_detach_record(record)
+  raw$nodes[[child]]$state[["shinychat:values"]]$future_note <- "kept"
+  record <- v2_record_from_list(raw)
+  entry <- record@nodes[[child]]@state[["shinychat:values"]]
+  expect_identical(entry@extra, list(future_note = "kept"))
+
+  # The live app now matches the root's value, so sparse capture inherits
+  # and drops the child's entry; its unknown fields do not keep it alive.
+  recaptured <- v2_sparse_values_entry(
+    record,
+    child,
+    list(dataset = "west")
+  )
+  expect_null(recaptured@nodes[[child]]@state[["shinychat:values"]])
+  expect_identical(
+    v2_resolve_values(recaptured, child),
+    list(dataset = "west")
   )
 })

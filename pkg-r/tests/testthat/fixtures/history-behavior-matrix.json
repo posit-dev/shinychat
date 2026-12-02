@@ -1,89 +1,41 @@
-[
-  {
-    "name": "rename_updates_title_and_marks_user_source",
-    "setup": { "turns": 1 },
-    "operation": { "method": "rename", "args": ["$active_id", "  New   Title  "] },
-    "expect": { "title": "New Title", "title_source": "user" }
-  },
-  {
-    "name": "delete_active_conversation_clears_controller_record",
-    "setup": { "turns": 1 },
-    "operation": { "method": "delete", "args": ["$active_id"] },
-    "expect": {}
-  },
-  {
-    "name": "rename_truncates_title_at_max_length",
-    "setup": { "turns": 1 },
-    "operation": {
-      "method": "rename",
-      "args": [
-        "$active_id",
-        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-      ]
-    },
-    "expect": {
-      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-      "title_source": "user"
-    }
-  },
-  {
-    "name": "rename_empty_title_is_noop",
-    "setup": { "turns": 1 },
-    "operation": { "method": "rename", "args": ["$active_id", "   "] },
-    "expect": { "title_source": null }
-  },
-  {
-    "name": "rename_nonexistent_conversation_id_is_noop",
-    "setup": { "turns": 1 },
-    "operation": { "method": "rename", "args": ["does-not-exist", "New Title"] },
-    "expect": { "response_count": 1, "title_source": null }
-  },
-  {
-    "name": "delete_nonexistent_conversation_id_is_noop",
-    "setup": { "turns": 1 },
-    "operation": { "method": "delete", "args": ["does-not-exist"] },
-    "expect": { "response_count": 1, "title_source": null }
-  },
-  {
-    "name": "switch_to_same_active_id_is_noop",
-    "setup": { "turns": 1 },
-    "operation": { "method": "switch_to", "args": ["$active_id"] },
-    "expect": { "response_count": 1 }
-  },
-  {
-    "name": "new_chat_clears_active_record",
-    "setup": { "turns": 1 },
-    "operation": { "method": "new_chat", "args": [] },
-    "expect": {}
-  },
-  {
-    "name": "switch_to_inactive_conversation_loads_target_record",
-    "setup": { "turns": 1, "conversations": 2 },
-    "operation": { "method": "switch_to", "args": ["$first_id"] },
-    "expect": {}
-  },
-  {
-    "name": "rename_inactive_conversation_updates_store_leaves_active_record",
-    "setup": { "turns": 1, "conversations": 2 },
-    "operation": { "method": "rename", "args": ["$first_id", "Renamed Inactive"] },
-    "expect": { "response_count": 1 }
-  },
-  {
-    "name": "delete_inactive_conversation_leaves_active_record_and_removes_from_store",
-    "setup": { "turns": 1, "conversations": 2 },
-    "operation": { "method": "delete", "args": ["$first_id"] },
-    "expect": { "response_count": 1 }
-  },
-  {
-    "name": "edit_truncates_current_leaf_to_fork_parent",
-    "setup": { "turns": 1 },
-    "operation": { "method": "handle_edit", "args": [0, "edited content", null] },
-    "expect": { "current_leaf": null }
-  },
-  {
-    "name": "navigate_with_no_siblings_is_noop",
-    "setup": { "turns": 1 },
-    "operation": { "method": "handle_navigate", "args": [0, "prev"] },
-    "expect": {}
-  }
-]
+{
+  "schema_version": 2,
+  "description": "Conversation lifecycle guards for the v2 exchange-tree engine. Consumers: pkg-py/tests/test_history_behavior_matrix.py and pkg-r/tests/testthat/test-chat_history_behavior_matrix.R (vendored by make r-sync-fixtures).",
+  "cases": [
+    {"name": "rename_active_normalizes_title_and_marks_user_source", "seed": {"conversations": 1},
+     "operation": {"op": "rename", "target": "$active", "title": "  New   Title  "},
+     "expect": {"active": "$active", "active_title": "New Title", "active_title_source": "user",
+                "stored": {"$active": {"title": "New Title", "title_source": "user"}}}},
+    {"name": "rename_active_truncates_title_at_80_characters", "seed": {"conversations": 1},
+     "operation": {"op": "rename", "target": "$active", "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},
+     "expect": {"active": "$active", "active_title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "active_title_source": "user"}},
+    {"name": "rename_blank_title_is_noop", "seed": {"conversations": 1},
+     "operation": {"op": "rename", "target": "$active", "title": "   "},
+     "expect": {"active": "$active", "active_unchanged": true, "stored_ids": ["$active"]}},
+    {"name": "rename_missing_conversation_is_noop", "seed": {"conversations": 1},
+     "operation": {"op": "rename", "target": "$missing", "title": "New Title"},
+     "expect": {"active": "$active", "active_unchanged": true, "stored_ids": ["$active"]}},
+    {"name": "delete_active_clears_the_active_conversation", "seed": {"conversations": 1},
+     "operation": {"op": "delete", "target": "$active"},
+     "expect": {"active": null, "stored_ids": []}},
+    {"name": "delete_missing_conversation_is_noop", "seed": {"conversations": 1},
+     "operation": {"op": "delete", "target": "$missing"},
+     "expect": {"active": "$active", "active_unchanged": true, "stored_ids": ["$active"]}},
+    {"name": "select_active_conversation_is_noop", "seed": {"conversations": 1},
+     "operation": {"op": "select", "target": "$active"},
+     "expect": {"active": "$active", "active_unchanged": true}},
+    {"name": "new_chat_clears_active_and_keeps_stored", "seed": {"conversations": 1},
+     "operation": {"op": "new"},
+     "expect": {"active": null, "stored_ids": ["$active"]}},
+    {"name": "select_inactive_conversation_restores_it", "seed": {"conversations": 2},
+     "operation": {"op": "select", "target": "$first"},
+     "expect": {"active": "$first", "active_matches_stored": true, "stored_ids": ["$first", "$active"]}},
+    {"name": "rename_inactive_conversation_updates_only_the_store", "seed": {"conversations": 2},
+     "operation": {"op": "rename", "target": "$first", "title": "Renamed Inactive"},
+     "expect": {"active": "$active", "active_unchanged": true,
+                "stored": {"$first": {"title": "Renamed Inactive", "title_source": "user"}}}},
+    {"name": "delete_inactive_conversation_removes_only_it", "seed": {"conversations": 2},
+     "operation": {"op": "delete", "target": "$first"},
+     "expect": {"active": "$active", "active_unchanged": true, "stored_ids": ["$active"]}}
+  ]
+}

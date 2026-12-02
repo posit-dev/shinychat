@@ -1,4 +1,4 @@
-# S-7: browser checks for the chat_ui() history mark.
+# Browser checks for the chat_ui() history mark.
 #
 # - apps/append-user-msg is hand-built (observeEvent + chat_append) and
 #   passes history = FALSE to chat_ui(): its composer must accept a typed

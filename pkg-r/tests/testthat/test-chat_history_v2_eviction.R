@@ -1,4 +1,4 @@
-# C1: budget eviction for the v2 owner.
+# Budget eviction for the v2 owner.
 #
 # Every case drives a LoggingStore over the in-memory store with records of
 # known `size_bytes` (pinned per ID by `store$sizes`), so eviction math is
@@ -81,7 +81,7 @@ ev_ids <- function(store, partition) {
   vapply(store$list(partition), `[[`, "", "id")
 }
 
-test_that("C1-1 an over-budget publish evicts the oldest other conversations first", {
+test_that("An over-budget publish evicts the oldest other conversations first", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -129,7 +129,7 @@ test_that("C1-1 an over-budget publish evicts the oldest other conversations fir
   })
 })
 
-test_that("C1-2 the active record alone over budget evicts every other conversation and warns once", {
+test_that("The active record alone over budget evicts every other conversation and warns once", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -157,7 +157,7 @@ test_that("C1-2 the active record alone over budget evicts every other conversat
   })
 })
 
-test_that("C1-3 max_store_mb = NULL disables eviction; an invalid value aborts at boot", {
+test_that("max_store_mb = NULL disables eviction; an invalid value aborts at boot", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -205,7 +205,7 @@ test_that("C1-3 max_store_mb = NULL disables eviction; an invalid value aborts a
   })
 })
 
-test_that("C1-4 a failing evict hook or store delete warns and the publish still succeeds", {
+test_that("A failing evict hook or store delete warns and the publish still succeeds", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -255,7 +255,7 @@ test_that("C1-4 a failing evict hook or store delete warns and the publish still
   )
 })
 
-test_that("C1-5 an interrupted viewer evicts nothing and writes nothing", {
+test_that("An interrupted viewer evicts nothing and writes nothing", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -306,7 +306,7 @@ test_that("C1-5 an interrupted viewer evicts nothing and writes nothing", {
   )
 })
 
-test_that("C1-6 each publish site triggers eviction (live save, admission, persist)", {
+test_that("Each publish site triggers eviction (live save, admission, persist)", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()

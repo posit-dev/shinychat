@@ -1,4 +1,4 @@
-# Public history, end to end in real Chrome (a1ds, leaf E of the P6 C cutover).
+# Public history, end to end in real Chrome.
 #
 # Everything here goes through package-served assets and public
 # `chat_server(history = history_options(...))` registration. The chain test
@@ -16,7 +16,7 @@
 # - JS navigation never ends the outgoing Shiny session; only CDP
 #   Page$reload() does, which is why pub_reload() uses it.
 #
-# PRODUCER COVERAGE MAP. For every message the producer sends and every U0
+# PRODUCER COVERAGE MAP. For every message the producer sends and every
 # legacy-wire case, the passing public browser test that asserts it, or
 # UNCOVERED with what is missing. Replicators fill the UNCOVERED rows, each
 # in its own file named `test-chat_history_public_<topic>_browser.R`, using
@@ -65,7 +65,7 @@
 #   on Retry). UNCOVERED: on ordinary input (stage a file, send, assert the
 #   stored input carries it; pair with the refused-draft row above).
 #
-# U0 legacy-wire cases (re-proved under v2)
+# Legacy-wire cases (re-proved under v2)
 # - ordinary submit carries a client_message_id and leaves one message:
 #   COVERED. S (client_message_id, nothing rendered before acceptance, one
 #   message after) and B "browser admission holds drafts ...". v2 replaces
@@ -89,7 +89,7 @@
 #   assert the outcome, not the wire: nothing counts chat_message_navigate
 #   inputs per click.
 #
-# R8 checks
+# Startup checks
 # - default chat_ui() + history chat_server(): composer locked until the
 #   first history_update; a message sent right after load is held, not
 #   lost: UNCOVERED. B's early-packet test releases a raw packet on the
@@ -106,16 +106,16 @@
 #   answer. UNCOVERED: an app with the hand-built loop that answers.
 # - cancel() from chat_enable_history() after chat_server(history = FALSE)
 #   withdraws history (transcript kept, Edit gone; do NOT assert the
-#   sibling buttons vanish, that is the known pmn7): UNCOVERED. Only the
-#   R-level test-chat_history_public.R "B-5: cancel() withdraws history ..."
-#   exists; the app button is replicator work.
+#   sibling buttons vanish, that is the known gap): UNCOVERED. Only the
+#   R-level test-chat_history_public.R "cancel() withdraws history ..."
+#   exists; the app button stays uncovered browser work.
 #
-# Counts: 18 rows (9 v2 + 6 U0 + 3 R8), plus the withdrawal check = 19
+# Counts: 18 rows (9 v2 + 6 legacy + 3 startup), plus the withdrawal check = 19
 # checks. COVERED 8 (input_received, history_edit_projection, transition
-# pair, preparation_failed, active_can_resubmit, held drafts, U0 ordinary,
-# U0 edit submit); PARTIAL 5 (input_rejected, attachments, U0 draft/staging,
-# R8 history-off server, R8 hand-built loop); UNCOVERED 6 (parent_editable,
-# U0 programmatic submit, U0 edit/cancel, U0 prev/next, R8 locked/held,
+# pair, preparation_failed, active_can_resubmit, held drafts, legacy ordinary,
+# legacy edit submit); PARTIAL 5 (input_rejected, attachments, legacy draft/staging,
+# startup history-off server, startup hand-built loop); UNCOVERED 6 (parent_editable,
+# legacy programmatic submit, legacy edit/cancel, legacy prev/next, startup locked/held,
 # withdrawal). The PARTIAL rows' missing halves are UNCOVERED work.
 
 test_that("public history: send, reload, edit, fail, browse and retry", {

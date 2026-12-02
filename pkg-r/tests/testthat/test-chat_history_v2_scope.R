@@ -1,5 +1,5 @@
-# Leaf C-A (R3, R4, R5): the scope resolves late, the settled decision is
-# reported once, and the partition is module-namespaced.
+# The scope resolves late, the settled decision is reported once, and
+# the partition is module-namespaced.
 #
 # Every test here boots through `with_v2_chat()`, which registers the
 # chat publicly (`chat_server(history = history_options(...))`, whose
@@ -39,7 +39,7 @@ scope_produce <- function(store) {
   fx
 }
 
-test_that("A-1 a token scope defers the partition and rejects transitions until it resolves", {
+test_that("A token scope defers the partition and rejects transitions until it resolves", {
   store <- LoggingStore$new()
   with_v2_chat(
     deterministic_chat(),
@@ -105,7 +105,7 @@ test_that("A-1 a token scope defers the partition and rejects transitions until 
   )
 })
 
-test_that("A-2 a deferred scope resolves from the signed-in user", {
+test_that("A deferred scope resolves from the signed-in user", {
   session <- shiny::MockShinySession$new()
   session$user <- "ann"
   with_v2_chat(
@@ -123,7 +123,7 @@ test_that("A-2 a deferred scope resolves from the signed-in user", {
   )
 })
 
-test_that("A-3 a function scope resolves at the first flush", {
+test_that("A function scope resolves at the first flush", {
   with_v2_chat(
     deterministic_chat(),
     LoggingStore$new(),
@@ -138,7 +138,7 @@ test_that("A-3 a function scope resolves at the first flush", {
   )
 })
 
-test_that("A-4 a browser restore with a token scope restores when the current id arrives first", {
+test_that("A browser restore with a token scope restores when the current id arrives first", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
   settled <- logical()
@@ -164,7 +164,7 @@ test_that("A-4 a browser restore with a token scope restores when the current id
   )
 })
 
-test_that("A-4 a browser restore with a token scope restores from one setInputs call", {
+test_that("A browser restore with a token scope restores from one setInputs call", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
   settled <- logical()
@@ -190,7 +190,7 @@ test_that("A-4 a browser restore with a token scope restores from one setInputs 
   )
 })
 
-test_that("A-5 a bookmark pointer with a token scope restores only after the token", {
+test_that("A bookmark pointer with a token scope restores only after the token", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
   boot <- shiny::MockShinySession$new()
@@ -227,7 +227,7 @@ test_that("A-5 a bookmark pointer with a token scope restores only after the tok
   )
 })
 
-test_that("A-6 a string scope reports the initial decision once and again on New chat", {
+test_that("A string scope reports the initial decision once and again on New chat", {
   with_v2_chat(
     deterministic_chat(),
     LoggingStore$new(),
@@ -249,7 +249,7 @@ test_that("A-6 a string scope reports the initial decision once and again on New
   )
 })
 
-test_that("A-6 a browser-mode boot with a missing conversation id reports exactly one failure", {
+test_that("A browser-mode boot with a missing conversation id reports exactly one failure", {
   seen <- new.env(parent = emptyenv())
   seen$text <- character()
   testthat::local_mocked_bindings(
@@ -283,7 +283,7 @@ test_that("A-6 a browser-mode boot with a missing conversation id reports exactl
   )
 })
 
-test_that("A-7 the partition uses the module-namespaced chat id", {
+test_that("The partition uses the module-namespaced chat id", {
   store <- LoggingStore$new()
   fx <- NULL
   with_v2_chat(
@@ -347,7 +347,7 @@ test_that("A-7 the partition uses the module-namespaced chat id", {
   })
 })
 
-test_that("A-8 delete is rejected before the partition and proceeds once it is set", {
+test_that("Delete is rejected before the partition and proceeds once it is set", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
   with_v2_chat(

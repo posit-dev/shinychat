@@ -1,4 +1,4 @@
-# The R8-3 startup app (a1ds): chat_ui(history = FALSE) driven by a
+# The startup app: chat_ui(history = FALSE) driven by a
 # hand-built observeEvent() + chat_append() loop, with no chat_server()
 # anywhere. Conventions match apps/history-public: the deterministic echo
 # client from SHINYCHAT_DETERMINISTIC_CHAT, and real keyboard input from

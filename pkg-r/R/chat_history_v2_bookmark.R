@@ -1,9 +1,9 @@
-# Bookmark pointer parsing and stamping (R10): a server bookmark carries
+# Bookmark pointer parsing and stamping: a server bookmark carries
 # this chat's position as `<id>_history_exchange_pointer =
 # list(conversation_id, node_id)`; a bookmark written by a v1 server
 # carries only the legacy `<id>_history_conversation_id` string and is read
 # only. This file is the pure seam that parses one bookmark's values and
-# stamps one out; deciding what to restore from the stamp at boot (D2) is
+# stamps one out; deciding what to restore from the stamp at boot is
 # `boot_history_owner_v2()` in `chat_history_v2.R`.
 
 # Extract the conversation pointer from one bookmark's saved values.
@@ -65,7 +65,7 @@ v2_parse_bookmark_pointer <- function(values, stamp_key, legacy_key) {
 # Stamp this chat's current pointer into a bookmark state's values.
 #
 # A `NULL` pointer (no record yet, no selected leaf, or a viewer whose
-# source is not writable: an interrupted viewer never stamps, R11) writes
+# source is not writable: an interrupted viewer never stamps) writes
 # nothing, leaving any older stamp in the state untouched.
 #
 # @param owner A `HistoryOwnerV2`.
@@ -81,8 +81,8 @@ v2_stamp_bookmark_pointer <- function(owner, stamp_key, state) {
   invisible()
 }
 
-# Server bookmark state plumbing (moved from the retired v1 runtime at
-# 7npj): a bookmarked URL carries its state id as `_state_id_`, and a
+# Server bookmark state plumbing: a
+# bookmarked URL carries its state id as `_state_id_`, and a
 # settled state that is superseded is removed from disk under the app's
 # (or a legacy bookmarkSaveDir's) shiny_bookmarks directory.
 

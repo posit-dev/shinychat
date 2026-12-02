@@ -1,17 +1,17 @@
-# U7-B2: the owner's one read gate. Every stored record read by
+# The owner's one read gate. Every stored record read by
 # HistoryOwnerV2 -- boot restore, the browser/url restore effect,
 # switch_to, rename's write_title, and stored_unresolved -- passes through
 # read_raw(), which lazily imports a v1 record into a detached v2 plain
 # list in memory (Python's _get_record): a released conversation restores,
 # continues, saves, and re-opens through the already tested v2 flow. Reads
-# never write; the first write is the upgrade (the scenarios B2-1..B2-6 of
-# shinychat#jvr6; the Python reference is test_history_controller.py's
+# never write; the first write is the upgrade (the Python reference is
+# test_history_controller.py's
 # lazy-conversion and lossy-warning cases).
 
-# The released-writer fixture matrix (A1), and the fixture's three files
+# The released-writer fixture matrix, and the fixture's three files
 # written into a temp FileConversationStore directory in the store's own
 # on-disk layout -- pinned to the u1 scope with_v2_chat() boots its owner
-# with. A1's helpers are file-local to test-chat_history_v1_import.R, so
+# with. Its helpers are file-local to test-chat_history_v1_import.R, so
 # the small ones this file needs are re-created here.
 
 b2_matrix <- jsonlite::fromJSON(
@@ -51,7 +51,7 @@ b2_v1_fixture <- function(case, dir, id = NULL, scope = "u1") {
 }
 
 # The fixture's recorded turns, decoded the way the R store does
-# (jsonlite serializeJSON payloads keyed by seq). A1's v1_fixture_turns.
+# (jsonlite serializeJSON payloads keyed by seq), like v1_fixture_turns().
 b2_recorded <- function(case) {
   lines <- strsplit(case$files[["turns.jsonl"]], "\n", fixed = TRUE)[[1]]
   entries <- lapply(
@@ -96,7 +96,7 @@ b2_expected_display <- function(case) {
 
 # The exchange-tree display projection, straight off the record,
 # mirroring the owner's replay_display: an exchange's captured messages
-# (which, under the R-native shape -- router decision on shinychat#jvr6
+# (which, under the R-native shape -- a recorded design decision
 # -- lead with the input row as an identity copy), plus the input itself
 # only for a not-sent row, whose messages are empty.
 b2_projection <- function(record) {
@@ -171,7 +171,7 @@ b2_expect_no_lossy_warnings <- function(code) {
 
 b2_private <- function(owner) owner$.__enclos_env__$private
 
-# --- synthetic v1 plain lists (A1's builder shapes) ----------------------
+# --- Synthetic v1 plain lists ---------------------------------------------
 #
 # A minimal recorded text turn in the v1 recorded shape (the exact JSON a
 # released R writer serialized into turns.jsonl), so a synthetic record's
@@ -315,8 +315,8 @@ b2_future_json <- paste0(
   '"bookmark_state_id":null}'
 )
 
-# A custom ConversationStore holding plain JSON round-tripped lists
-# (B2-5): get() may return a v1-shaped plain list -- the framework
+# A custom ConversationStore holding plain JSON round-tripped lists:
+# get() may return a v1-shaped plain list -- the framework
 # upgrades it on read -- while put() must only ever receive detached
 # schema-2 plain lists. The round trip uses the same serialization a
 # JSON-backed store's bytes go through.
@@ -366,9 +366,7 @@ B2PlainListStore <- R6::R6Class(
   )
 )
 
-# --- B2-1 ----------------------------------------------------------------
-
-test_that("B2-1 a released v1 conversation restores, continues, and re-opens", {
+test_that("A released v1 conversation restores, continues, and re-opens", {
   skip_if_not_installed("ellmer")
   case <- b2_case("r_0_5_0")
   dir <- withr::local_tempdir()
@@ -455,9 +453,7 @@ test_that("B2-1 a released v1 conversation restores, continues, and re-opens", {
   })
 })
 
-# --- B2-2 ----------------------------------------------------------------
-
-test_that("B2-2 reads never rewrite the v1 directory", {
+test_that("Reads never rewrite the v1 directory", {
   skip_if_not_installed("ellmer")
   case <- b2_case("r_0_5_0")
   dir <- withr::local_tempdir()
@@ -497,7 +493,7 @@ test_that("B2-2 reads never rewrite the v1 directory", {
       # directions: the outgoing capture finds the live model unchanged,
       # so neither conversation is written. A switch installs a queued
       # restore dispatch, so flush between transitions (the harness
-      # pattern from B2-1) or check_lifecycle rejects the next one as
+      # pattern from the first scenario) or check_lifecycle rejects the next one as
       # unavailable while the previous dispatch is still queued.
       owner$switch_to(live$id)
       session$flushReact()
@@ -562,9 +558,7 @@ test_that("B2-2 reads never rewrite the v1 directory", {
   )
 })
 
-# --- B2-3 ----------------------------------------------------------------
-
-test_that("B2-3 lossy imports warn once per conversation per owner", {
+test_that("Lossy imports warn once per conversation per owner", {
   skip_if_not_installed("ellmer")
   store <- InMemoryConversationStore$new()
   partition <- conversation_partition("chat", "u1")
@@ -623,9 +617,7 @@ test_that("B2-3 lossy imports warn once per conversation per owner", {
   )
 })
 
-# --- B2-4 ----------------------------------------------------------------
-
-test_that("B2-4 rename, delete, and list treat v1 conversations like v2", {
+test_that("Rename, delete, and list treat v1 conversations like v2", {
   skip_if_not_installed("ellmer")
   case <- b2_case("r_0_5_0")
   dir <- withr::local_tempdir()
@@ -679,9 +671,7 @@ test_that("B2-4 rename, delete, and list treat v1 conversations like v2", {
   })
 })
 
-# --- B2-5 ----------------------------------------------------------------
-
-test_that("B2-5 a custom plain-list store upgrades on read and receives only v2", {
+test_that("A custom plain-list store upgrades on read and receives only v2", {
   skip_if_not_installed("ellmer")
   partition <- conversation_partition("chat", "u1")
   v1 <- b2_v1_text_record("c_custom", "Custom", values = list(setting = "kept"))
@@ -748,8 +738,8 @@ test_that("B2-5 a custom plain-list store upgrades on read and receives only v2"
   )))
   expect_gte(length(store$puts), 2L)
 
-  # A fresh owner over the same store restores the continuation (B2-1's
-  # chain against a custom backend).
+  # A fresh owner over the same store restores the continuation (the
+  # same chain against a custom backend).
   expected_turns <- get_turns_recorded(client)
   restored_values <- NULL
   fresh <- deterministic_chat()
@@ -777,9 +767,7 @@ test_that("B2-5 a custom plain-list store upgrades on read and receives only v2"
   })
 })
 
-# --- B2-6 ----------------------------------------------------------------
-
-test_that("B2-6 an imported v1 record is an ordinary resolved record", {
+test_that("An imported v1 record is an ordinary resolved record", {
   skip_if_not_installed("ellmer")
   case <- b2_case("r_0_5_0")
   dir <- withr::local_tempdir()
@@ -794,7 +782,7 @@ test_that("B2-6 an imported v1 record is an ordinary resolved record", {
   writeLines(b2_future_json, file.path(bad_dir, "record.json"))
   before <- b2_bytes(fx$cdir)
 
-  # C: through public registration the owner is correlated, so the boot
+  # through public registration the owner is correlated, so the boot
   # restore and the delete each send a navigation update that lists the
   # partition, and the schema-3 fixture is skipped with the designed
   # warning each time (an incompatible conversation never hides the
@@ -832,7 +820,7 @@ test_that("B2-6 an imported v1 record is an ordinary resolved record", {
   )
 })
 
-# --- 7npj ports: replay fidelity of imported records ----------------------
+# --- Replay fidelity of imported records ----------------------------------
 #
 # Ports of the retired test-chat_history.R replay_ui() fidelity tests,
 # against the v2 read gate's import (the public restore path) instead of

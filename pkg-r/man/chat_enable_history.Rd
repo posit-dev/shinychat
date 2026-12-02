@@ -23,15 +23,23 @@ chat_enable_history(
 \item{...}{Reserved for future use.}
 
 \item{on_save}{An optional \verb{function(values)} called when a response
-settles and on an explicit \code{chat$history$save()}; it does not run when the
-user leaves a conversation. Receives a named list; add any
-per-conversation state you want to persist and return the modified list.
-Multiple callbacks may be registered; they are called in registration
-order.}
+settles, on an explicit \code{chat$history$save()}, when a submission is
+admitted (before the model call), and to capture the starting state when
+a conversation begins; it does not run when the user leaves a
+conversation. Receives a named list; add any per-conversation state you
+want to persist and return the modified list. The returned value must be
+a named, JSON-serializable list: no functions or environments, and no
+\code{NaN} or infinite numbers. A malformed value aborts that capture, and no
+app values are stored for it. Multiple callbacks may be registered; they
+are called in registration order.}
 
 \item{on_restore}{An optional \verb{function(values)} called when a conversation
 is loaded — after it becomes active, on page-load restore and on in-session
-switches, in every \code{restore_mode}. Use it to sync auxiliary UI state (tabs,
+switches, in every \code{restore_mode}. It also runs when a Retry or Edit
+restores the parent position before a replacement attempt, receiving the
+app values saved there. It does not run when you load or browse a
+position that was never sent to the model, because no app values were
+saved for it. Use it to sync auxiliary UI state (tabs,
 model selectors, etc.) to match the restored conversation. Call the
 appropriate \code{updateXxx()} functions here. Receives the \code{values} list
 captured by \code{on_save}. Multiple callbacks may be registered; they are

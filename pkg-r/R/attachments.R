@@ -243,13 +243,9 @@ filter_wire_attachments <- function(attachments) {
   })
 }
 
-# Shape the value exposed on `input$<id>_user_input`. The wire shape encodes the
-# upload mode, so the return type is predictable per mode:
-#   * disabled -> a bare string (the historical string-valued input).
-#   * enabled  -> a {text, attachments} list, always shaped into a splat-ready
-#     list of ellmer Content (text first, then one content per attachment),
-#     even when no files are attached.
-# This is what the registered "shinychat.userInput" handler returns.
+# The browser always submits the {text, attachments, client_message_id}
+# envelope (ShinyTransport.sendInput). The `is.character(value)` early
+# return below only serves a legacy string wire value.
 user_input_contents <- function(value, session = NULL, name = NULL) {
   input_id <- sub(":.*$", "", name %||% "")
   chat_id <- sub("_user_input$", "", input_id)

@@ -1,26 +1,26 @@
-# Public history startup behavior, in real Chrome (a1ds, leaf E of the P6 C
-# cutover): the three R8 rows of the producer coverage map in
+# Public history startup behavior, in real Chrome: the three startup rows
+# of the producer coverage map in
 # test-chat_history_public_browser.R.
 #
-# R8-1: a default (marked) chat_ui() with a history chat_server() keeps the
+# A default (marked) chat_ui() with a history chat_server() keeps the
 #   composer blocked until the first history_update. A message typed and
 #   submitted right after load is held in the composer, not lost: nothing
 #   is submitted while history is outstanding, and once history is ready
 #   the same draft is admitted once and answered.
-# R8-2: a default chat_ui() with chat_server(history = FALSE) receives
+# A default chat_ui() with chat_server(history = FALSE) receives
 #   exactly one history_update with enabled = false, unlocks the composer,
 #   shows no Edit or sibling controls, and answers input.
-# R8-3: a chat_ui(history = FALSE) page driven by a hand-built
+# A chat_ui(history = FALSE) page driven by a hand-built
 #   observeEvent() + chat_append() loop (apps/history-public-manual, no
 #   chat_server() at all) accepts input right after load and answers.
 #
-# R8-1 and R8-2 both need code running before the app connects: to hold
+# The first two both need code running before the app connects: to hold
 # the first history_update open-ended, and to catch the startup update a
 # marked page receives with the first Shiny flush. AppDriver$run_js() is
 # too late for both, so each installs a script with CDP
 # Page$addScriptToEvaluateOnNewDocument() and reboots the page with the
 # helper's pub_reload() (CDP Page$reload; a JS navigation would not end
-# the outgoing session). The R8-1 hold wraps window.WebSocket before the
+# the outgoing session). The marked-chat hold wraps window.WebSocket before the
 # page scripts run and queues every frame carrying a shinyChatMessage
 # envelope until window.__releaseChatFrames() replays them on the socket,
 # so the rest of Shiny (connect, outputs, busy state) behaves normally.

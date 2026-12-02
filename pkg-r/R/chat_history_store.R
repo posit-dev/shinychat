@@ -29,12 +29,16 @@ partition_key <- function(partition) {
 #' implementations should not need to know about users, sessions, or Shiny
 #' beyond that.
 #'
-#' A conversation record is a list with fields `schema_version`, `id`,
-#' `title`, `title_source` (`"llm"`, `"user"`, or `NULL`), `response_count`,
-#' `created_at`, `updated_at` (ISO 8601 strings), `client_info`, `nodes` (a
-#' named list of turn nodes forming the conversation tree), `current_leaf`
-#' (id of the most recent node, or `NULL`), `values` (the app state dict
-#' captured by `on_save`), and `bookmark_state_id`. A conversation meta list
+#' A schema-2 conversation record is a list with fields `schema_version`
+#' (`2`), `id`, `title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
+#' `response_count`, `created_at`, `updated_at` (ISO 8601 strings),
+#' `client_info`, `nodes`, `next_node_seq`, `active_leaf` (id of the selected
+#' leaf node), and `bookmark_state_id`. `nodes` is a named list of exchange
+#' nodes forming the conversation tree. Each node has fields such as
+#' `parent_id`, `children`, `selected_child`, `status`, `checkpoint`,
+#' `not_sent`, and `state`. App values captured by `on_save` are stored in a
+#' node's `state` under the `"shinychat:values"` entry, not in a record-level
+#' field. A conversation meta list
 #' is the lightweight summary returned by `list()`: `id`, `title`,
 #' `created_at`, `updated_at`, and `size_bytes` (the backend's storage
 #' footprint for that conversation, e.g. on-disk bytes).
@@ -46,10 +50,10 @@ partition_key <- function(partition) {
 #' `check_schema_version()` on every record it reads from a store and every
 #' record it is about to write, so a custom store doesn't need to check it
 #' itself. Records come in
-#' two shapes: `get()` may return either a v1-shaped plain list (the
-#' framework upgrades it on read) or a detached schema-2 plain list, while
-#' `put()` only ever receives detached schema-2 plain lists -- a store never
-#' needs to convert between the two schemas.
+#' two shapes: `get()` may return either a v1-shaped plain list (written by
+#' shinychat 0.5.0; the framework upgrades it on read) or a detached schema-2
+#' plain list, while `put()` only ever receives detached schema-2 plain lists
+#' -- a store never needs to convert between the two schemas.
 #' @export
 ConversationStore <- R6::R6Class(
   "ConversationStore",
@@ -74,8 +78,9 @@ ConversationStore <- R6::R6Class(
     #'   `partition`. A rename is just mutating `record$title` and calling
     #'   `put()` again.
     #' @param partition A `conversation_partition()`.
-    #' @param record A conversation record, in the same shape returned by
-    #'   `get()`.
+    #' @param record A detached schema-2 conversation record (a plain list).
+    #'   `put()` never receives v1-shaped records, although `get()` may return
+    #'   them.
     #' @returns `NULL`, invisibly.
     put = function(partition, record) {
       rlang::abort("ConversationStore$put() must be implemented by subclass")

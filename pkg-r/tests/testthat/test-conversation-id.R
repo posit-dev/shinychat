@@ -312,7 +312,7 @@ test_that("set_client(sync = FALSE) leaves the saved conversation untouched", {
       mod$set_client(new_client, sync = FALSE)
       cid_pump(session)
 
-      # C: v2 keeps the active conversation across a swap (R10) instead of
+      # v2 keeps the active conversation across a swap instead of
       # starting a fresh controller; the unsynced client is detached, so it
       # is never saved over the stored record.
       expect_identical(shiny::isolate(mod$history$conversation_id()), saved_id)
@@ -414,7 +414,7 @@ test_that("chat$history$title() follows the submission and response lifecycle", 
       expect_null(shiny::isolate(mod$history$title()))
 
       cid_exchange(session, mod, client, "hi there")
-      # C: v2 persists the conversation at admission, so the fallback title
+      # v2 persists the conversation at admission, so the fallback title
       # is already published when the model is called.
       expect_false(is.null(title_during_call))
       expect_identical(shiny::isolate(mod$history$title()), title_during_call)
@@ -495,7 +495,7 @@ test_that("set_client() keeps the title of a conversation whose first write fail
       )
     },
     {
-      # C: v2 keeps the admitted conversation live in memory when its first
+      # v2 keeps the admitted conversation live in memory when its first
       # write fails (a warning, not a refusal), so `title()` follows the live
       # record rather than waiting for a successful save (v1 withheld it).
       store$fail_puts <- TRUE

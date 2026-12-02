@@ -1,9 +1,9 @@
-# Bookmark pointers (R10/R11): the parser reads a bookmark's stamp values
+# Bookmark pointers: the parser reads a bookmark's stamp values
 # strictly, `bookmark_pointer()` snapshots the live position (never from an
 # isolated viewer), the boot registers the stamp under `bookmarkStore =
 # "server"`, and `restore(id, raw, node_id)` restores a record with a chosen
 # node selected — persisting the moved selection only for a writable source.
-# D2 decides the initial restore from a stamp at boot: the pointed
+# The initial restore is decided from a stamp at boot: the pointed
 # conversation opens before any input arrives, in every restore_mode,
 # superseding the browser/url inputs; invalid or unusable stamps fail
 # loudly with no fallback.
@@ -198,8 +198,6 @@ bk_stamp_state <- function() {
   state
 }
 
-# --- D1-1: the pure parser ----------------------------------------------
-
 test_that("the bookmark pointer parser covers every stamp case", {
   stamp <- "chat_history_exchange_pointer"
   legacy <- "chat_history_conversation_id"
@@ -325,7 +323,7 @@ test_that("the bookmark pointer parser covers every stamp case", {
   expect_false(parsed$invalid)
 })
 
-# --- D1-2: bookmark_pointer() -------------------------------------------
+# --- bookmark_pointer() ---------------------------------------------------
 
 test_that("bookmark_pointer() snapshots the record and its leaf", {
   store <- InMemoryConversationStore$new()
@@ -383,7 +381,7 @@ test_that("an interrupted viewer never exposes a stamp pointer", {
   )
 })
 
-# --- D1-3: stamping ------------------------------------------------------
+# --- Stamping -------------------------------------------------------------
 
 test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
   store <- InMemoryConversationStore$new()
@@ -476,7 +474,7 @@ test_that("a viewer never stamps a bookmark pointer", {
   )
 })
 
-# --- D1-4: restore(id, raw, node_id) ------------------------------------
+# --- restore(id, raw, node_id) --------------------------------------------
 
 test_that("restore() selects a sibling position and persists it once", {
   fx <- bk_produce("branch")
@@ -611,7 +609,7 @@ test_that("a failed publish of the moved selection fails loudly", {
         owner$restore(fx$id, node_id = "n_0002"),
         "injected put failure"
       )
-      # The specified ordering (R10: persisted after a successful
+      # The specified ordering (persisted after a successful
       # restore) means the selection applied in memory and the restore
       # aborted before the app values dispatched; the stored record keeps
       # its leaf and the failure surfaces to the caller's error path.
@@ -625,7 +623,7 @@ test_that("a failed publish of the moved selection fails loudly", {
   )
 })
 
-# --- D2: the boot decision from a bookmark stamp ------------------------
+# --- The boot decision from a bookmark stamp ------------------------------
 
 # A MockShinySession whose restore context is active with the given
 # bookmark values -- the shape a real server-bookmark restore presents to
@@ -673,9 +671,82 @@ bk_seen_client <- function(seen) {
   client
 }
 
-# The released-writer v1 fixture matrix (A1), pinned to the u1 scope
-# with_v2_chat() boots its owner with -- the small local copy of A1's
-# file-local fixture helper (B2 re-creates the same ones).
+# Python: test_history_node_first_review.py
+# test_failed_bookmark_restores_selected_display_without_admission pins the
+# same seam: a pointer to a known terminal failure is a display position.
+test_that("a bookmark pointer to a not-sent node restores its display without admission", {
+  fx <- bk_produce("branch")
+  partition <- conversation_partition("chat", "u1")
+  # A failed edit of B: a not-sent sibling under the same parent as B,
+  # stored as the selected leaf the way a real failed edit leaves it.
+  record <- v2_record_from_list(fx$store$get(partition, fx$id))
+  record <- v2_open_exchange(
+    record,
+    new_v2_stored_message(
+      "user",
+      list(list(content = "B prime", content_type = "markdown"))
+    ),
+    parent_id = "n_0001"
+  )
+  failed <- record@active_leaf
+  record <- v2_finish_exchange(record, failed, "error", V2_ERROR_NOT_SENT)
+  record@nodes[[failed]]@checkpoint <- "invalid"
+  record@nodes[[failed]]@not_sent <- TRUE
+  record <- v2_set_active_leaf(record, failed)
+  fx$store$put(partition, v2_detach_record(record))
+  fx$store$puts <- 0L
+  bytes <- bk_bytes(fx, fx$id)
+
+  seen <- new.env(parent = emptyenv())
+  restored_values <- NULL
+  boot <- bk_restore_session(list(
+    chat_history_exchange_pointer = list(
+      conversation_id = fx$id,
+      node_id = failed
+    )
+  ))
+  with_v2_chat(
+    bk_seen_client(seen),
+    fx$store,
+    session = boot$session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      chat$history$on_restore(function(values) {
+        restored_values <<- values
+      })
+      session$flushReact()
+
+      # The pointed not-sent node is the selected display position.
+      expect_identical(owner$record@active_leaf, failed)
+      expect_identical(bk_displayed(spy), c("X", "echo: X", "B prime"))
+      # A not-sent position is display-only for app state: on_restore
+      # never fires and nothing admits the attempted input.
+      expect_null(restored_values)
+      expect_error(owner$on_user_input("blocked"), "Cannot continue")
+      # Restoring at the stored leaf persists nothing.
+      expect_identical(fx$store$puts, 0L)
+      expect_identical(bk_bytes(fx, fx$id), bytes)
+
+      # The wire tells the truth about the position: selection-derived
+      # read-only without a restriction, and the fixed not-sent metadata.
+      actions <- wire_actions(spy)
+      last <- function(type) {
+        hits <- Filter(function(x) identical(x$type, type), actions)
+        hits[[length(hits)]]
+      }
+      update <- last("history_update")
+      expect_true(update$active_read_only)
+      expect_null(update$active_read_only_reason)
+      metadata <- last("update_exchange_metadata")$data[["2"]]
+      expect_true(metadata$preparation_failed)
+      expect_identical(metadata$error_message, "Message not sent.")
+    }
+  )
+})
+
+# The released-writer v1 fixture matrix, pinned to the u1 scope
+# with_v2_chat() boots its owner with -- the small file-local fixture
+# helper (the import tests re-create the same ones).
 d2_matrix <- jsonlite::fromJSON(
   test_path("fixtures", "history-v1-import-matrix.json"),
   simplifyVector = FALSE
@@ -729,9 +800,7 @@ d2_expect_no_lossy_warnings <- function(code) {
   expect_length(d2_collect_lossy_warnings(code), 0L)
 }
 
-# --- D2-1: the round trip, in every restore mode ------------------------
-
-test_that("D2-1 a bookmark pointer restores its node at boot in every mode", {
+test_that("A bookmark pointer restores its node at boot in every mode", {
   # Each restore mode boots from a fresh producer session: a boot's
   # continuation and teardown writes land in the shared store directory,
   # so the iterations must not see each other's conversations.
@@ -789,7 +858,7 @@ test_that("D2-1 a bookmark pointer restores its node at boot in every mode", {
           ),
           expected_context
         )
-        # The moved selection is persisted once (R10), after the restore.
+        # The moved selection is persisted once, after the restore.
         expect_identical(fx$store$puts, 1L)
         expect_identical(bk_parsed(fx, fx$id)@active_leaf, "n_0002")
 
@@ -803,11 +872,9 @@ test_that("D2-1 a bookmark pointer restores its node at boot in every mode", {
   }
 })
 
-# --- D2-2: a namespaced stamp restores in a module ----------------------
-
-test_that("D2-2 a namespaced stamp restores its node in a module", {
+test_that("A namespaced stamp restores its node in a module", {
   fx <- bk_produce("branch", stamp = TRUE)
-  # The module boot namespaces its chat id (R4), so the fixture's record
+  # The module boot namespaces its chat id, so the fixture's record
   # must also exist under the module's partition for the module's owner to
   # find it. (The `puts` counter below is reset, so this copy is not part
   # of the test's write assertions.)
@@ -885,9 +952,7 @@ test_that("D2-2 a namespaced stamp restores its node in a module", {
   })
 })
 
-# --- D2-3: a legacy stamp opens an on-disk v1 record --------------------
-
-test_that("D2-3 a legacy stamp opens a v1 record at its active leaf", {
+test_that("A legacy stamp opens a v1 record at its active leaf", {
   case <- d2_case("r_0_5_0")
   dir <- withr::local_tempdir()
   fx <- d2_v1_fixture(case, dir)
@@ -982,9 +1047,9 @@ test_that("D2-3 a legacy stamp opens a v1 record at its active leaf", {
   })
 })
 
-# --- D2-4: invalid or unusable stamps fail loudly, no fallback ----------
+# --- Invalid or unusable stamps fail loudly, no fallback ------------------
 
-test_that("D2-4 a malformed stamp fails loudly with no fallback", {
+test_that("A malformed stamp fails loudly with no fallback", {
   fx <- bk_produce("branch")
   partition <- conversation_partition("chat", "u1")
   # A valid decoy conversation the browser input offers: a fallback bug
@@ -1091,7 +1156,7 @@ test_that("D2-4 a malformed stamp fails loudly with no fallback", {
   }
 })
 
-test_that("D2-4 a node that is not a position fails loudly at boot", {
+test_that("A node that is not a position fails loudly at boot", {
   fx <- bk_produce("branch")
   partition <- conversation_partition("chat", "u1")
   # A node that exists but is neither a valid checkpoint nor a known
@@ -1242,7 +1307,7 @@ bk_v1_regenerate <- function(id = "c_v1") {
   )
 }
 
-test_that("D2-4 a failed publish of the boot selection resets the chat", {
+test_that("A failed publish of the boot selection resets the chat", {
   # A one-shot put failure: the boot restore applies the moved selection
   # in memory and on screen, and only its publish fails (a restore that
   # fails late, unlike the early validation failures above).
@@ -1303,7 +1368,7 @@ test_that("D2-4 a failed publish of the boot selection resets the chat", {
   )
 })
 
-test_that("D2-4 a still-failing store never keeps the failed restore", {
+test_that("A still-failing store never keeps the failed restore", {
   # The other side of the one-shot failure: a store whose put() keeps
   # failing. The record is a released v1 conversation (a regenerate: two
   # sibling responses share one input) opened by a v2 pointer at the
@@ -1367,15 +1432,13 @@ test_that("D2-4 a still-failing store never keeps the failed restore", {
   )
 })
 
-# --- D2-5: the viewer gate on a pointer restore -------------------------
-
-test_that("D2-5 an interrupted record opened by pointer stays a read-only view", {
+test_that("An interrupted record opened by pointer stays a read-only view", {
   fx <- bk_produce("stopped")
   bytes <- bk_bytes(fx, fx$id)
   # A stamp taken while the producer was healthy at its earlier position,
   # before the exchange that never settled: the pointer names a parent
   # position, so the boot restore really reaches the moved-selection
-  # publish path, which must stay blocked for a viewer (R11).
+  # publish path, which must stay blocked for a viewer.
   boot <- bk_restore_session(
     list(
       chat_history_exchange_pointer = list(
@@ -1398,7 +1461,7 @@ test_that("D2-5 an interrupted record opened by pointer stays a read-only view",
       expect_identical(owner$record@active_leaf, "n_0001")
       expect_identical(bk_displayed(spy), c("X", "echo: X"))
 
-      # A bookmark taken from this viewer carries no pointer (R11).
+      # A bookmark taken from this viewer carries no pointer.
       state <- bk_stamp_state()
       for (fun in boot$calls$funs) {
         fun(state)
@@ -1428,9 +1491,9 @@ test_that("D2-5 an interrupted record opened by pointer stays a read-only view",
   )
 })
 
-# --- D2-7: no bookmark decision means the input path is unchanged -------
+# --- No bookmark decision means the input path is unchanged ---------------
 
-test_that("D2-7 without a stamp the browser input still decides", {
+test_that("Without a stamp the browser input still decides", {
   fx <- bk_produce("branch")
   boot <- bk_restore_session(list(unrelated_key = "x"))
   with_v2_chat(
@@ -1450,7 +1513,7 @@ test_that("D2-7 without a stamp the browser input still decides", {
   )
 })
 
-test_that("D2-5 a legacy stamp on an interrupted record opens the read-only view", {
+test_that("A legacy stamp on an interrupted record opens the read-only view", {
   fx <- bk_produce("stopped")
   bytes <- bk_bytes(fx, fx$id)
   notifications <- list()
@@ -1472,7 +1535,7 @@ test_that("D2-5 a legacy stamp on an interrupted record opens the read-only view
       expect_identical(owner$record@id, fx$id)
       expect_identical(owner$record@active_leaf, "n_0002")
       expect_identical(bk_displayed(spy), c("X", "echo: X", "B", "echo: B"))
-      # The viewer gate holds as for a pointer (R11).
+      # The viewer gate holds as for a pointer.
       expect_null(owner$bookmark_pointer())
       expect_identical(fx$store$puts, 0L)
       expect_identical(bk_bytes(fx, fx$id), bytes)
@@ -1482,8 +1545,8 @@ test_that("D2-5 a legacy stamp on an interrupted record opens the read-only view
 
 # --- Server bookmark state-directory cleanup -------------------------------
 
-# Moved from test-chat_history.R with delete_bookmark_state() itself
-# (7npj): the state directories a settled v2 bookmark mints are removed
+# Moved from test-chat_history.R with delete_bookmark_state() itself:
+# the state directories a settled v2 bookmark mints are removed
 # the same way, under the Shiny appDir and a legacy bookmarkSaveDir.
 test_that("delete_bookmark_state removes Shiny appDir server bookmark state", {
   old_app_dir <- shiny::getShinyOption("appDir", NULL)

@@ -61,7 +61,7 @@ quiet_history_options <- function(
   )
 }
 
-test_that("B-1: chat_server() registers exactly one v2 owner", {
+test_that("chat_server() registers exactly one v2 owner", {
   skip_if_not_installed("ellmer")
 
   client <- deterministic_chat()
@@ -92,7 +92,7 @@ test_that("B-1: chat_server() registers exactly one v2 owner", {
   )
 })
 
-test_that("B-2: store = 'memory' / 'file' / an instance resolve to the right store", {
+test_that("store = 'memory' / 'file' / an instance resolve to the right store", {
   skip_if_not_installed("ellmer")
 
   boot_store <- function(store) {
@@ -149,7 +149,7 @@ test_that("B-2: store = 'memory' / 'file' / an instance resolve to the right sto
   expect_identical(boot_store(instance), instance)
 })
 
-test_that("B-3: on_save and on_restore run on a settled response and a browser restore", {
+test_that("on_save and on_restore run on a settled response and a browser restore", {
   skip_if_not_installed("ellmer")
   withr::local_options(lifecycle_verbosity = "quiet")
 
@@ -286,7 +286,7 @@ test_that("B-3: on_save and on_restore run on a settled response and a browser r
   )
 })
 
-test_that("B-4: the ten history inputs are excluded from bookmarks", {
+test_that("The ten history inputs are excluded from bookmarks", {
   skip_if_not_installed("ellmer")
 
   with_public_chat(
@@ -320,7 +320,7 @@ test_that("B-4: the ten history inputs are excluded from bookmarks", {
   )
 })
 
-test_that("B-5: cancel() withdraws history and later input is not admitted by an owner", {
+test_that("cancel() withdraws history and later input is not admitted by an owner", {
   skip_if_not_installed("ellmer")
   withr::local_options(lifecycle_verbosity = "quiet")
 
@@ -371,7 +371,7 @@ test_that("B-5: cancel() withdraws history and later input is not admitted by an
   )
 })
 
-test_that("B-6: the greeting follows the settled hook, once per empty chat", {
+test_that("The greeting follows the settled hook, once per empty chat", {
   skip_if_not_installed("ellmer")
 
   greeted <- 0L
@@ -454,7 +454,7 @@ test_that("B-6: the greeting follows the settled hook, once per empty chat", {
   )
 })
 
-test_that("B-7: clear() always errors with history on; new_chat() waits for the decision", {
+test_that("clear() always errors with history on; new_chat() waits for the decision", {
   skip_if_not_installed("ellmer")
 
   # clear() refuses even on an empty chat whose history has loaded.
@@ -531,7 +531,7 @@ test_that("B-7: clear() always errors with history on; new_chat() waits for the 
   )
 })
 
-test_that("B-8: set_client() keeps the conversation and writes nothing", {
+test_that("set_client() keeps the conversation and writes nothing", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
@@ -590,7 +590,7 @@ test_that("B-8: set_client() keeps the conversation and writes nothing", {
   )
 })
 
-test_that("B-8: set_client() waits for a running response to end", {
+test_that("set_client() waits for a running response to end", {
   skip_if_not_installed("ellmer")
 
   client <- mock_chat_client()
@@ -636,7 +636,7 @@ test_that("B-8: set_client() waits for a running response to end", {
   )
 })
 
-test_that("B-9: chat_server() in a module stores under the namespaced chat id", {
+test_that("chat_server() in a module stores under the namespaced chat id", {
   skip_if_not_installed("ellmer")
 
   store <- InMemoryConversationStore$new()
@@ -676,7 +676,7 @@ test_that("B-9: chat_server() in a module stores under the namespaced chat id", 
   )
 })
 
-test_that("B-10: a history-enabled chat_server() never announces history as disabled", {
+test_that("A history-enabled chat_server() never announces history as disabled", {
   skip_if_not_installed("ellmer")
 
   with_public_chat(
@@ -701,7 +701,7 @@ test_that("B-10: a history-enabled chat_server() never announces history as disa
   )
 })
 
-test_that("B-11: chat_enable_history() requires chat_server() and soft-deprecates", {
+test_that("chat_enable_history() requires chat_server() and soft-deprecates", {
   skip_if_not_installed("ellmer")
 
   # No chat_server(): aborts with the requires-chat-server class.
@@ -767,7 +767,7 @@ test_that("B-11: chat_enable_history() requires chat_server() and soft-deprecate
   expect_match(conditionMessage(deprecations[[1]]), "chat_enable_history")
 })
 
-test_that("B-12: supplying restore_ui warns", {
+test_that("Supplying restore_ui warns", {
   skip_if_not_installed("ellmer")
 
   client <- deterministic_chat()
@@ -800,7 +800,7 @@ test_that("B-12: supplying restore_ui warns", {
   expect_match(conditionMessage(seen), "restore_ui")
 })
 
-# --- 7npj ports: retired v1 history behaviors on the public path --
+# --- Retired v1 history behaviors on the public path ----------------------
 #
 # Ports of the retired test-chat_history.R / test-chat-history-hooks.R
 # behaviors that have no covering v2 test yet. Each runs through the real
@@ -1072,7 +1072,7 @@ test_that("save propagates store write errors", {
   )
 })
 
-# --- 7npj conversation-id ports --------------------------------------------
+# --- Conversation-id ports ------------------------------------------------
 #
 # Ports of the retired direct-construction tests of test-conversation-id.R
 # (the controller lifecycle and title sections) whose behaviors had no

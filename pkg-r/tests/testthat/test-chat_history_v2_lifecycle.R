@@ -98,6 +98,80 @@ test_that("generated titles and rename only change metadata", {
   )
 })
 
+test_that("rename collapses Unicode whitespace like Python's str.split()", {
+  # Python's rename joins title.split(), which splits every Unicode
+  # whitespace character; the old [[:space:]]+ pattern was NBSP-blind, so
+  # an NBSP between words survived where Python stores a plain space.
+  store <- LoggingStore$new()
+  with_v2_chat(
+    deterministic_chat(),
+    store,
+    {
+      submit_chat_input(session, "first")
+      wait_for(session, function() {
+        identical(chat$history$title(), "Custom title")
+      })
+      owner <- resolve_history_owner(session, "chat")
+      id <- chat$history$conversation_id()
+      owner$rename(id, "a\u00a0b")
+      expect_identical(chat$history$title(), "a b")
+      renamed <- store$get(partition, id)
+      expect_identical(renamed$title, "a b")
+      expect_identical(renamed$title_source, "user")
+    },
+    title = function(turns) "Custom title"
+  )
+})
+
+test_that("a rename of only NBSP is a noop, like a blank rename", {
+  # Python's rename returns early when the collapsed title has no words
+  # left; the NBSP-blind pattern stored a whitespace title instead.
+  store <- LoggingStore$new()
+  with_v2_chat(
+    deterministic_chat(),
+    store,
+    {
+      submit_chat_input(session, "first")
+      wait_for(session, function() {
+        identical(chat$history$title(), "Custom title")
+      })
+      owner <- resolve_history_owner(session, "chat")
+      id <- chat$history$conversation_id()
+      before <- store$get(partition, id)
+      puts_before <- store$puts
+      owner$rename(id, "\u00a0")
+      owner$rename(id, " \u00a0\u2003 ")
+      expect_identical(chat$history$title(), "Custom title")
+      expect_identical(store$get(partition, id), before)
+      expect_identical(store$puts, puts_before)
+    },
+    title = function(turns) "Custom title"
+  )
+})
+
+test_that("a generated title longer than 80 characters is cut flat at the call site", {
+  # Python's generate_title() cuts `" ".join(title.split())[:80]` with no
+  # ellipsis; the cut must apply to what the owner stores, not just to
+  # `normalize_title()` in isolation.
+  store <- LoggingStore$new()
+  long_title <- paste(rep("word", 30L), collapse = " ")
+  with_v2_chat(
+    deterministic_chat(),
+    store,
+    {
+      submit_chat_input(session, "first")
+      wait_for(session, function() nchar(chat$history$title()) > 50L)
+      stored <- store$get(partition, chat$history$conversation_id())
+      expected <- strrep("word ", 16L)
+      expect_identical(nchar(expected), 80L)
+      expect_identical(chat$history$title(), expected)
+      expect_identical(stored$title, expected)
+      expect_identical(stored$title_source, "llm")
+    },
+    title = function(turns) long_title
+  )
+})
+
 test_that("auto titling uses a cloned model and the stream is stamped before work", {
   store <- LoggingStore$new()
   state <- new.env()

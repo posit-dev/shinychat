@@ -5,8 +5,8 @@
 # inputs and the damaged records (stale or one-sided pointers, orphaned
 # parents, dangling current_leaf) that import best-effort.
 #
-# One deliberate divergence from the Python record shape (router
-# decision on shinychat#jvr6): an input-bearing exchange's messages lead
+# One deliberate divergence from the Python record shape (a recorded design
+# decision): an input-bearing exchange's messages lead
 # with the input row as a captured identity copy, exactly like native
 # v2 capture, because R's display replay and exchange-index bookkeeping
 # count the input row inside `messages`. Python instead keeps the input
@@ -478,7 +478,7 @@ v2_import_v1_record <- function(record) {
       # the pair's display content is the rest of u plus the response, the
       # pair re-parents under the exchange covering u's own content, and
       # the input row also leads the captured messages (R-native shape;
-      # router decision on shinychat#jvr6). A pair exchange is
+      # a recorded design decision). A pair exchange is
       # turns_missing-marked if either of its two nodes is.
       u <- node$parent
       u_node <- nodes[[u]]

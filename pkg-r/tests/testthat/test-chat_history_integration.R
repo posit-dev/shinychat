@@ -1,5 +1,5 @@
 # A v1-shaped record as a plain-list literal, replacing the
-# v1_record() helper deleted with the v1 runtime (7npj).
+# v1_record() helper deleted with the v1 runtime.
 v1_record <- function(
   title,
   id = new_conversation_id(),
@@ -127,7 +127,7 @@ test_that("history-off chat_server() sends no disabled history_update when an ow
           message = message
         )
       }
-      # The proof-harness pattern (leaf B removes it): a manually booted v2
+      # The proof-harness pattern: a manually booted v2
       # owner registered before chat_server(). "History disabled" would be
       # false there, so chat_server() must stay silent.
       boot_history_owner_v2(
@@ -318,7 +318,7 @@ test_that("chat_server new_chat(greeting = TRUE) forwards greeting clearing", {
       )
     },
     {
-      # C: new_chat() waits for history's initial decision (R3); the browser
+      # new_chat() waits for history's initial decision; the browser
       # token resolves the scope and restore_mode = "none" settles it.
       session$setInputs(chat_history_browser_token = "browser-token")
       chat_module$new_chat(greeting = TRUE)
@@ -645,7 +645,7 @@ test_that("namespaced chat ids are distinct partitions", {
 
 test_that("chat_enable_history uses resolved id for partition chat id", {
   skip_if_not_installed("ellmer")
-  # C: R9 soft-deprecates chat_enable_history(); this test is about the
+  # chat_enable_history() is soft-deprecated; this test is about the
   # partition id, so keep the deprecation signal out of it.
   withr::local_options(lifecycle_verbosity = "quiet")
 
@@ -654,7 +654,7 @@ test_that("chat_enable_history uses resolved id for partition chat id", {
 
   shiny::testServer(
     function(input, output, session) {
-      # C: R9 chat_enable_history() needs chat_server() to register the chat.
+      # chat_enable_history() needs chat_server() to register the chat.
       chat_server("mod-chat", client, history = FALSE, session = session)
       chat_enable_history(
         "mod-chat",
@@ -798,7 +798,7 @@ test_that("init waits for browser token when session$user is set (browser restor
   # _history_current_id (which arrive only after Shiny's initializedPromise
   # resolves). The init decision would run with current_id = NULL and the
   # active conversation would never be restored.
-  # C: R3 -- v2 resolves the scope from session$user at once, but the initial
+  # v2 resolves the scope from session$user at once, but the initial
   # decision stays open until the restore input arrives (input-bound
   # restore), so the saved conversation is still restored.
   skip_if_not_installed("ellmer")
@@ -864,7 +864,7 @@ test_that("bookmark startup restores history state after activating conversation
   chat_module <- NULL
   server <- function(input, output, session) {
     shiny::shinyOptions(bookmarkStore = "server")
-    # C: R9 chat_enable_history() needs chat_server() to register the chat.
+    # chat_enable_history() needs chat_server() to register the chat.
     chat_module <<- chat_server(
       "chat",
       client,

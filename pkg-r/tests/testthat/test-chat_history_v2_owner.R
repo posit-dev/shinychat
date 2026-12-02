@@ -1,4 +1,4 @@
-# U1.1a: the v2 owner capturing one exchange through the real public
+# The v2 owner capturing one exchange through the real public
 # registration (chat_server(history = history_options(...))) and the
 # correlated wire admission -> stream_async -> chat_append path with a
 # deterministic ellmer client.
@@ -111,6 +111,325 @@ test_that("a second exchange extends the exact-prefix delta chain", {
   })
 })
 
+test_that("an admitted first exchange announces the new conversation at admission", {
+  skip_if_not_installed("ellmer")
+
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    spy$messages <- list()
+    submit_chat_input(session, "hello")
+    wait_for(session, function() length(store$puts) >= 2L)
+
+    # A newly created conversation is announced as soon as it is stored,
+    # as Python does (accepted_input -> send_history_update), so a
+    # browser-mode reload during the first response can already reopen it.
+    id <- owner$record@id
+    update <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )[[1]]
+    expect_identical(update$active_id, id)
+    expect_true(any(vapply(
+      update$conversations,
+      function(meta) identical(meta$id, id),
+      logical(1)
+    )))
+    # The announcement belongs to admission: it precedes the exchange's
+    # first terminal metadata.
+    actions <- wire_actions(spy)
+    first_type <- function(type) {
+      match(type, vapply(actions, function(a) a$type %||% "", character(1)))
+    }
+    expect_true(
+      first_type("history_update") < first_type("update_exchange_metadata")
+    )
+
+    # Admissions into an existing record announce nothing new: from the
+    # moment the second exchange is submitted until its first terminal
+    # metadata there is no history_update, and exactly one (the terminal
+    # capture's) follows.
+    spy$messages <- list()
+    submit_chat_input(session, "again")
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    types <- vapply(wire_actions(spy), function(a) a$type %||% "", character(1))
+    metadata_at <- match("update_exchange_metadata", types)
+    expect_false(is.na(metadata_at))
+    expect_false("history_update" %in% types[seq_len(metadata_at - 1L)])
+    expect_identical(sum(types[-seq_len(metadata_at)] == "history_update"), 1L)
+  })
+})
+
+test_that("a url-mode admission also navigates to the new conversation", {
+  skip_if_not_installed("ellmer")
+
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+
+  with_v2_chat(client, store, restore_mode = "url", {
+    owner <- resolve_history_owner(session, "chat")
+    # The url-mode boot resolves its initial decision only when the url
+    # input has been set (an empty id: an empty, writable chat with no
+    # conversation to restore).
+    session$setInputs(chat_history_url_id = "")
+    session$flushReact()
+    spy$messages <- list()
+    submit_chat_input(session, "hello")
+    wait_for(session, function() length(store$puts) >= 2L)
+
+    # The admission-time announcement carries the url hook too
+    # (Python's _publish_active_id), ahead of the terminal metadata.
+    id <- owner$record@id
+    actions <- wire_actions(spy)
+    types <- vapply(actions, function(a) a$type %||% "", character(1))
+    navigate_at <- match("history_navigate", types)
+    expect_true(navigate_at < match("update_exchange_metadata", types))
+    expect_identical(
+      actions[[navigate_at]]$url,
+      paste0("?shinychat_conversation_id=", id)
+    )
+    expect_identical(actions[[navigate_at]]$active_id, id)
+    expect_true(
+      match("history_update", types) < match("update_exchange_metadata", types)
+    )
+    update <- Filter(
+      function(action) identical(action$type, "history_update"),
+      actions
+    )[[1]]
+    expect_identical(update$active_id, id)
+  })
+})
+
+test_that("an admission whose first store write fails announces the id once a write succeeds", {
+  skip_if_not_installed("ellmer")
+
+  store <- R6::R6Class(
+    inherit = InMemoryConversationStore,
+    public = list(put = function(partition, record) {
+      if (identical(record$nodes$n_0001$status, "pending")) {
+        stop("store unavailable")
+      }
+      super$put(partition, record)
+    })
+  )$new()
+  client <- deterministic_chat()
+
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    spy$messages <- list()
+    expect_warning(
+      submit_chat_input(session, "hello"),
+      "Could not save conversation"
+    )
+    id <- owner$record@id
+
+    # The failed admission write announces nothing: a put() that throws
+    # never reaches send_navigation_update(), and the store is still
+    # empty, so no update can name the new conversation yet.
+    admission_updates <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )
+    expect_length(admission_updates, 0L)
+
+    # Once the terminal capture's put() succeeds, the id is announced
+    # (Python: test_v2_active_id_callback_retries_after_first_store_failure).
+    wait_for(session, function() length(store$list(partition)) == 1L)
+    updates <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )
+    expect_true(any(vapply(
+      updates,
+      function(action) identical(action$active_id, id),
+      logical(1)
+    )))
+  })
+})
+
+test_that("update_exchange_metadata entries carry only the declared fields", {
+  skip_if_not_installed("ellmer")
+
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+
+  with_v2_chat(client, store, {
+    submit_chat_input(session, "hello")
+    wait_for(session, function() length(store$puts) >= 2L)
+    submit_chat_input(session, "again")
+    wait_for(session, function() {
+      identical(
+        resolve_history_owner(session, "chat")$record@response_count,
+        2L
+      )
+    })
+
+    # The wire shape matches js/src/transport/types.ts ExchangeMetadata
+    # and Python's _send_exchange_metadata: status, parent_editable,
+    # retryable, and the optional error_message/preparation_failed.
+    entries <- unlist(
+      lapply(
+        Filter(
+          function(action) {
+            identical(action$type, "update_exchange_metadata")
+          },
+          wire_actions(spy)
+        ),
+        function(action) action$data
+      ),
+      recursive = FALSE
+    )
+    expect_gt(length(entries), 0L)
+    for (entry in entries) {
+      # Always present on a described exchange...
+      expect_true(all(
+        c("status", "parent_editable", "retryable") %in% names(entry)
+      ))
+      # ...and never a field outside the wire contract (`exchange_id` is
+      # the entry's key, not a member).
+      expect_false("exchange_id" %in% names(entry))
+      expect_true(all(
+        names(entry) %in%
+          c(
+            "status",
+            "parent_editable",
+            "retryable",
+            "error_message",
+            "preparation_failed"
+          )
+      ))
+    }
+  })
+})
+
+test_that("a failed admission-time announcement does not misreport the save", {
+  skip_if_not_installed("ellmer")
+
+  store <- R6::R6Class(
+    inherit = LoggingStore,
+    public = list(
+      fail_next_list = FALSE,
+      list = function(partition) {
+        if (isTRUE(self$fail_next_list)) {
+          self$fail_next_list <- FALSE
+          rlang::abort("injected list failure")
+        }
+        super$list(partition)
+      }
+    )
+  )$new()
+  client <- deterministic_chat()
+
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    spy$messages <- list()
+    store$fail_next_list <- TRUE
+    # The announcement cannot read the store, but the admission and its
+    # save succeeded: the only warning is the announcement's, never
+    # "Could not save conversation".
+    expect_warning(
+      submit_chat_input(session, "hello", client_message_id = "announced"),
+      "Could not announce the new conversation"
+    )
+    expect_identical(
+      Filter(
+        function(action) identical(action$type, "input_received"),
+        wire_actions(spy)
+      ),
+      list(list(type = "input_received", id = "announced"))
+    )
+    id <- owner$record@id
+    expect_identical(
+      Filter(
+        function(action) identical(action$type, "history_update"),
+        wire_actions(spy)
+      ),
+      list()
+    )
+
+    # The terminal capture announces the id once list() works again.
+    wait_for(session, function() length(store$puts) >= 2L)
+    updates <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )
+    expect_true(any(vapply(
+      updates,
+      function(action) identical(action$active_id, id),
+      logical(1)
+    )))
+  })
+})
+
+test_that("a failed terminal announcement does not misreport the save", {
+  skip_if_not_installed("ellmer")
+
+  # A store whose puts succeed but whose list() fails at the post-persist
+  # announce in conclude_exchange(): the exchange still concludes, the
+  # failure warns only, and the successful terminal persist never surfaces
+  # as a save failure (shinychat#jz94). Mirrors the admission-time
+  # announcement test above and the fail_staged() store-failure harness.
+  store <- R6::R6Class(
+    inherit = LoggingStore,
+    public = list(
+      fail_next_list = FALSE,
+      list = function(partition) {
+        if (isTRUE(self$fail_next_list)) {
+          self$fail_next_list <- FALSE
+          rlang::abort("injected list failure")
+        }
+        super$list(partition)
+      }
+    )
+  )$new()
+  client <- deterministic_chat()
+  notifications <- character()
+  local_mocked_bindings(
+    showNotification = function(ui, ...) {
+      notifications[[length(notifications) + 1L]] <<- ui
+    },
+    .package = "shiny"
+  )
+
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    spy$messages <- list()
+    submit_chat_input(session, "hello")
+    # The admission announcement has already read the store; arm the
+    # failure for the announce that follows the terminal persist.
+    store$fail_next_list <- TRUE
+    warnings <- character()
+    withCallingHandlers(
+      wait_for(session, function() length(store$puts) >= 2L),
+      warning = function(w) {
+        warnings <<- c(warnings, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      }
+    )
+    # The terminal persist succeeded and the exchange concluded in store
+    # and memory despite the unreadable drawer list.
+    expect_length(store$puts, 2L)
+    record <- only_record(store, partition)
+    expect_identical(record$nodes$n_0001$status, "ok")
+    expect_identical(record$response_count, 1L)
+    expect_identical(owner$record@nodes$n_0001@status, "ok")
+    # The failed announce warns and never reaches the client: the only
+    # history_update is the admission announcement that succeeded.
+    expect_true(any(
+      grepl("Could not announce the concluded exchange", warnings)
+    ))
+    expect_false(any(grepl("Could not save conversation", warnings)))
+    expect_length(notifications, 0L)
+    updates <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )
+    expect_length(updates, 1L)
+  })
+})
+
 test_that("upload-mode input payloads are admitted and record only the text", {
   expect_identical(v2_input_text("plain"), "plain")
   expect_identical(v2_input_text(list("with text")), "with text")
@@ -219,10 +538,10 @@ test_that("an ambient greeting is still sent when a v2 owner is booted", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
 
-  # C: through public registration the settled hook drives the greeting:
+  # through public registration the settled hook drives the greeting:
   # nothing was restored, so the greeting shows once and is never an
   # admitted exchange (no store puts). The restore case -- no greeting
-  # over a restored conversation -- is covered by B-6 in
+  # over a restored conversation -- is covered by the greeting tests in
   # test-chat_history_public.R and test-greeting.R.
   with_v2_chat(
     client,
@@ -290,7 +609,7 @@ test_that("boot_history_owner_v2() enforces one owner per chat and valid inputs"
         ),
         class = "shinychat_error_invalid_input"
       )
-      # `scope = NULL` (and a function) defers the partition (R3) instead of
+      # `scope = NULL` (and a function) defers the partition instead of
       # erroring, so the boot stays valid while the scope is unresolved.
       boot_history_owner_v2(
         "deferred",
@@ -307,7 +626,7 @@ test_that("boot_history_owner_v2() enforces one owner per chat and valid inputs"
 })
 
 
-# The v1 controller fallback is gone (7npj): with no owner booted the
+# The v1 controller fallback is gone: with no owner booted the
 # resolver returns NULL.
 test_that("resolve_history_owner() returns NULL with no owner booted", {
   shiny::testServer(
@@ -548,7 +867,7 @@ test_that("ordinary input distinguishes rejected sends from committed save failu
   tail <- promises::promise(function(resolve, reject) release <<- resolve)
   client <- deterministic_chat(tail_for = function(seq) tail)
   with_v2_chat(client, store, {
-    # C: re-expressed through the correlated wire admission path
+    # re-expressed through the correlated wire admission path
     # (user_input_contents / admit_wire_input): a post-commit store
     # failure is acknowledged (input_received) with the save warning; the
     # next send is refused before commit (input_rejected) with the send
@@ -676,7 +995,7 @@ test_that("cancellation revokes a suspended stream before its next send", {
     expect_length(store$puts, 1L)
     session$setInputs(chat_cancel = 1L)
     chat_clear("chat", session = session)
-    # C: through the wire admission path the refused send reports
+    # through the wire admission path the refused send reports
     # input_rejected with the send warning (no unbound remove_loading).
     spy$messages <- list()
     expect_warning(
@@ -702,7 +1021,7 @@ test_that("cancellation revokes a suspended stream before its next send", {
     })
     expect_false(any(grepl("late chunk", unlist(spy$messages))))
     expect_length(store$puts, 1L)
-    # C: discarding the cancelled draft goes through New chat (clear()
+    # discarding the cancelled draft goes through New chat (clear()
     # refuses whenever history is on, B); the cancelled pending exchange
     # is never saved as a new conversation's record.
     shiny::isolate(chat$new_chat())
@@ -760,7 +1079,7 @@ test_that("failed terminal values capture retains the terminal model frame", {
       wire_actions(spy)
     )
     expect_identical(tail(metadata, 1L)[[1]]$data[["0"]]$parent_editable, TRUE)
-    # C: the wire path reports the refused continuation as input_rejected.
+    # the wire path reports the refused continuation as input_rejected.
     spy$messages <- list()
     expect_warning(
       user_input_contents(
@@ -816,7 +1135,6 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
       tail(metadata, 1L)[[1]]$data[["0"]],
       list(
         status = "ok",
-        exchange_id = "n_0001",
         parent_editable = FALSE,
         retryable = FALSE,
         error_message = NULL
@@ -1597,7 +1915,7 @@ test_that("edit requests before admission are refused and completed", {
 })
 
 test_that("correlated wire decoding persists attachments", {
-  # C: the public registration admits input only through the correlated
+  # the public registration admits input only through the correlated
   # wire path, so the old native-vs-correlated comparison collapses to
   # the correlated case (its uncorrelated twin is deleted).
   attachment <- list(
@@ -1657,7 +1975,7 @@ test_that("terminal app settlement blocks destructive transitions", {
 
 # --- chat_history_on_response(): the stream-completion capture seam --------
 #
-# The seam moved from the retired v1 runtime to chat_history_v2.R (7npj).
+# The seam moved from the retired v1 runtime to chat_history_v2.R.
 # With no ownership the stream passes through untouched; with ownership the
 # v2 owner captures the completed exchange, a capture failure notifies the
 # user without failing the stream, and a stream error propagates without
@@ -1752,4 +2070,61 @@ test_that("chat_history_on_response() returns an unowned stream unchanged", {
     promises::promise_resolve("stream-value")
   )
   expect_equal(sync(p), "stream-value")
+})
+
+# #460's reopen semantics: a first-input on_save failure invalidates the
+# root (it has no prior frame to rewind to), but the recovered first
+# exchange stays the writable landing position. A fresh session restores
+# the seeded client from the first exchange's snapshot -- not an empty
+# reset -- and the conversation continues.
+test_that("a first-capture failure reopens writable at the recovered first exchange", {
+  dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir)
+  partition <- conversation_partition("chat", "u1")
+  seed_client <- deterministic_chat(system_prompt = "seed prompt")
+  seed_client$set_turns(list(ellmer::Turn("user", "seed context")))
+  id <- NULL
+  with_v2_chat(seed_client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    calls <- 0L
+    chat$history$on_save(function(values) {
+      calls <<- calls + 1L
+      if (calls == 1L) {
+        stop("root failure")
+      }
+      list(position = calls)
+    })
+    expect_warning(
+      submit_chat_input(session, "first"),
+      "Could not capture starting conversation state"
+    )
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    id <<- owner$record@id
+  })
+  raw <- store$get(partition, id)
+  expect_identical(raw$nodes$n_0000$checkpoint, "invalid")
+  expect_identical(raw$nodes$n_0001$checkpoint, "valid")
+
+  client <- deterministic_chat()
+  with_v2_chat(client, store, restore_id = id, {
+    owner <- resolve_history_owner(session, "chat")
+    # Writable landing at the recovered first exchange, not an interrupted
+    # view and not an empty reset.
+    expect_identical(owner$record@active_leaf, "n_0001")
+    expect_null(owner$.__enclos_env__$private$restriction)
+    expect_identical(owner$record@nodes$n_0000@checkpoint, "invalid")
+    expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
+    expect_equal(v2_resolve_values(owner$record)$position, 2)
+    turns <- client$get_turns()
+    expect_length(turns, 3L)
+    expect_identical(
+      turns[[1]]@contents[[1]]@text,
+      "seed context"
+    )
+    expect_identical(client$get_system_prompt(), "seed prompt")
+    # The conversation continues from the branched position.
+    submit_chat_input(session, "second")
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    expect_identical(owner$record@nodes$n_0002@checkpoint, "valid")
+  })
 })

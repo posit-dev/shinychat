@@ -405,13 +405,10 @@ chat_greeting <- function(
 #'   types to restrict what is accepted (each must be one of the supported
 #'   types).
 #'
-#'   The shape of `input$<id>_user_input` is determined by this argument, so it
-#'   is predictable for a given app. When attachments are disabled (the
-#'   default), it is the typed text as a character string, exactly as before.
-#'   When attachments are enabled, it is always a list of ellmer
-#'   [ellmer::Content] objects (the typed text, if any, followed by one content
-#'   object per attachment) - a list even when no files were attached. Splice
-#'   the list into a chat method's `...` with `!!!`, e.g.
+#'   `input$<id>_user_input` is always a list of ellmer [ellmer::Content]
+#'   objects: the typed text (when not empty) followed by one content per
+#'   attachment, whatever this argument is set to - a list even when no files
+#'   were attached. Splice it into a chat method's `...` with `!!!`, e.g.
 #'   `client$stream_async(!!!input$<id>_user_input)`. (No [rlang::inject()] is
 #'   needed: ellmer's chat methods collect `...` with dynamic dots.)
 #'

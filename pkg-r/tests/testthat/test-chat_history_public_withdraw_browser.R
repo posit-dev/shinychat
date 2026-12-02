@@ -1,13 +1,14 @@
-# Public history withdrawal, end to end in real Chrome (a1ds, leaf E).
+# Public history withdrawal, end to end in real Chrome.
 #
 # This file fills the coverage map's withdrawal row: cancel() from
-# chat_enable_history() after chat_server(history = FALSE) — the R9
+# chat_enable_history() after chat_server(history = FALSE) — the
 # soft-deprecated manual path — withdraws history in the browser. The app
 # (apps/history-public-withdraw) exposes that cancel() behind a button.
 # After one exchange, pressing it keeps the transcript (DOM and store) and
 # removes Edit. The R-level behaviour, including the enabled = false
 # history_update and that later input is not admitted by an owner, is
-# test-chat_history_public.R "B-5"; the soft deprecation is its "B-11".
+# test-chat_history_public.R's cancel() withdrawal test; the soft
+# deprecation warning is covered there too.
 
 test_that("public history: cancel() withdrawal keeps the transcript and removes Edit", {
   history_dir <- pub_setup()
@@ -56,7 +57,7 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
   # Edit is gone on every user message.
   expect_false(pub_has_button(app, "Edit message"))
 
-  # pmn7: a withdrawal hides Edit but leaves stale sibling controls behind
+  # A withdrawal hides Edit but leaves stale sibling controls behind
   # when branches exist ("Hide stale branch navigation when R history is
   # withdrawn"), so this test deliberately does not assert that the sibling
   # buttons disappear.

@@ -10,6 +10,8 @@
     {"name": "app-not-settled", "node": {"parent_id": "root", "status": "ok", "checkpoint": "candidate"}, "expected": "candidate"},
     {"name": "failed-root-is-not-a-draft", "node": {"status": "pending", "checkpoint": "invalid"}, "expected": "invalid"},
     {"name": "failed-ok-response", "node": {"parent_id": "root", "status": "ok", "checkpoint": "invalid"}, "expected": "invalid"},
-    {"name": "reliable-error-response", "node": {"parent_id": "root", "status": "error", "checkpoint": "valid"}, "expected": "valid"}
+    {"name": "reliable-error-response", "node": {"parent_id": "root", "status": "error", "checkpoint": "valid"}, "expected": "valid"},
+    {"name": "pending-root-with-input-is-not-empty", "node": {"status": "pending", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "candidate"},
+    {"name": "pending-root-with-messages-is-not-empty", "node": {"status": "pending", "messages": [{"role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}]}, "expected": "candidate"}
   ]
 }

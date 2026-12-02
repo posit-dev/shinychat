@@ -1,7 +1,7 @@
-# E1: bookmark mode plumbing -- settle, navigate, clean up (R12).
+# Bookmark mode plumbing -- settle, navigate, clean up.
 #
 # Everything testable of `restore_mode = "bookmark"` short of the mint
-# trigger (E2 wires doBookmark/onBookmarked and proves it in Chrome):
+# trigger (wired through doBookmark/onBookmarked and proved in Chrome):
 # the boot gate (bookmarkStore = "server"), the strict settle of a
 # minted state id onto the still-active record at the same leaf, the
 # address-bar navigation table, and the state-directory cleanup for
@@ -10,16 +10,16 @@
 # `wire_actions()`, `wait_for()` and `LoggingStore` come from the shared
 # v2 helpers.
 
-# --- file-local helpers --------------------------------------------------
+# --- File-local helpers ---------------------------------------------------
 
 # A MockShinySession a bookmark-mode boot can live in: it exposes
 # `bookmarkStore = "server"` (and, for the cleanup tests, `appDir`) through
 # `session$options`, which is what `shiny::getShinyOption()` reads while the
 # session is the reactive domain -- setting the global options would be
 # ignored inside testServer. A non-NULL `values` also presents a restoring
-# server bookmark, the shape D2 decided from at boot.
+# server bookmark, the shape the boot decision reads from a stamp.
 #
-# `mint = FALSE` (the default) installs an inert `doBookmark()` so the E1
+# `mint = FALSE` (the default) installs an inert `doBookmark()` so the
 # tests' responses settle without minting; `mint = TRUE` installs a fake that
 # behaves like a server bookmark (see `bm_fake_bookmark()`).
 bm_session <- function(values = NULL, app_dir = NULL, mint = FALSE) {
@@ -225,7 +225,7 @@ bm_produce <- function(
 }
 
 # The stamp values a restoring server bookmark carries so a test reopens
-# `fx` at its stored position the way a bookmarked app would (D2): the
+# `fx` at its stored position the way a bookmarked app would: the
 # pointer supersedes the browser/url inputs in every restore_mode.
 bm_pointer_values <- function(fx) {
   list(
@@ -256,9 +256,7 @@ bm_fail_once_store <- function() {
   )$new()
 }
 
-# --- E1-1: the boot gate -------------------------------------------------
-
-test_that("E1-1 bookmark mode requires bookmarkStore = 'server'", {
+test_that("Bookmark mode requires bookmarkStore = 'server'", {
   store <- InMemoryConversationStore$new()
   # Without the app option the boot aborts with the v1 text, before the
   # test expression ever runs (testServer propagates server-function
@@ -313,9 +311,7 @@ test_that("E1-1 bookmark mode requires bookmarkStore = 'server'", {
   )
 })
 
-# --- E1-2: the settle happy path ----------------------------------------
-
-test_that("E1-2 settle persists the state id and returns the replaced one", {
+test_that("Settle persists the state id and returns the replaced one", {
   fx <- bm_produce("branch")
   with_v2_chat(
     fx$client,
@@ -347,11 +343,11 @@ test_that("E1-2 settle persists the state id and returns the replaced one", {
       expect_identical(bm_parsed(fx, fx$id)@bookmark_state_id, "stB")
       expect_identical(owner$record@bookmark_state_id, "stB")
 
-      # The settle is only the persistence step: E2's mint trigger owns
+      # The settle is only the persistence step: the mint trigger owns
       # the address bar, so no navigation is sent from here.
       expect_length(bm_navigates(spy), 0L)
 
-      # The public seam E2 calls after a settle sends the already
+      # The public seam the mint trigger calls after a settle sends the already
       # formatted url as the address-bar action, without a reload.
       owner$navigate_to_bookmark("?_state_id_=stB", fx$id)
       nav <- bm_navigates(spy)
@@ -363,9 +359,9 @@ test_that("E1-2 settle persists the state id and returns the replaced one", {
   )
 })
 
-# --- E1-3: the stale settle ----------------------------------------------
+# --- The stale settle -----------------------------------------------------
 
-test_that("E1-3 a settle that is no longer current returns the offered id", {
+test_that("A settle that is no longer current returns the offered id", {
   fx <- bm_produce("branch")
   partition <- conversation_partition("chat", "u1")
 
@@ -434,7 +430,7 @@ test_that("E1-3 a settle that is no longer current returns the offered id", {
   )
 })
 
-test_that("E1-3 an interrupted viewer never settles a bookmark state id", {
+test_that("An interrupted viewer never settles a bookmark state id", {
   # The producer settled stS at n_0002 before the exchange that never
   # settled; the stored record is interrupted with that state id.
   fx <- bm_produce("stopped", settle_id = "stS")
@@ -467,9 +463,7 @@ test_that("E1-3 an interrupted viewer never settles a bookmark state id", {
   )
 })
 
-# --- E1-4: the persist rollback -----------------------------------------
-
-test_that("E1-4 a persist failure during settle rolls back and propagates", {
+test_that("A persist failure during settle rolls back and propagates", {
   store <- LoggingStore$new()
   with_v2_chat(
     deterministic_chat(reply_for = bm_reply),
@@ -503,9 +497,9 @@ test_that("E1-4 a persist failure during settle rolls back and propagates", {
   )
 })
 
-# --- E1-5: the navigation table -----------------------------------------
+# --- The navigation table -------------------------------------------------
 
-test_that("E1-5 switch restores and New chat navigate the address bar", {
+test_that("Switch restores and New chat navigate the address bar", {
   # Conversation A carries a settled state id; B does not.
   fx_a <- bm_produce("branch", settle_id = "stA")
   fx_b <- bm_produce("branch", store = fx_a$store)
@@ -564,7 +558,7 @@ test_that("E1-5 switch restores and New chat navigate the address bar", {
   )
 })
 
-test_that("E1-5 a failed restore clears the query without a reload", {
+test_that("A failed restore clears the query without a reload", {
   fx <- bm_produce("branch", store = bm_fail_once_store())
   notifications <- list()
   local_mocked_bindings(notify_error = function(title, condition) {
@@ -604,7 +598,7 @@ test_that("E1-5 a failed restore clears the query without a reload", {
   )
 })
 
-# --- E1-6: state-directory cleanup --------------------------------------
+# --- State-directory cleanup ----------------------------------------------
 
 # A raw store-only v2 record for another conversation, the eviction
 # shape C1's tests use, optionally carrying a bookmark state id.
@@ -631,7 +625,7 @@ bm_other <- function(store, partition, id, days, state_id = NULL) {
   record
 }
 
-test_that("E1-6 evicting a conversation deletes its bookmark state directory", {
+test_that("Evicting a conversation deletes its bookmark state directory", {
   skip_if_not_installed("ellmer")
 
   app_dir <- withr::local_tempdir()
@@ -670,7 +664,7 @@ test_that("E1-6 evicting a conversation deletes its bookmark state directory", {
   )
 })
 
-test_that("E1-6 deleting a conversation deletes its bookmark state directory", {
+test_that("Deleting a conversation deletes its bookmark state directory", {
   app_dir <- withr::local_tempdir()
   bm_state_dir(app_dir, "stA")
   bm_state_dir(app_dir, "st_orphan")
@@ -706,7 +700,7 @@ test_that("E1-6 deleting a conversation deletes its bookmark state directory", {
   )
 })
 
-test_that("E1-6 a viewer cannot delete an unresolved source's state directory", {
+test_that("A viewer cannot delete an unresolved source's state directory", {
   app_dir <- withr::local_tempdir()
   bm_state_dir(app_dir, "stS")
   fx <- bm_produce("stopped", settle_id = "stS")
@@ -723,7 +717,7 @@ test_that("E1-6 a viewer cannot delete an unresolved source's state directory", 
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@active_leaf, "n_0002")
 
-      # The U6 gate refuses the delete outright, so the source record and
+      # The delete gate refuses outright, so the source record and
       # its state directory both stay.
       expect_error(
         owner$delete(fx$id),
@@ -735,7 +729,7 @@ test_that("E1-6 a viewer cannot delete an unresolved source's state directory", 
   )
 })
 
-# --- E2: the mint trigger -------------------------------------------------
+# --- The mint trigger -----------------------------------------------------
 #
 # After a response settles as a successful valid checkpoint, the owner mints
 # exactly one server bookmark and settles its state id for the still-active
@@ -748,7 +742,7 @@ bm_minted_urls <- function(spy) {
   Filter(Negate(is.null), urls)
 }
 
-test_that("E2-1 a settled response mints exactly one bookmark and settles it", {
+test_that("A settled response mints exactly one bookmark and settles it", {
   # Both settlement shapes: with an on_save callback the checkpoint settles
   # on flush (`settle_response()`); without one it is valid on the terminal
   # publish (`conclude_exchange()`).
@@ -806,7 +800,7 @@ test_that("E2-1 a settled response mints exactly one bookmark and settles it", {
   }
 })
 
-test_that("E2-1 a failed response and a non-bookmark mode mint nothing", {
+test_that("A failed response and a non-bookmark mode mint nothing", {
   # A provider failure is an accepted exchange but not a successful one.
   fx <- new.env(parent = emptyenv())
   fx$dir <- withr::local_tempdir()
@@ -855,7 +849,7 @@ test_that("E2-1 a failed response and a non-bookmark mode mint nothing", {
   )
 })
 
-test_that("E2-1 an interrupted viewer mints nothing", {
+test_that("An interrupted viewer mints nothing", {
   fx <- bm_produce("stopped")
   before <- bm_bytes(fx, fx$id)
   session <- bm_session(values = bm_pointer_values(fx), mint = TRUE)
@@ -869,7 +863,7 @@ test_that("E2-1 an interrupted viewer mints nothing", {
       # cycle; drive it once before the assertions.
       session$flushReact()
       owner <- resolve_history_owner(session, "chat")
-      # An isolated viewer has no bookmark pointer (R11), so its mint
+      # An isolated viewer has no bookmark pointer, so its mint
       # returns before registering anything or taking a bookmark.
       expect_null(owner$bookmark_pointer())
       bm_private(owner)$mint_bookmark()
@@ -881,7 +875,7 @@ test_that("E2-1 an interrupted viewer mints nothing", {
   expect_identical(bm_bytes(fx, fx$id), before)
 })
 
-test_that("E2-2 a stale mint deletes the new state and changes nothing", {
+test_that("A stale mint deletes the new state and changes nothing", {
   # The active leaf moves, or the record is replaced, between the pointer
   # snapshot and the callback.
   moves <- list(
@@ -919,7 +913,7 @@ test_that("E2-2 a stale mint deletes the new state and changes nothing", {
   }
 })
 
-test_that("E2-2 a settle persist failure is contained", {
+test_that("A settle persist failure is contained", {
   app_dir <- withr::local_tempdir()
   fx <- new.env(parent = emptyenv())
   store <- LoggingStore$new()
