@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Cancelling a response no longer leaves later messages stuck waiting for it to finish. (#418)
 
+* A tool that reads a reactive value -- `input.*()`, a `reactive.Value`, a `reactive.calc()`, a shinywidgets `.selected_rows()` -- no longer fails when the model calls it, with `RuntimeError: You're not allowed to read reactive sources from inside a Extended Task`. The read now returns a snapshot of the current value, since a tool call isn't a reactive dependency: the model decides when to call it. (#475)
+
 ## [0.7.2] - 2026-09-18
 
 ### Bug fixes

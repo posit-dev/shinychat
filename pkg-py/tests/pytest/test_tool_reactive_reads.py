@@ -1,8 +1,8 @@
-"""A chatlas tool registered on a `Chat(client=...)` commonly reads current
+"""A chatlas tool commonly reads current app state from a Shiny reactive (an
 
-app state from a Shiny reactive (an `input.*()`, a `reactive.Value`, a
-`reactive.calc`, a shinywidgets `.selected_rows()`, etc.). That read happens
-while `chat.append_message_stream()`'s `@reactive.extended_task` is consuming
+`input.*()`, a `reactive.Value`, a `reactive.calc`, a shinywidgets
+`.selected_rows()`, etc.). That read happens while
+`chat.append_message_stream()`'s `@reactive.extended_task` is consuming
 chatlas's response stream, and py-shiny denies all reactive reads inside an
 extended task (`shiny.reactive.ExtendedTask._execution_wrapper` runs under a
 `DenialContext`). Without intervention, every such tool raises:
@@ -12,9 +12,13 @@ extended task (`shiny.reactive.ExtendedTask._execution_wrapper` runs under a
 
 A tool call is a snapshot read, not a reactive dependency -- the model
 decides when to call the tool, so there's no way to "pass the value in as an
-argument" ahead of time. Tools registered through a `client=` should be able
-to read reactive sources without each author having to remember to wrap the
-read in `with reactive.isolate():`.
+argument" ahead of time. The fix wraps the stream consumption itself (the
+`async for msg in message:` loop in `Chat._append_message_stream()`) in
+`reactive.isolate()`, so every reactive read for the duration of a streamed
+reply -- tool calls included -- is a snapshot instead of a denied read. This
+covers both `Chat(client=...)` and a hand-written `@chat.on_user_submit` +
+`chat.append_message_stream()` app, since both funnel through the same
+`_append_message_stream()` worker.
 """
 
 from __future__ import annotations
@@ -149,9 +153,9 @@ async def test_tool_reading_reactive_value_during_stream_does_not_raise() -> (
 
 @pytest.mark.anyio
 async def test_tool_registered_after_chat_construction_is_isolated() -> None:
-    """Tools registered on `chat.client.value` after `Chat(...)` still get
-    wrapped -- isolation isn't limited to tools present at construction
-    time."""
+    """Tools registered on `chat.client.value` after `Chat(...)` still read
+    reactive sources fine -- the fix lives in the stream consumer, not in
+    anything tied to tool-registration timing."""
     session = cast(Session, _MockSession())
 
     with session_context(session):
@@ -188,8 +192,8 @@ async def test_tool_registered_after_chat_construction_is_isolated() -> None:
 
 @pytest.mark.anyio
 async def test_tool_on_swapped_client_is_isolated() -> None:
-    """A client swapped in via `chat.client.set()` -- with its own,
-    not-yet-isolated tool -- is isolated too."""
+    """A client swapped in via `chat.client.set()` -- with its own tool --
+    reads reactive sources fine too."""
     session = cast(Session, _MockSession())
 
     with session_context(session):
@@ -209,9 +213,6 @@ async def test_tool_on_swapped_client_is_isolated() -> None:
 
         new_client.register_tool(get_selection)
 
-        # `sync=False`: the new client brings its own tool, registered
-        # before the swap and without going through the wrapped
-        # `register_tool` the original client got.
         with reactive.isolate():
             chat.client.set(new_client, sync=False)
 
@@ -230,77 +231,43 @@ async def test_tool_on_swapped_client_is_isolated() -> None:
             chat.destroy()
 
 
-def test_isolate_tool_func_isolates_sync_tool_under_denial_context() -> None:
-    from shiny.reactive._extended_task import DenialContext
-    from shinychat._tool_isolation import isolate_tool_func
-
-    session = cast(Session, _MockSession())
-    with session_context(session):
-        selected = reactive.Value("x")
-        wrapped = isolate_tool_func(selected.get)
-
-        with DenialContext()():
-            assert wrapped() == "x"
-
-
 @pytest.mark.anyio
-async def test_isolate_tool_func_isolates_async_tool_under_denial_context() -> (
+async def test_tool_reading_reactive_value_in_manual_on_user_submit_path() -> (
     None
 ):
-    from shiny.reactive._extended_task import DenialContext
-    from shinychat._tool_isolation import isolate_tool_func
-
+    """A hand-written `@chat.on_user_submit` handler that calls
+    `client.stream_async(...)` and `chat.append_message_stream(...)` itself
+    (no `client=`) gets the same fix, because both paths funnel through
+    `Chat._append_message_stream()`."""
     session = cast(Session, _MockSession())
-    with session_context(session):
-        selected = reactive.Value("async-x")
 
-        async def get_selection() -> str:
+    with session_context(session):
+        selected = reactive.Value("manual-path")
+        tool_results: list[Any] = []
+        client = _make_tool_calling_client("get_selection", tool_results)
+
+        def get_selection() -> str:
             return selected.get()
 
-        wrapped = isolate_tool_func(get_selection)
+        client.register_tool(get_selection)
 
-        with DenialContext()():
-            assert await wrapped() == "async-x"
+        chat = Chat("tool_manual_path", history=False)
 
+        @chat.on_user_submit
+        async def _(user_input: str) -> None:
+            response = await client.stream_async(user_input, content="all")
+            await chat.append_message_stream(response)
 
-def test_isolate_tool_func_generator_does_not_leak_isolation_across_yields() -> (
-    None
-):
-    """Each step of a progress-reporting generator tool is isolated on its
-    own -- the isolation must not still be active in between two `next()`
-    calls, since unrelated code (chatlas's result callbacks, shinychat's own
-    streaming) runs there too."""
-    from shiny.reactive._core import get_current_context
-    from shiny.reactive._extended_task import DenialContext
-    from shinychat._tool_isolation import isolate_tool_func
+        try:
+            cast(Any, session.input[chat.user_input_id])._set(
+                {"text": "what did I select?", "attachments": [], "seq": 1}
+            )
+            await reactive.flush()
+            await asyncio.sleep(0)
+            await reactive.flush()
 
-    session = cast(Session, _MockSession())
-    with session_context(session):
-        selected = reactive.Value("progress-value")
-
-        def progress():
-            yield selected.get()
-            yield "done"
-
-        wrapped = isolate_tool_func(progress)
-
-        with DenialContext()():
-            gen = wrapped()
-            assert next(gen) == "progress-value"
-            # Isolation must already be torn down by the time control
-            # returns to the caller, between the generator's two yields.
-            assert isinstance(get_current_context(), DenialContext)
-            assert next(gen) == "done"
-            with pytest.raises(StopIteration):
-                next(gen)
-
-
-def test_isolate_tool_func_is_idempotent() -> None:
-    from shinychat._tool_isolation import isolate_tool_func
-
-    def get_x() -> str:
-        return "x"
-
-    once = isolate_tool_func(get_x)
-    twice = isolate_tool_func(once)
-    assert once is twice
+            assert len(tool_results) == 1
+            assert tool_results[0].error is None, str(tool_results[0].error)
+            assert tool_results[0].value == "manual-path"
+        finally:
+            chat.destroy()

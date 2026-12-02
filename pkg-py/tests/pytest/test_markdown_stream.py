@@ -16,7 +16,7 @@ from typing import Any, cast
 import pytest
 from _session_api_contract import FakeSessionReactiveApi
 from htmltools import HTMLDependency, Tag, TagList, div
-from shiny import Inputs, Session
+from shiny import Inputs, Session, reactive
 from shiny.module import ResolvedId
 from shiny.session import session_context
 from shinychat import MarkdownStream, output_markdown_stream
@@ -399,6 +399,28 @@ def test_stream_untrusted_content_unchanged():
             "segment_start": False,
         },
     ]
+
+
+def test_stream_reactive_read_mid_stream_does_not_raise():
+    """`stream()` runs `content` inside a `@reactive.extended_task`, which
+    py-shiny denies all reactive reads from. `content` is commonly a chatlas
+    stream, and chatlas invokes a registered tool while producing it -- even
+    one whose own content isn't yielded, as with the default
+    `content="text"` -- so a reactive read partway through must return a
+    snapshot instead of raising (see issue #475)."""
+    mock = _CaptureSession()
+    with session_context(cast(Session, mock)):
+        selected = reactive.Value("alpha,beta")
+
+        async def content():
+            yield "Let me check.\n\n"
+            # Stands in for a chatlas tool invoked mid-stream.
+            yield f"You selected: {selected.get()}"
+
+        ms = MarkdownStream(id="stream")
+        result = run_stream(ms, content())
+
+    assert result == "Let me check.\n\nYou selected: alpha,beta"
 
 
 # ---------------------------------------------------------------------------
