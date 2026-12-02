@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changes
 
+* `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. The default leaves the markup unchanged. Pass `history=False` when you write the chat loop yourself instead of using conversation history, so the message box isn't locked waiting for a history server. A server-side `Chat(history=False)` is unaffected. `Chat.history.enable()` requires a `client`: it raises `ValueError` without one, so for apps that don't use `client=`, use `history=False` instead of enabling history manually. This supersedes the 0.6.0 note that suggested wiring history up manually without a client.
+
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
 * `Chat.append_message_stream()` now starts its stream before returning. Calling `append_message()` or starting another stream while a response is streaming now raises `RuntimeError` instead of queuing the message. Apps that send follow-up messages should wait for the stream to finish; see the [migration guide](docs/migrating-to-0.8.0.qmd). (#417, #418)

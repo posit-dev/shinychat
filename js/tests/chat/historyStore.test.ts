@@ -230,15 +230,18 @@ describe("historyStore", () => {
     expect(transport.sendHistoryDelete).toHaveBeenCalledTimes(1)
   })
 
-  it("uses completion-v1 only for active New/Delete transitions", () => {
+  it("treats a completion-v1 announcement as a legacy server", () => {
     const transport = createMockTransport()
     const registration = acquireHistoryStore("chat", transport)
     registration.store.updateHistory({
       enabled: true,
       conversations,
       activeId: "first",
+      transitionProtocol: "completion-v1",
     })
 
+    // The retired protocol normalizes to the legacy path: no transition, no
+    // pending marker, and ordinary submission is never blocked.
     registration.store.actions.create()
     expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat")
     expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
@@ -247,44 +250,8 @@ describe("historyStore", () => {
     expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "first")
     expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
 
-    vi.spyOn(uuidUtils, "uuid")
-      .mockReturnValueOnce("request-new")
-      .mockReturnValueOnce("request-delete")
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-      transitionProtocol: "completion-v1",
-    })
-
-    registration.store.actions.create()
-    expect(transport.sendHistoryNew).toHaveBeenLastCalledWith(
-      "chat",
-      "request-new",
-    )
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-new",
-    )
-
-    registration.store.completeHistoryTransition("stale")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-new",
-    )
-    registration.store.completeHistoryTransition("request-new")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    registration.store.actions.delete("other")
-    expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "other")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    registration.store.actions.delete("first")
-    expect(transport.sendHistoryDelete).toHaveBeenLastCalledWith(
-      "chat",
-      "first",
-      "request-delete",
-    )
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-delete",
+    expect(isHistorySubmissionBlocked(registration.store.getSnapshot())).toBe(
+      false,
     )
   })
 
@@ -299,7 +266,7 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
+      transitionProtocol: "completion-v2",
     })
     registration.store.actions.create()
     expect(requestId).toHaveBeenCalledOnce()
@@ -321,7 +288,7 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
+      transitionProtocol: "completion-v2",
     })
     registration.store.actions.create()
     expect(registration.store.getSnapshot().historyTransitionPending).toBe(
@@ -354,10 +321,10 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
+      transitionProtocol: "unknown",
     })
     expect(registration.store.getSnapshot()).toMatchObject({
-      transitionProtocol: "completion-v1",
+      transitionProtocol: null,
       historyTransitionPending: null,
     })
     expect(registration.store.acceptEditProjection("request-pending")).toBe(
@@ -365,25 +332,15 @@ describe("historyStore", () => {
     )
   })
 
-  it("uses completion-v2 for edit/navigation transitions while retaining v1 New/Delete", () => {
+  it("uses completion-v2 for every New/Delete/edit/navigation transition", () => {
     const transport = createMockTransport()
     const registration = acquireHistoryStore("chat", transport)
     const requestIds = vi
       .spyOn(uuidUtils, "uuid")
-      .mockReturnValueOnce("v1-new")
+      .mockReturnValueOnce("v2-new")
       .mockReturnValueOnce("v2-edit")
       .mockReturnValueOnce("v2-navigation")
-
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-      transitionProtocol: "completion-v1",
-    })
-    expect(registration.store.beginEditTransition()).toBeNull()
-    registration.store.actions.create()
-    expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat", "v1-new")
-    registration.store.completeHistoryTransition("v1-new")
+      .mockReturnValueOnce("v2-delete")
 
     registration.store.updateHistory({
       enabled: true,
@@ -391,6 +348,10 @@ describe("historyStore", () => {
       activeId: "first",
       transitionProtocol: "completion-v2",
     })
+    registration.store.actions.create()
+    expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat", "v2-new")
+    registration.store.completeHistoryTransition("v2-new")
+
     expect(registration.store.beginEditTransition()).toBe("v2-edit")
     expect(registration.store.getSnapshot().historyTransitionPending).toBe(
       "v2-edit",
@@ -406,6 +367,23 @@ describe("historyStore", () => {
     expect(transport.sendHistoryRename).not.toHaveBeenCalled()
     expect(transport.sendHistoryNew).toHaveBeenCalledTimes(1)
     expect(transport.sendHistoryDelete).not.toHaveBeenCalled()
+
+    registration.store.completeHistoryTransition("v2-navigation")
+    // Only the active conversation correlates its delete; any other
+    // conversation is sent without a request ID and stores no marker.
+    registration.store.actions.delete("other")
+    expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "other")
+    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
+
+    registration.store.actions.delete("first")
+    expect(transport.sendHistoryDelete).toHaveBeenLastCalledWith(
+      "chat",
+      "first",
+      "v2-delete",
+    )
+    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
+      "v2-delete",
+    )
   })
 
   it("accepts only the matching edit projection and keeps mutation busy", () => {
@@ -463,7 +441,7 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
+      transitionProtocol: "completion-v2",
     })
     first.store.actions.create()
     expect(first.store.getSnapshot().historyTransitionPending).toBe(
@@ -479,7 +457,7 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
+      transitionProtocol: "completion-v2",
     })
     second.store.actions.create()
     expect(requestIds).toHaveBeenCalledTimes(2)

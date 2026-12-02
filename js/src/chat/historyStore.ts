@@ -5,12 +5,7 @@ import type {
 } from "../transport/types"
 import { uuid } from "../utils/uuid"
 
-type TransitionProtocol = "completion-v1" | "completion-v2"
-
-const completionTransitionProtocols: readonly TransitionProtocol[] = [
-  "completion-v1",
-  "completion-v2",
-]
+type TransitionProtocol = "completion-v2"
 
 export interface HistorySnapshot {
   initialized: boolean
@@ -226,7 +221,7 @@ export class HistoryStore {
   }
 
   private supportsCompletionProtocol(): boolean {
-    return this.snapshot.transitionProtocol !== null
+    return this.snapshot.transitionProtocol === "completion-v2"
   }
 
   private supportsEditProjectionProtocol(): boolean {
@@ -389,9 +384,7 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
 function normalizeTransitionProtocol(
   protocol: string | undefined,
 ): TransitionProtocol | null {
-  return completionTransitionProtocols.includes(protocol as TransitionProtocol)
-    ? (protocol as TransitionProtocol)
-    : null
+  return protocol === "completion-v2" ? "completion-v2" : null
 }
 
 export function resetHistoryStoreRegistryForTests(): void {

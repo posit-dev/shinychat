@@ -3375,6 +3375,7 @@ class ChatExpress(Chat):
         footer: Optional[TagChild] = None,
         toolbar_input: Optional[TagChild] = None,
         show_history: bool = True,
+        history: bool = True,
         show_thinking_after_s: float = 0,
         width: "CssUnit" = "min(clamp(680px, 50vw, 760px), 100%)",
         height: "CssUnit" = "auto",
@@ -3500,6 +3501,14 @@ class ChatExpress(Chat):
             configuration.
         show_history
             Whether to render the chat's built-in history selector.
+        history
+            Whether a history-enabled :class:`~shinychat.Chat` server will
+            drive this chat. When ``True`` (the default), the message box stays
+            locked until the server says history is ready. Use ``False`` when
+            you write the chat loop yourself, without conversation history.
+            This does not change what a server-side ``Chat(history=False)``
+            sends, and ``show_history`` still only controls the history
+            selector.
         show_thinking_after_s
             Minimum seconds a contiguous thinking block must run before it is
             displayed. ``0`` (the default) displays thinking immediately;
@@ -3520,6 +3529,7 @@ class ChatExpress(Chat):
             footer=footer,
             toolbar_input=toolbar_input,
             show_history=show_history,
+            history=history,
             show_thinking_after_s=show_thinking_after_s,
             width=width,
             height=height,
@@ -3644,6 +3654,7 @@ def chat_ui(
     footer: Optional[TagChild] = None,
     toolbar_input: Optional[TagChild] = None,
     show_history: bool = True,
+    history: bool = True,
     show_thinking_after_s: float = 0,
     width: "CssUnit" = "min(clamp(680px, 50vw, 760px), 100%)",
     height: "CssUnit" = "auto",
@@ -3837,6 +3848,13 @@ def chat_ui(
         configuration.
     show_history
         Whether to render the chat's built-in history selector.
+    history
+        Whether a history-enabled :class:`~shinychat.Chat` server will drive
+        this chat. When ``True`` (the default), the message box stays locked
+        until the server says history is ready. Use ``False`` when you write
+        the chat loop yourself, without conversation history. This does not
+        change what a server-side ``Chat(history=False)`` sends, and
+        ``show_history`` still only controls the history selector.
     show_thinking_after_s
         Minimum seconds a contiguous thinking block must run before it is
         displayed. ``0`` (the default) displays thinking immediately. A
@@ -3898,6 +3916,10 @@ def chat_ui(
     if not isinstance(show_history, bool):
         raise TypeError(
             f"`show_history` must be a bool, not {type(show_history).__name__}."
+        )
+    if not isinstance(history, bool):
+        raise TypeError(
+            f"`history` must be a bool, not {type(history).__name__}."
         )
 
     # `None` (the default) means no assistant icon; `True` opts back into the
@@ -4033,7 +4055,9 @@ def chat_ui(
         allow_attachments=allow_attachments_attr,
         attachment_accept=attachment_accept_attr,
         max_attachment_size=max_attachment_size_attr,
-        data_shinychat_history_transition_protocol="completion-v2",
+        data_shinychat_history_transition_protocol=(
+            "completion-v2" if history else None
+        ),
         # Also include icon on the parent so that when messages are dynamically added,
         # we know the default icon has changed
         icon_assistant=icon_attr,

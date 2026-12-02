@@ -1030,10 +1030,10 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     expect(editInput).not.toHaveAttribute("readonly")
 
     // The marker was cleared with the capability change; the same draft can
-    // now use the v1 edit path without carrying the obsolete request ID.
+    // now use the legacy edit path without carrying the obsolete request ID.
     const legacyEditInput = editInput
     fireEvent.change(legacyEditInput, {
-      target: { value: "v1 replacement" },
+      target: { value: "legacy replacement" },
     })
     fireEvent.click(
       targetUser.querySelector(".shiny-chat-btn-send") as HTMLElement,
@@ -1041,7 +1041,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     expect(transport.sendMessageEdit).toHaveBeenLastCalledWith(
       "test-chat",
       0,
-      "v1 replacement",
+      "legacy replacement",
       [],
     )
   })
@@ -1269,8 +1269,8 @@ describe("ChatApp integration: editable messages gated by history state", () => 
   })
 
   it.each([
-    ["Python v1", "completion-v1"],
-    ["R", undefined],
+    ["retired completion-v1 (legacy)", "completion-v1"],
+    ["missing protocol", undefined],
   ])(
     "keeps %s history mutations available while ordinary input is pending",
     async (_runtime, transitionProtocol) => {

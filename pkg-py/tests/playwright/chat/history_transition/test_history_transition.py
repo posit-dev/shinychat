@@ -102,7 +102,7 @@ def test_remount_stale_completion_cannot_clear_new_marker(
     start_transition(page, "new")
     remount_chat(page)
 
-    # The first transition publishes completion-v1 to the remounted store.
+    # The first transition publishes completion-v2 to the remounted store.
     controller.OutputText(page, "transition_events").expect_value(
         "new-started,new-finished", timeout=30_000
     )

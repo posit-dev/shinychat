@@ -50,7 +50,7 @@ app_ui = ui.page_fillable(
 
 def server(input: Inputs, output: Outputs, session: Session) -> None:
     submission_count = reactive.value(0)
-    protocol_state_value = reactive.value("completion-v1")
+    protocol_state_value = reactive.value("completion-v2")
     transition_events_value = reactive.value([])
     chat = Chat(
         id="chat",

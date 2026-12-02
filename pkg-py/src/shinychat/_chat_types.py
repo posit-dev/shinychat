@@ -436,7 +436,7 @@ class HistoryUpdateAction(TypedDict):
     enabled: bool
     conversations: list[dict[str, Any]]  # ConversationMeta dumps
     active_id: str | None
-    transition_protocol: NotRequired[Literal["completion-v1", "completion-v2"]]
+    transition_protocol: NotRequired[Literal["completion-v2"]]
     # True only while the active record is view-only (its saved model
     # context is unavailable, or its app state could not be restored);
     # absent/false means writable, so older peers that never send it keep
