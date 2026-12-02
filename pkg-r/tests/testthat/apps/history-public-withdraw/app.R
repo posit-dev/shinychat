@@ -3,8 +3,7 @@
 # chat_enable_history() wires file-backed history to it and returns the
 # cancel() that withdraws the registration. A button exposes that cancel()
 # so a browser test can press it and assert that the withdrawal keeps the
-# transcript and removes Edit (the stale sibling controls are a known
-# backlog item). Conventions match the other history apps: a file
+# transcript and removes Edit and the sibling controls. Conventions match the other history apps: a file
 # store under SHINYCHAT_HISTORY_TEST_DIR and the deterministic echo client.
 
 library(shiny)

@@ -251,6 +251,7 @@ export type UIAction =
   | { type: "TRUNCATE_MESSAGES"; index: number }
   | { type: "greeting_dismissed" }
   | { type: "greeting_settle"; restored: boolean }
+  | { type: "history_withdrawn" }
   | { type: "CANCEL_REQUESTED" }
 
 export type AnyAction = ChatAction | UIAction
@@ -1494,6 +1495,23 @@ export function chatReducer(state: ChatState, action: AnyAction): ChatState {
             ? action.active_read_only_reason
             : undefined,
         },
+      }
+    }
+
+    case "history_withdrawn": {
+      // The server withdrew history (`history_update` with enabled: false),
+      // so nothing owns branch navigation any more: drop the sibling
+      // metadata the previous owner projected. The transcript stays,
+      // including `exchange` facts (not-sent and response-error notices);
+      // its Edit/Retry controls are already withheld while history is
+      // disabled. Read-only browsing is distinct: history stays enabled
+      // there and keeps its sibling navigation.
+      if (!state.messages.some((msg) => msg.siblings)) return state
+      return {
+        ...state,
+        messages: state.messages.map((msg) =>
+          msg.siblings ? { ...msg, siblings: undefined } : msg,
+        ),
       }
     }
 

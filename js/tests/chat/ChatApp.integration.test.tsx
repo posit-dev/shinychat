@@ -1497,6 +1497,96 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     )
   })
 
+  it("removes stale sibling controls when history is withdrawn and attempts no navigation", async () => {
+    mockMatchMedia(false)
+    const transport = createMockTransport()
+    renderChatApp(transport)
+
+    await act(async () => {
+      transport.fire("test-chat", {
+        type: "history_update",
+        enabled: true,
+        conversations: [],
+        active_id: null,
+      })
+      transport.fire("test-chat", {
+        type: "message",
+        message: {
+          role: "user",
+          segments: [{ content: "hello", content_type: "markdown" }],
+        },
+      })
+      transport.fire("test-chat", {
+        type: "update_siblings",
+        data: { 0: { index: 1, total: 2 } },
+      })
+    })
+    expect(
+      screen.getByRole("button", { name: /previous version/i }),
+    ).toBeEnabled()
+
+    await act(async () => {
+      transport.fire("test-chat", {
+        type: "history_update",
+        enabled: false,
+        conversations: [],
+        active_id: null,
+      })
+    })
+
+    // The transcript stays; the branch controls and Edit are gone.
+    expect(screen.getByText("hello")).toBeTruthy()
+    expect(
+      screen.queryByRole("button", { name: /previous version/i }),
+    ).toBeNull()
+    expect(screen.queryByRole("button", { name: /next version/i })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
+    expect(transport.sendMessageNavigate).not.toHaveBeenCalled()
+  })
+
+  it("keeps a not-sent notice when history is withdrawn", async () => {
+    mockMatchMedia(false)
+    const transport = createMockTransport()
+    renderChatApp(transport)
+
+    await act(async () => {
+      transport.fire("test-chat", {
+        type: "history_update",
+        enabled: true,
+        conversations: [],
+        active_id: null,
+      })
+      transport.fire("test-chat", {
+        type: "message",
+        message: {
+          role: "user",
+          segments: [{ content: "hello", content_type: "markdown" }],
+        },
+      })
+      transport.fire("test-chat", {
+        type: "update_exchange_metadata",
+        data: {
+          0: { status: "error", retryable: true, preparation_failed: true },
+        },
+      })
+    })
+    expect(screen.getByText("This message was not sent.")).toBeTruthy()
+
+    await act(async () => {
+      transport.fire("test-chat", {
+        type: "history_update",
+        enabled: false,
+        conversations: [],
+        active_id: null,
+      })
+    })
+
+    expect(screen.getByText("hello")).toBeTruthy()
+    expect(screen.getByText("This message was not sent.")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
+  })
+
   it("uses the v2 transition marker for sibling navigation without consuming the composer", async () => {
     mockMatchMedia(false)
     const transport = createMockTransport()

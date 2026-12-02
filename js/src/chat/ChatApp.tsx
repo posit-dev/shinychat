@@ -392,6 +392,8 @@ export function ChatApp({
         })
         if (action.enabled) {
           setCurrentConversationId(elementId, action.active_id)
+        } else {
+          dispatch({ type: "history_withdrawn" })
         }
         if (historyStore.getSnapshot().historyTransitionPending === null) {
           pendingEditRef.current = null
