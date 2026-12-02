@@ -19,8 +19,10 @@
 #    if the store write fails. `phases` tracks overlapping operations,
 #    including a staged edit that has already admitted a response.
 # 2. `bind_stream()` associates the response with its opening node. Chunks
-#    update display without persisting partial replies; revoking the receipt
-#    (for example on Stop) prevents a late result from updating the record.
+#    update display without persisting partial replies; the receipt also
+#    folds what the stream emitted, kept only if the exchange fails. Revoking
+#    the receipt (for example on Stop) prevents a late result from updating
+#    the record.
 #    `append_ui()` and `begin_ui_stream()` share `ui_append_kind()` to route
 #    programmatic content to an open exchange, an inputless position, or
 #    display only. Complete appends inside a slash scope use the same pending
@@ -621,6 +623,11 @@ HistoryOwnerV2 <- R6::R6Class(
       if (private$in_phase("replaying")) {
         return(invisible(FALSE))
       }
+      if (private$in_phase("stopping")) {
+        rlang::abort(
+          "Cannot send a message while a stopped response is still finishing."
+        )
+      }
       if (!private$source_writable()) {
         rlang::abort(
           "Cannot continue an interrupted conversation. Start a new chat instead."
@@ -650,15 +657,20 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       capture_error <- NULL
       start_id <- record@active_leaf
-      capture_start <- !any(map_lgl(
+      first_input <- !any(map_lgl(
         record@nodes,
         function(node) !is.null(node@input)
-      )) &&
+      ))
+      # Python's first-input starting capture also requires a valid start
+      # (`is_checkpoint`). An invalid inputless start is not promoted or
+      # re-captured: the new node captures the app values at admission and
+      # the model at completion, against the recorded ancestors.
+      capture_start <- first_input &&
         identical(record@nodes[[start_id]]@checkpoint, "valid")
       # A record that standalone UI created is still titled with the
       # placeholder; the first typed message names it like any other chat.
       if (
-        capture_start &&
+        first_input &&
           !created &&
           is.null(record@title_source) &&
           identical(record@title, HIST_V2_PLACEHOLDER_TITLE)
@@ -925,6 +937,34 @@ HistoryOwnerV2 <- R6::R6Class(
         # the display stream is opened before the provider is first read.
         note_chunk = function() identity$chunked <- TRUE,
         streamed = function() isTRUE(identity$chunked),
+        # Display this stream has actually emitted, folded as a UI stream
+        # folds its message. A failed exchange keeps it; it is never read
+        # from the client and a revoked receipt adds nothing.
+        note_emitted = function(delta) {
+          if (!current()) {
+            return(invisible())
+          }
+          partial <- identity$partial
+          if (is.null(partial)) {
+            partial <- new.env(parent = emptyenv())
+            partial$role <- delta$role
+            partial$icon <- delta$icon
+            partial$segments <- list()
+            partial$deps <- list()
+            identity$partial <- partial
+          }
+          private$ui_stream_merge(partial, delta)
+        },
+        partial = function() private$stream_partial(identity),
+        # The final settlement of whatever pulls this receipt's producer, or
+        # an exit where no pull will start. No pull is outstanding after
+        # this, so it releases a Stop's `stopping` gate for this receipt.
+        # It is not proof that the producer is quiescent and never reads,
+        # writes, or captures the client. Idempotent.
+        drained = function() {
+          identity$drained <- TRUE
+          private$release_stopping(identity)
+        },
         finish = function() {
           # Called by the terminal response path, after capture/publication
           # has run. Stop, detachment, and later admissions revoke it.
@@ -970,8 +1010,15 @@ HistoryOwnerV2 <- R6::R6Class(
       tryCatch(
         {
           if (!is.null(error)) {
-            content <- sanitized_chat_error(error)
-            private$end_open_stream(content)
+            # A stream the handler started can still be pulling its
+            # producer. Gate client-rewriting transitions until it drains,
+            # as after Stop, before the conclusion publishes metadata.
+            private$enter_stopping(
+              private$stream_identity,
+              private$phases$responding
+            )
+            # The handler failure is reported by notification, not inline.
+            private$end_open_stream()
             self$on_response_error(
               HIST_V2_ERROR_GENERIC,
               input_display = is.null(private$stream_identity)
@@ -987,6 +1034,8 @@ HistoryOwnerV2 <- R6::R6Class(
             if (!deferred) {
               ownership <- self$bind_stream(private$client, source = "slash")
               if (!is.null(ownership)) {
+                # No producer: the handler already returned.
+                ownership$drained()
                 self$on_response(ownership, input_display = TRUE)
               }
             } else if (!is.null(scope$pending_prefix)) {
@@ -1122,12 +1171,26 @@ HistoryOwnerV2 <- R6::R6Class(
 
     # Stop ends the display and revokes the receipt. The exchange remains
     # pending, so a late producer result cannot establish a checkpoint.
+    # A bound stream that has not drained may still be pulling its
+    # producer, which can mutate the shared client, so the owner enters
+    # `stopping` for that exact receipt until the stream's final settlement
+    # calls `drained()`. A producer that never settles keeps client-rewriting
+    # transitions refused until reload.
     cancel_stream = function() {
+      identity <- private$stream_identity
+      node_id <- private$phases$responding
+      stopping <- private$enter_stopping(identity, node_id)
       private$end_open_stream()
       private$revoke_stream()
       private$phases$responding <- NULL
+      if (stopping) {
+        private$publish_transition_state()
+      }
       invisible()
     },
+
+    # Whether a stopped stream may still be pulling its producer.
+    is_stopping = function() private$in_phase("stopping"),
 
     # Revoke stream state and unregister the owner. The detachment function
     # returned by `hist_v2_attach_owner()` also removes the Shiny observers
@@ -1135,6 +1198,8 @@ HistoryOwnerV2 <- R6::R6Class(
     detach = function() {
       private$phases$restoring_values <- NULL
       private$phases$ui_streaming <- NULL
+      # An unregistered owner gates nothing; a late drain finds no entry.
+      private$phases$stopping <- NULL
       private$revoke_stream()
       # Session end clears the registration even when the session is closed.
       registered <- private$still_attached(allow_closed = TRUE)
@@ -1176,7 +1241,9 @@ HistoryOwnerV2 <- R6::R6Class(
     # leaving staging, and a UI stream can occupy an open exchange.
     # The restoring_values, staging, responding, and ui_streaming entries
     # carry the restore operation, admission token, open node ID, and
-    # standalone stream state, respectively. The ExtendedTask is separate.
+    # standalone stream state, respectively. `stopping` lists stopped
+    # receipts whose streams have not drained (see `cancel_stream()`).
+    # The ExtendedTask is separate.
     phases = list(),
 
     in_phase = function(phase) !is.null(private$phases[[phase]]),
@@ -1424,6 +1491,15 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
+    # The assistant message an owned stream displayed before it failed, or
+    # `NULL` when it displayed nothing (including a failure before its first
+    # chunk).
+    stream_partial = function(identity) {
+      if (!is.null(identity) && !is.null(identity$partial)) {
+        private$ui_stream_message(identity$partial)
+      }
+    },
+
     # The working message as stored, or `NULL` when the stream displayed
     # nothing that could be restored.
     ui_stream_message = function(state) {
@@ -1548,6 +1624,8 @@ HistoryOwnerV2 <- R6::R6Class(
     # --- Conversation transitions and app callbacks ------------------------
 
     # Readiness is an admission check, not a lifecycle or navigation gate.
+    # Any active phase refuses, including `stopping` after Stop; the
+    # ExtendedTask's busy state is an additional gate for ordinary input.
     check_lifecycle = function() {
       if (
         !private$idle(except = "initializing") ||
@@ -1887,14 +1965,23 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # A restriction blocks continuation. A writable record still needs
-    # a valid checkpoint at the selected node.
+    # A restriction blocks continuation. A writable record needs a valid
+    # checkpoint at the selected node, except that an invalid inputless
+    # position (a standalone append whose capture or settlement failed) has
+    # no Retry/Edit target and would otherwise strand typed input. Typed
+    # input continues from it without promoting it, as in Python. Invalid
+    # response nodes stay blocked.
     continuation_allowed = function() {
       record <- self$record
-      !private$isolated &&
-        is.null(private$restriction) &&
-        (is.null(record) ||
-          identical(record@nodes[[record@active_leaf]]@checkpoint, "valid"))
+      if (private$isolated || !is.null(private$restriction)) {
+        return(FALSE)
+      }
+      if (is.null(record)) {
+        return(TRUE)
+      }
+      leaf <- record@nodes[[record@active_leaf]]
+      identical(leaf@checkpoint, "valid") ||
+        (identical(leaf@checkpoint, "invalid") && is.null(leaf@input))
     },
 
     source_writable = function() {
@@ -2566,7 +2653,10 @@ HistoryOwnerV2 <- R6::R6Class(
                   identical(id, record@active_leaf) && private$can_resubmit()
                 } else {
                   # The click checks producer state and preflights the parent.
-                  failed && parent_editable && private$live_model_trustworthy()
+                  failed &&
+                    parent_editable &&
+                    private$live_model_trustworthy() &&
+                    !private$in_phase("stopping")
                 },
                 # Stored text is untrusted: project it on the way out, never
                 # rewriting the record.
@@ -2735,6 +2825,61 @@ HistoryOwnerV2 <- R6::R6Class(
       }
     },
 
+    # Gate client-rewriting transitions for a bound receipt whose stream has
+    # not reached its final settlement. Each entry names the exact record,
+    # node, and receipt identity; only that receipt's `drained()` removes it,
+    # so a later exchange with the same node ID cannot release it. A receipt
+    # that already drained (Stop after completion) or no bound receipt (Stop
+    # before the stream binds, so no producer pull can start) adds nothing.
+    enter_stopping = function(identity, node_id) {
+      if (
+        is.null(identity) ||
+          isTRUE(identity$drained) ||
+          is.null(node_id) ||
+          is.null(self$record)
+      ) {
+        return(FALSE)
+      }
+      entries <- Filter(
+        function(entry) !identical(entry$identity, identity),
+        private$phases$stopping
+      )
+      private$phases$stopping <- c(
+        entries,
+        list(list(
+          record_id = self$record@id,
+          node_id = node_id,
+          identity = identity
+        ))
+      )
+      TRUE
+    },
+
+    # Drain only clears the matching entry and republishes transition state.
+    # It never reads, writes, captures, or clears the client.
+    release_stopping = function(identity) {
+      entries <- private$phases$stopping
+      remaining <- Filter(
+        function(entry) !identical(entry$identity, identity),
+        entries
+      )
+      if (length(remaining) == length(entries)) {
+        return(invisible(FALSE))
+      }
+      private$phases$stopping <- if (length(remaining)) remaining
+      if (is.null(private$phases$stopping) && private$still_attached()) {
+        private$publish_transition_state()
+      }
+      invisible(TRUE)
+    },
+
+    publish_transition_state = function() {
+      if (!is.null(self$record)) {
+        private$send_metadata()
+      }
+      private$send_navigation_update()
+    },
+
     revoke_stream = function() {
       identity <- private$stream_identity
       if (!is.null(identity)) {
@@ -2789,7 +2934,14 @@ HistoryOwnerV2 <- R6::R6Class(
             display_parent_turns,
             input_display,
             status,
-            private$pending_ui_for(node_id)
+            private$pending_ui_for(node_id),
+            partial = if (!identical(status, "ok")) {
+              if (is.null(ownership)) {
+                private$stream_partial(private$stream_identity)
+              } else {
+                ownership$partial()
+              }
+            }
           )
         },
         capture = function(record) {
@@ -2921,7 +3073,8 @@ HistoryOwnerV2 <- R6::R6Class(
       display_parent_turns,
       input_display,
       status,
-      ui_messages
+      ui_messages,
+      partial = NULL
     ) {
       # Out-of-band UI sits between the accepted input, which every display
       # starts with, and the response. It is in-memory composition: the
@@ -2931,8 +3084,10 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       if (input_display || !identical(status, "ok")) {
         # A synchronous slash handler displays its echoed input and appends,
-        # not a reply inferred from turns. Failed exchanges also use the
-        # accepted input; live error rendering is not part of the record.
+        # not a reply inferred from turns. A failed exchange also starts from
+        # the accepted input and keeps the partial reply its stream emitted
+        # (`partial`), not one inferred from turns; the failure itself is a
+        # notification, not part of the record.
         user <- list(
           role = "user",
           segments = node@input@segments,
@@ -2941,13 +3096,16 @@ HistoryOwnerV2 <- R6::R6Class(
         if (length(user$attachments)) {
           user <- strip_stored_attachment_content(user)
         }
-        return(with_ui(
-          list(new_hist_v2_captured_message(
-            "user",
-            user$segments,
-            attachments = user$attachments
-          )),
-          1L
+        return(c(
+          with_ui(
+            list(new_hist_v2_captured_message(
+              "user",
+              user$segments,
+              attachments = user$attachments
+            )),
+            1L
+          ),
+          if (!is.null(partial)) list(partial)
         ))
       }
 

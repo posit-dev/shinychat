@@ -21,17 +21,6 @@ notify_error <- function(prefix, err) {
   rlang::warn(prefix, parent = err)
 }
 
-sanitized_chat_error <- function(err) {
-  if (needs_sanitized(err)) {
-    sprintf("\n\n**%s**", sanitized_error_message(err))
-  } else {
-    sprintf(
-      "\n\n**An error occurred:**\n\n```\n%s\n```",
-      sanitized_error_message(err)
-    )
-  }
-}
-
 strip_ansi <- function(text) {
   # Matches codes like "\x1B[31;43m", "\x1B[1;3;4m"
   ansi_pattern <- "(\x1B|\x033)\\[[0-9;?=<>]*[@-~]"

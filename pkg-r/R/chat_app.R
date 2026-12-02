@@ -509,6 +509,8 @@ chat_server <- function(
   append_stream_task <- shiny::ExtendedTask$new(
     function(client, ui_id, user_input, controller, session, ownership) {
       if (!is.null(ownership) && !ownership$current()) {
+        # Stopped before the task ran: no producer pull will start.
+        ownership$drained()
         return(promises::promise_resolve(NULL))
       }
       stream <- tryCatch(
@@ -530,12 +532,17 @@ chat_server <- function(
         if (is.null(ownership)) {
           chat_append(ui_id, stream, session = session)
         } else if (ownership$current()) {
+          # `chat_append_stream()` drains the receipt when it settles.
           chat_append_stream(
             ui_id,
             as_generator(stream),
             session = session,
             ownership = ownership
           )
+        } else {
+          # Stopped before streaming: the generator is never pulled.
+          ownership$drained()
+          NULL
         }
       })
     }
@@ -620,6 +627,17 @@ chat_server <- function(
         owner$defer_slash_client_swap(function() swap_client(new_client, sync))
       ) {
         return(invisible())
+      }
+      # A stopped stream may still be pulling a producer that mutates the
+      # current client; syncing or replacing it now could capture or lose
+      # that work. An ordinary response defers below until its task ends.
+      if (owner$is_stopping() && append_stream_task$status() != "running") {
+        cli::cli_abort(
+          c(
+            "Can't replace the chat client while a stopped response is still finishing.",
+            i = "Try again once the stopped response has ended."
+          )
+        )
       }
     }
 
@@ -1051,6 +1069,11 @@ chat_server <- function(
     if (!owner$ready()) {
       cli::cli_abort(
         "Can't start a new chat before conversation history has loaded."
+      )
+    }
+    if (owner$is_stopping()) {
+      cli::cli_abort(
+        "Can't start a new chat while a stopped response is still finishing."
       )
     }
 

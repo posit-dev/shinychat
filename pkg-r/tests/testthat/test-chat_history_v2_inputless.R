@@ -711,3 +711,228 @@ test_that("the first typed message names a conversation standalone UI created", 
     expect_identical(owner$record@title, "Chosen")
   })
 })
+
+# An invalid inputless position (a failed standalone capture or settlement)
+# has no Retry/Edit target. Typed input must continue from it without
+# promoting it, as in Python. These tests cover that ordinary continuation.
+
+# Append an assistant note whose `on_save` settlement fails once, leaving the
+# inputless position invalid. Callers inspect the owner afterwards.
+append_with_failed_settlement <- function(session, text = "notice") {
+  sync(chat_append("chat", text, session = session))
+  expect_warning(
+    session$flushReact(),
+    "Could not capture settled conversation values"
+  )
+}
+
+test_that("typed input continues from an invalid fresh inputless root without promoting it", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  id <- NULL
+  fail_next <- TRUE
+  with_hist_v2_chat(
+    client,
+    store,
+    on_save = function(values) {
+      if (fail_next) {
+        fail_next <<- FALSE
+        stop("save exploded once")
+      }
+      list(v = "after")
+    },
+    {
+      owner <- resolve_history_owner(session, "chat")
+      append_with_failed_settlement(session)
+      expect_identical(owner$record@nodes[["n_0000"]]@checkpoint, "invalid")
+      expect_null(owner$record@nodes[["n_0000"]]@input)
+
+      submit_chat_input(session, "What is the plan?")
+      wait_for(session, function() length(store$puts) >= 3L)
+      wait_for(session, function() {
+        identical(owner$record@nodes[["n_0001"]]@checkpoint, "valid")
+      })
+      id <<- owner$record@id
+      record <- owner$record
+      # The input is admitted as a child; the invalid parent is untouched.
+      expect_identical(record@nodes[["n_0001"]]@parent_id, "n_0000")
+      expect_identical(record@active_leaf, "n_0001")
+      expect_identical(record@nodes[["n_0000"]]@checkpoint, "invalid")
+      expect_length(record@nodes[["n_0000"]]@children, 1L)
+      expect_null(record@nodes[["n_0000"]]@state[["shinychat:values"]])
+      # No capture is written to the invalid parent at admission; the
+      # model delta and settled values land on the response node.
+      admission <- Find(
+        function(put) !is.null(put$nodes$n_0001),
+        store$puts
+      )
+      expect_null(admission$nodes$n_0000$state[["shinychat:values"]])
+      expect_identical(admission$nodes$n_0000$checkpoint, "invalid")
+      expect_identical(
+        hist_v2_resolve_values(record, "n_0001"),
+        list(v = "after")
+      )
+      expect_length(hist_v2_resolve_turns(record, "n_0001"), 2L)
+      # The first typed message still names the standalone-created chat.
+      expect_identical(record@title, "What is the plan?")
+
+      # Later input continues from the now-valid response node.
+      submit_chat_input(session, "again")
+      wait_for(session, function() length(client$get_turns()) == 4L)
+    }
+  )
+  # A fresh session restores a coherent model context.
+  fresh <- deterministic_chat()
+  with_hist_v2_chat(fresh, store, restore_id = id, {
+    session$flushReact()
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(owner$record@nodes[["n_0000"]]@checkpoint, "invalid")
+    expect_length(fresh$get_turns(), 4L)
+    submit_chat_input(session, "third")
+    wait_for(session, function() length(fresh$get_turns()) == 6L)
+  })
+})
+
+test_that("a failed model capture on an inputless root does not trap typed input", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  id <- NULL
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    testthat::with_mocked_bindings(
+      suppressMessages(suppressWarnings(
+        sync(chat_append("chat", "kept", session = session))
+      )),
+      get_turns_recorded = function(client) stop("capture exploded")
+    )
+    expect_identical(owner$record@nodes[["n_0000"]]@checkpoint, "invalid")
+    expect_length(owner$record@nodes[["n_0000"]]@state, 0L)
+
+    submit_chat_input(session, "typed")
+    wait_for(session, function() {
+      identical(owner$record@nodes[["n_0001"]]@checkpoint, "valid")
+    })
+    id <<- owner$record@id
+    record <- owner$record
+    expect_identical(record@nodes[["n_0001"]]@parent_id, "n_0000")
+    expect_identical(record@nodes[["n_0000"]]@checkpoint, "invalid")
+    expect_length(record@nodes[["n_0000"]]@state, 0L)
+    # With no usable baseline the response snapshots the whole context.
+    expect_identical(
+      record@nodes[["n_0001"]]@state[["shinychat:turns"]]@mode,
+      "snapshot"
+    )
+    expect_length(hist_v2_resolve_turns(record, "n_0001"), 2L)
+    expect_identical(record@title, "typed")
+  })
+  fresh <- deterministic_chat()
+  with_hist_v2_chat(fresh, store, restore_id = id, {
+    session$flushReact()
+    expect_length(fresh$get_turns(), 2L)
+    submit_chat_input(session, "again")
+    wait_for(session, function() length(fresh$get_turns()) == 4L)
+  })
+})
+
+test_that("typed input continues from a later invalid inputless child", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  fail_at <- 2L
+  saves <- 0L
+  id <- NULL
+  with_hist_v2_chat(
+    client,
+    store,
+    on_save = function(values) {
+      saves <<- saves + 1L
+      if (identical(saves, fail_at)) {
+        stop("save exploded once")
+      }
+      list(n = saves)
+    },
+    {
+      owner <- resolve_history_owner(session, "chat")
+      sync(chat_append("chat", "first note", session = session))
+      wait_for(session, function() {
+        identical(owner$record@nodes[["n_0000"]]@checkpoint, "valid")
+      })
+      expect_identical(saves, 1L)
+      add_app_turns(client)
+      sync(chat_append("chat", "second note", session = session))
+      expect_warning(
+        session$flushReact(),
+        "Could not capture settled conversation values"
+      )
+      expect_identical(owner$record@nodes[["n_0001"]]@checkpoint, "invalid")
+      expect_identical(owner$record@nodes[["n_0000"]]@checkpoint, "valid")
+
+      submit_chat_input(session, "typed")
+      wait_for(session, function() {
+        identical(owner$record@nodes[["n_0002"]]@checkpoint, "valid")
+      })
+      id <<- owner$record@id
+      record <- owner$record
+      expect_identical(record@nodes[["n_0002"]]@parent_id, "n_0001")
+      expect_identical(record@active_leaf, "n_0002")
+      expect_identical(record@nodes[["n_0001"]]@checkpoint, "invalid")
+      expect_identical(record@nodes[["n_0000"]]@checkpoint, "valid")
+      # Capture lands on the new node, never on a node with children.
+      expect_null(record@nodes[["n_0001"]]@state[["shinychat:values"]])
+      expect_identical(
+        hist_v2_resolve_values(record, "n_0000"),
+        list(n = 1L)
+      )
+      expect_identical(
+        hist_v2_resolve_values(record, "n_0002"),
+        list(n = 4L)
+      )
+      expect_length(hist_v2_resolve_turns(record, "n_0002"), 4L)
+      # The valid root keeps its own context.
+      expect_length(hist_v2_resolve_turns(record, "n_0000"), 0L)
+    }
+  )
+  fresh <- deterministic_chat()
+  with_hist_v2_chat(fresh, store, restore_id = id, {
+    session$flushReact()
+    expect_length(fresh$get_turns(), 4L)
+    submit_chat_input(session, "again")
+    wait_for(session, function() length(fresh$get_turns()) == 6L)
+  })
+})
+
+test_that("invalid response checkpoints still block typed input", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    submit_chat_input(session, "first")
+    wait_for(session, function() {
+      identical(owner$record@nodes[["n_0001"]]@checkpoint, "valid")
+    })
+    owner$record@nodes[["n_0001"]]@checkpoint <- "invalid"
+    puts <- length(store$puts)
+    expect_error(
+      owner$on_user_input("blocked"),
+      "valid checkpoint"
+    )
+    expect_length(store$puts, puts)
+    expect_named(owner$record@nodes, c("n_0000", "n_0001"))
+  })
+})
+
+test_that("an invalid inputless leaf still does not accept further standalone UI", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    testthat::with_mocked_bindings(
+      suppressMessages(suppressWarnings(
+        sync(chat_append("chat", "kept", session = session))
+      )),
+      get_turns_recorded = function(client) stop("capture exploded")
+    )
+    expect_false(inputless_private(owner)$accepts_inputless_ui())
+    puts <- length(store$puts)
+    sync(chat_append("chat", "unrecorded", session = session))
+    expect_length(store$puts, puts)
+    expect_named(owner$record@nodes, "n_0000")
+  })
+})

@@ -92,6 +92,19 @@ test_that("browser records a provider error, restores its footer and retries it 
     seed$get_js(sprintf("%s.textContent", footer)),
     error_text
   )
+  # The failure is reported by an error notification, not as inline assistant
+  # markdown in the transcript.
+  seed$wait_for_js(
+    "document.querySelector('#shiny-notification-panel .shiny-notification-error') !== null"
+  )
+  expect_false(seed$get_js(sprintf(
+    "%s.includes('An error occurred')",
+    log_text
+  )))
+  expect_false(seed$get_js(sprintf(
+    "%s.includes('private-detail-4711')",
+    log_text
+  )))
   seed$wait_for_idle()
   failed <- parsed()
   expect_identical(failed$active_leaf, "n_0002")
@@ -148,4 +161,94 @@ test_that("browser records a provider error, restores its footer and retries it 
     retried$nodes$n_0003$input$segments[[1]]$content,
     "second"
   )
+})
+
+test_that("browser keeps the partial reply of a failed stream live and after reload", {
+  skip_if_shinytest2_unavailable()
+  history_dir <- withr::local_tempdir()
+  withr::local_envvar(
+    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
+    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
+      "helper-deterministic-chat.R"
+    ))
+  )
+  app_dir <- test_path("apps/history-v2-recovery")
+  ready <- "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
+  log_text <- "document.querySelector('#chat [role=log]').textContent"
+  footer <- "document.querySelector('#chat .shiny-chat-message-footer-error')"
+  files <- function() {
+    list.files(
+      history_dir,
+      "^record\\.json$",
+      recursive = TRUE,
+      full.names = TRUE
+    )
+  }
+  parsed <- function() {
+    expect_length(files(), 1L)
+    jsonlite::fromJSON(files(), simplifyVector = FALSE)
+  }
+  key <- function(app, type) {
+    app$get_chromote_session()$Input$dispatchKeyEvent(
+      type = type,
+      key = "Enter",
+      code = "Enter",
+      windowsVirtualKeyCode = 13L,
+      nativeVirtualKeyCode = 13L,
+      text = if (type == "keyDown") "\r"
+    )
+  }
+  send <- function(app, text) {
+    app$run_js(sprintf(
+      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, '%s');",
+      text
+    ))
+    key(app, "keyDown")
+    key(app, "keyUp")
+  }
+  count_of <- function(app, text) {
+    app$get_js(sprintf("%s.split('%s').length - 1", log_text, text))
+  }
+
+  seed <- shinytest2::AppDriver$new(app_dir)
+  withr::defer(seed$stop())
+  seed$wait_for_js(ready)
+  send(seed, "first")
+  seed$wait_for_js(sprintf("%s.includes('echo: first')", log_text))
+  seed$wait_for_idle()
+  seed$run_js("Shiny.setInputValue('stream_fault', true)")
+  seed$wait_for_idle()
+  send(seed, "second")
+  seed$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
+  seed$wait_for_js(sprintf("%s !== null", footer))
+  seed$wait_for_idle()
+  # The partial reply is displayed once, and the failure is not inline text.
+  expect_identical(count_of(seed, "echo: second"), 1L)
+  expect_false(seed$get_js(sprintf(
+    "%s.includes('private-detail-4711')",
+    log_text
+  )))
+
+  failed <- parsed()
+  node <- failed$nodes$n_0002
+  expect_identical(node$status, "error")
+  expect_identical(node$checkpoint, "valid")
+  expect_identical(
+    vapply(node$messages, function(m) m$role, ""),
+    c("user", "assistant")
+  )
+  expect_identical(node$messages[[2]]$segments[[1]]$content, "echo: second")
+  expect_false(grepl("private-detail-4711", jsonlite::toJSON(failed)))
+  seed$stop()
+
+  # The same display, once, from the file.
+  app <- shinytest2::AppDriver$new(app_dir)
+  withr::defer(app$stop())
+  open_conversation(app, failed$id)
+  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
+  app$wait_for_js(sprintf("%s !== null", footer))
+  app$wait_for_idle()
+  expect_identical(count_of(app, "echo: second"), 1L)
+  expect_identical(app$get_value(output = "provider_calls"), "0")
 })

@@ -1966,8 +1966,12 @@ chat_append_stream <- function(
   if (is.null(reservation)) {
     # The caller may already have bound this stream to an exchange. Settle it
     # as a failed start, or the exchange stays pending and refuses all input.
-    if (!is.null(ownership) && ownership$current()) {
-      settle_failed_ownership(ownership, HIST_V2_ERROR_STREAM_START)
+    if (!is.null(ownership)) {
+      if (ownership$current()) {
+        settle_failed_ownership(ownership, HIST_V2_ERROR_STREAM_START)
+      }
+      # A refused stream never pulls its producer.
+      ownership$drained()
     }
     return(report_refused_append(id, result, session))
   }
@@ -1987,17 +1991,25 @@ chat_append_stream <- function(
     class(reason) <- c("shiny.silent.error", class(reason))
     cnd_signal(reason)
   })
+  # The single final-settlement choke point: once the coroutine has settled,
+  # no pull of the producer is outstanding, so a stopped receipt drains.
+  # This is not producer quiescence; detached producer work is out of scope.
+  if (!is.null(ownership)) {
+    result <- promises::finally(result, function() ownership$drained())
+  }
 
   promises::catch(result, function(reason) {
     if (!is.null(ownership) && !ownership$current()) {
       return(invisible())
     }
+    # Close the display stream without adding error content and clear the
+    # loading state. The failure is reported by notification only (as in
+    # Python), which follows `shiny.sanitize.errors`. This does not remove the
+    # assistant message the stream already opened; see the characterization
+    # test in test-chat_history_v2_errors.R (shinychat#w0b2).
     chat_append_message(
       id,
-      list(
-        role = role,
-        content = sanitized_chat_error(reason)
-      ),
+      list(role = role, content = ""),
       chunk = "end",
       operation = "append",
       session = session
@@ -2012,6 +2024,13 @@ chat_append_stream <- function(
         }
       )
     }
+    send_chat_action(id, list(type = "remove_loading"), session = session)
+    shiny::showNotification(
+      sanitized_error_message(reason),
+      type = "error",
+      duration = NULL,
+      session = session
+    )
     rlang::warn(
       sprintf(
         "ERROR: An error occurred in `chat_append_stream(id=\"%s\")`",
@@ -2061,8 +2080,12 @@ rlang::on_load(
           ...
         )
       )
-      if (!is.null(ui) && !is.null(delta)) {
-        ui$update(delta)
+      if (!is.null(delta)) {
+        if (!is.null(ui)) {
+          ui$update(delta)
+        } else if (!is.null(ownership)) {
+          ownership$note_emitted(delta)
+        }
       }
       invisible(delta)
     }

@@ -23,6 +23,8 @@ server <- function(input, output, session) {
   # test can press Stop and leave an interrupted record behind.
   # `provider_fault` makes the provider reject the request outright (the call
   # still counts), so the test can record a provider error and then heal it.
+  # `stream_fault` fails the stream after its reply has been delivered, so the
+  # failed exchange keeps a partial reply.
   client <- deterministic_chat(
     "Be brief.",
     reply_for = function(prompt, seq) {
@@ -33,6 +35,9 @@ server <- function(input, output, session) {
       paste0("echo: ", prompt[[1]])
     },
     tail_for = function(seq) {
+      if (isTRUE(isolate(input$stream_fault))) {
+        stop("stream broke: private-detail-4711")
+      }
       if (isTRUE(isolate(input$hold_terminal))) {
         promises::promise(function(resolve, reject) NULL)
       } else {

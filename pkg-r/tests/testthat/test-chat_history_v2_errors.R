@@ -1,5 +1,6 @@
 # Provider and handler failures are accepted exchanges: the error node keeps
-# only the user's input as display, takes the same terminal model-only capture
+# the user's input and any partial reply the stream emitted as display (never
+# one derived from turns), takes the same terminal model-only capture
 # as a success, settles to a valid checkpoint and carries one projected error
 # string (never the raw message). A valid error leaf reloads, offers Retry and
 # can be continued; an invalid one reloads as an interrupted viewer.
@@ -229,18 +230,15 @@ pe_displayed <- function(spy) {
   )
 }
 
-# The action types that carry the marker. The live inline error that chat.R
-# renders for the current session is chat message traffic (`chunk`/`message`)
-# the record never keeps; every other action must be clean.
+# The action types that carry the marker. A failure is reported by
+# notification only, so no wire action -- chat message traffic included --
+# may carry the raw exception.
 pe_wire_leak <- function(spy, marker) {
   leaks <- Filter(
     function(action) any(grepl(marker, unlist(action), fixed = TRUE)),
     wire_actions(spy)
   )
-  setdiff(
-    unique(vapply(leaks, function(action) action$type %||% "", "")),
-    c("chunk", "message")
-  )
+  unique(vapply(leaks, function(action) action$type %||% "", ""))
 }
 
 pe_resubmit <- function(session, id, kind = "retry", index = 2L) {
@@ -404,13 +402,131 @@ test_that("A pre-stream rejection is a valid error checkpoint with the user inpu
     expect_identical(meta$error_message, HIST_V2_ERROR_STREAM_START)
     expect_identical(pe_meta_node(owner$record, 2L), "n_0002")
 
-    # The raw exception reaches neither the file nor any wire action other
-    # than the live inline error chunk (`message`), which chat.R renders for
-    # the current session only and the record never keeps.
+    # The raw exception reaches neither the file nor any wire action: the
+    # failure is a notification, not an inline message.
     expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
     expect_identical(pe_wire_leak(spy, fx$marker), character())
     expect_false(grepl("An error occurred", rawToChar(pe_bytes(fx))))
     expect_true(owner$save())
+  })
+})
+
+for (fault in c("start", "mid")) {
+  for (sanitize in c(TRUE, FALSE)) {
+    test_that(
+      paste0(
+        "A ",
+        fault,
+        "-phase provider failure is a notification only (sanitize = ",
+        sanitize,
+        ")"
+      ),
+      {
+        withr::local_options(shiny.sanitize.errors = sanitize)
+        fx <- pe_fixture()
+        notices <- pe_notifications()
+        with_hist_v2_chat(fx$client, fx$store, {
+          owner <- resolve_history_owner(session, "chat")
+          pe_send(fx, owner, session, "X", 1L)
+          spy$messages <- list()
+          notices$text <- character()
+          pe_send(fx, owner, session, "B", 2L, fault = fault)
+
+          # No wire action carries error text of any kind: the stream's end
+          # adds no content, so the failure is not an inline message.
+          expect_identical(pe_wire_leak(spy, fx$marker), character())
+          wire_text <- unlist(wire_actions(spy))
+          expect_false(any(grepl("An error occurred", wire_text)))
+          types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+          expect_identical(sum(types == "chunk_start"), 1L)
+          expect_identical(sum(types == "chunk_end"), 1L)
+          streamed <- types[types %in% c("chunk_start", "chunk", "chunk_end")]
+          expect_identical(streamed[[length(streamed)]], "chunk_end")
+          expect_identical(streamed[[1]], "chunk_start")
+          expect_true("remove_loading" %in% types)
+          expect_identical(
+            if (fault == "mid") {
+              unlist(lapply(pe_actions(spy, "chunk"), `[[`, "content"))
+            } else {
+              NULL
+            },
+            if (fault == "mid") "echo: B"
+          )
+
+          # The user is told once: sanitized text under
+          # `shiny.sanitize.errors`, the actual message for developers
+          # otherwise. The file and the footer never hold the raw message.
+          expect_length(notices$text, 1L)
+          if (sanitize) {
+            expect_identical(
+              notices$text,
+              "An error occurred. Please try again or contact the app author."
+            )
+            expect_false(grepl(fx$marker, notices$text, fixed = TRUE))
+          } else {
+            expect_match(notices$text, fx$marker, fixed = TRUE)
+          }
+          expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
+          node <- pe_raw(fx)$nodes$n_0002
+          expect_identical(node$status, "error")
+          expect_identical(node$checkpoint, "valid")
+          expect_identical(
+            node$error$message,
+            if (fault == "mid") {
+              HIST_V2_ERROR_STREAM_TERMINAL
+            } else {
+              HIST_V2_ERROR_STREAM_START
+            }
+          )
+          expect_identical(
+            pe_meta(spy, 2)$error_message,
+            node$error$message
+          )
+          expect_true(pe_meta(spy, 2)$retryable)
+
+          # The composer is usable again and the next exchange is recorded.
+          pe_send(fx, owner, session, "C", 3L)
+          expect_identical(pe_raw(fx)$nodes$n_0003$status, "ok")
+        })
+      }
+    )
+  }
+}
+
+# Characterization of a known gap (shinychat#w0b2, shinychat#s8n1). A failure
+# before the first chunk still opened a live assistant message, and the record
+# has no reply to keep for it. Moving the failure out of the message
+# therefore does not realign the live list: it holds one more assistant
+# message than the record, and the settled metadata (keyed by record offsets)
+# lands one position early for later exchanges. A failure after content is
+# aligned, because the record keeps the partial reply the stream displayed
+# (shinychat#43r1). Flip this when the empty message is dropped from, or kept
+# in, both.
+test_that("Characterization: a failed exchange's started assistant message stays live", {
+  fx <- pe_fixture()
+  notices <- pe_notifications()
+  with_hist_v2_chat(fx$client, fx$store, {
+    owner <- resolve_history_owner(session, "chat")
+    pe_send(fx, owner, session, "X", 1L)
+    pe_send(fx, owner, session, "B", 2L, fault = "start")
+    pe_send(fx, owner, session, "C", 3L)
+
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    live_assistants <- sum(types == "chunk_start")
+    record <- owner$record
+    stored_assistants <- sum(vapply(
+      hist_v2_path_node_ids(record),
+      function(id) {
+        sum(vapply(
+          record@nodes[[id]]@messages,
+          function(m) identical(m@role, "assistant"),
+          NA
+        ))
+      },
+      0L
+    ))
+    expect_identical(live_assistants, 3L)
+    expect_identical(stored_assistants, 2L)
   })
 })
 
@@ -432,8 +548,12 @@ for (terminal_turns in c(FALSE, TRUE)) {
         expect_identical(node$status, "error")
         expect_identical(node$checkpoint, "valid")
         expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
-        expect_length(node$messages, 1L)
+        # The input plus the partial reply the stream emitted; neither comes
+        # from the client's turns.
+        expect_length(node$messages, 2L)
         expect_identical(node$messages[[1]]$role, "user")
+        expect_identical(node$messages[[2]]$role, "assistant")
+        expect_identical(node$messages[[2]]$segments[[1]]$content, "echo: B")
 
         live <- pe_live(fx$client)
         stored <- pe_resolved(fx, "n_0002")
@@ -443,6 +563,9 @@ for (terminal_turns in c(FALSE, TRUE)) {
         expect_length(stored, if (terminal_turns) 2L else 4L)
         if (terminal_turns) {
           expect_identical(stored, pe_resolved(fx, "n_0001"))
+          # The reply the stream emitted is displayed but is not model
+          # context: nothing is invented from it.
+          expect_false(grepl("echo: B", jsonlite::toJSON(node$state)))
         }
         expect_identical(
           pe_meta(spy, 2)$error_message,
@@ -473,11 +596,11 @@ test_that("Characterization: a mid-stream failure sends chunk_end, metadata, the
     fx$fault <- "none"
 
     # The wire order a failed ordinary exchange owes the client:
-    # `input_received` acknowledges admission; the stream's end message --
-    # the `chunk` carrying the sanitized error, closed by `chunk_end` --
-    # ends the client's loading state (Python ends it with
-    # `remove_loading`; both clear the pending state); then the terminal
-    # metadata and navigation update. Retry is offered without an idle refresh.
+    # `input_received` acknowledges admission; the stream's `chunk_end`
+    # (which carries no error text; the failure is a notification) ends the
+    # client's loading state, and `remove_loading` clears any pending state
+    # as Python does; then the terminal metadata and navigation update. Retry
+    # is offered without an idle refresh.
     ordered <- c(
       "input_received",
       "chunk_end",
@@ -725,6 +848,40 @@ for (fault in c("start", "mid")) {
   })
 }
 
+test_that("A mid-stream failure's partial reply reloads with its footer and Retry unchanged", {
+  fx <- pe_fixture()
+  id <- NULL
+  live <- NULL
+  pe_session(fx, {
+    pe_send(fx, owner, session, "X", 1L)
+    spy$messages <- list()
+    pe_send(fx, owner, session, "B", 2L, fault = "mid")
+    live <<- paste(
+      vapply(pe_actions(spy, "chunk"), function(a) a$content, ""),
+      collapse = ""
+    )
+    id <<- owner$record@id
+  })
+  # What the file keeps is what the live stream displayed.
+  expect_identical(live, "echo: B")
+  stored <- pe_raw(fx)$nodes$n_0002
+  expect_identical(stored$messages[[2]]$segments[[1]]$content, live)
+  pe_reset_client(fx)
+  seen <- pe_notifications()
+  before <- pe_bytes(fx)
+
+  pe_session(fx, id = id, {
+    expect_identical(owner$record@active_leaf, "n_0002")
+    expect_identical(pe_displayed(spy), c("X", "echo: X", "B", "echo: B"))
+    meta <- pe_meta(spy, 2)
+    expect_identical(meta$status, "error")
+    expect_true(meta$retryable)
+    expect_identical(meta$error_message, HIST_V2_ERROR_STREAM_TERMINAL)
+    expect_identical(fx$provider, 0L)
+  })
+  expect_identical(pe_bytes(fx), before)
+})
+
 test_that("Reload shows the error footer and Retry makes a sibling, repeatedly", {
   fx <- pe_fixture()
   id <- NULL
@@ -858,9 +1015,10 @@ test_that("Retry of an error row with a later successful follow-up keeps the des
     before <- pe_raw(fx)
     spy$messages <- list()
     owner$.__enclos_env__$private$send_metadata()
-    # B is an error row mid-path and is retryable; C is not.
+    # B is an error row mid-path and is retryable; C is not. B keeps its
+    # input and the partial reply it streamed, so C starts two messages later.
     expect_true(pe_meta(spy, 2)$retryable)
-    expect_false(pe_meta(spy, 3)$retryable)
+    expect_false(pe_meta(spy, 4)$retryable)
     provider <- fx$provider
 
     pe_resubmit(session, "rw")
@@ -1202,6 +1360,8 @@ for (callback in c(FALSE, TRUE)) {
       if (callback) "(with on_save)" else "(no callbacks)"
     ),
     {
+      withr::local_options(shiny.sanitize.errors = TRUE)
+      notices <- pe_notifications()
       fx <- pe_fixture()
       with_hist_v2_chat(
         fx$client,
@@ -1261,6 +1421,16 @@ for (callback in c(FALSE, TRUE)) {
           expect_identical(pe_meta(spy, 2)$error_message, HIST_V2_ERROR_GENERIC)
           expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
           expect_identical(pe_wire_leak(spy, fx$marker), character())
+          # The handler failure is a sanitized notification, not inline text
+          # appended to the retained display.
+          expect_false(any(grepl(
+            "An error occurred",
+            unlist(wire_actions(spy))
+          )))
+          expect_identical(
+            notices$text,
+            "An error occurred. Please try again or contact the app author."
+          )
           if (callback) {
             expect_identical(
               node$state[["shinychat:values"]]$data,

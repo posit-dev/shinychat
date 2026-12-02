@@ -279,8 +279,10 @@ test_that("chat_append_stream() returns the stream contents as list if not all t
   )
 })
 
-test_that("chat_append_stream() handles a stream that fails before it yields", {
+test_that("chat_append_stream() reports a stream that fails before it yields by notification only", {
   messages <- list()
+  actions <- list()
+  notices <- list()
   local_mocked_bindings(
     chat_append_message = function(
       id,
@@ -297,7 +299,17 @@ test_that("chat_append_stream() handles a stream that fails before it yields", {
         operation = operation
       )
       invisible()
+    },
+    send_chat_action = function(id, action, ...) {
+      actions[[length(actions) + 1L]] <<- action$type
     }
+  )
+  local_mocked_bindings(
+    showNotification = function(ui, ..., type = "message") {
+      notices[[length(notices) + 1L]] <<- list(ui = ui, type = type)
+      invisible()
+    },
+    .package = "shiny"
   )
   withr::local_options(shiny.sanitize.errors = TRUE)
 
@@ -319,22 +331,55 @@ test_that("chat_append_stream() handles a stream that fails before it yields", {
     expect_promise(p, "rejected")
     expect_equal(conditionMessage(res), "boom")
     expect_s3_class(res, "shiny.silent.error")
+
+    # Only the empty start and end of the display stream: the error is not an
+    # extra (or an enlarged) live assistant message.
     expect_length(messages, 2)
     expect_equal(
-      messages[[2]],
-      list(
-        id = "chat",
-        msg = list(
-          role = "assistant",
-          content = paste0(
-            "\n\n**An error occurred. Please try again or contact ",
-            "the app author.**"
-          )
-        ),
-        chunk = "end",
-        operation = "append"
-      )
+      map_chr(messages, function(m) as.character(m$chunk)),
+      c("start", "end")
     )
+    expect_equal(messages[[2]]$msg, list(role = "assistant", content = ""))
+    expect_equal(messages[[2]]$operation, "append")
+    expect_false(any(grepl(
+      "boom|error",
+      map_chr(messages, function(m) m$msg$content)
+    )))
+
+    # The loading state is cleared and the user is notified, sanitized.
+    expect_equal(unlist(actions), "remove_loading")
+    expect_length(notices, 1L)
+    expect_equal(notices[[1]]$type, "error")
+    expect_equal(
+      notices[[1]]$ui,
+      "An error occurred. Please try again or contact the app author."
+    )
+  })
+})
+
+test_that("chat_append_stream() notifies the actual message when errors are not sanitized", {
+  notices <- list()
+  local_mocked_bindings(
+    chat_append_message = function(...) invisible(),
+    send_chat_action = function(...) invisible()
+  )
+  local_mocked_bindings(
+    showNotification = function(ui, ...) {
+      notices[[length(notices) + 1L]] <<- ui
+      invisible()
+    },
+    .package = "shiny"
+  )
+  withr::local_options(shiny.sanitize.errors = FALSE)
+
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    stream <- coro::generator(function() {
+      stop("visible-detail")
+      yield(1)
+    })
+    p <- chat_append_stream("chat", stream())
+    expect_warning(tryCatch(sync(p), error = identity), "chat_append_stream")
+    expect_equal(notices, list("visible-detail"))
   })
 })
 
@@ -537,12 +582,14 @@ test_that("a stream whose ownership is revoked releases without display", {
   spy <- local_append_spy()
   shiny::withReactiveDomain(shiny::MockShinySession$new(), {
     current <- TRUE
+    drains <- 0L
     ownership <- list(
       owner = NULL,
       current = function() current,
       set_open = function(open) NULL,
       note_chunk = function() NULL,
-      streamed = function() FALSE
+      streamed = function() FALSE,
+      drained = function() drains <<- drains + 1L
     )
     held <- held_stream()
     p <- chat_append_stream("chat", held$stream, ownership = ownership)
@@ -560,6 +607,7 @@ test_that("a stream whose ownership is revoked releases without display", {
     n <- length(spy$messages)
     held$finish()
     sync(p)
+    expect_identical(drains, 1L)
     expect_length(spy$messages, n)
     expect_warning(
       expect_s3_class(
@@ -579,12 +627,14 @@ test_that("a stale ownership that never settles does not strand the reservation"
   spy <- local_append_spy()
   shiny::withReactiveDomain(shiny::MockShinySession$new(), {
     current <- TRUE
+    drains <- 0L
     ownership <- list(
       owner = NULL,
       current = function() current,
       set_open = function(open) NULL,
       note_chunk = function() NULL,
-      streamed = function() FALSE
+      streamed = function() FALSE,
+      drained = function() drains <<- drains + 1L
     )
     # A synchronous stream whose first read observes the revocation and
     # returns early, before the final chunk.
@@ -594,6 +644,7 @@ test_that("a stale ownership that never settles does not strand the reservation"
     })
     p <- chat_append_stream("chat", stream(), ownership = ownership)
     expect_null(sync(p))
+    expect_identical(drains, 1L)
     expect_equal(sync(chat_append("chat", "ok")), "ok")
   })
 })

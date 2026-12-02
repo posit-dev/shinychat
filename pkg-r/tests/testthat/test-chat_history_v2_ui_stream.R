@@ -341,6 +341,15 @@ test_that("a pre-reply UI stream joins the open exchange without concluding it",
 test_that("a stream error keeps representable content, a projected error and releases everything", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
+  notices <- character()
+  local_mocked_bindings(
+    showNotification = function(ui, ...) {
+      notices[[length(notices) + 1L]] <<- ui
+      invisible()
+    },
+    .package = "shiny"
+  )
+  withr::local_options(shiny.sanitize.errors = TRUE)
   with_settled_exchange(client, store, {
     owner <- resolve_history_owner(session, "chat")
     private <- ui_private(owner)
@@ -357,6 +366,16 @@ test_that("a stream error keeps representable content, a projected error and rel
       "An error occurred"
     )
     expect_match(conditionMessage(res), "secret provider detail")
+    # The user is told by a sanitized notification; the live message list
+    # gets no error text, and no wire action carries the raw detail.
+    expect_identical(
+      notices,
+      "An error occurred. Please try again or contact the app author."
+    )
+    expect_false(any(grepl(
+      "secret provider|An error occurred",
+      unlist(spy$messages)
+    )))
     record <- store$puts[[length(store$puts)]]
     node <- record$nodes$n_0002
     expect_identical(node_texts(node), "assistant: some text")

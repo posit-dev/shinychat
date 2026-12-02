@@ -1324,8 +1324,16 @@ test_that("the next provider distinguishes explicit prompt clear from absence", 
   }
 })
 
-test_that("an owned provider error remains visible and records a valid checkpoint", {
+test_that("an owned provider error is a notification, not a live message, and records a valid checkpoint", {
   store <- LoggingStore$new()
+  notices <- character()
+  local_mocked_bindings(
+    showNotification = function(ui, ...) {
+      notices[[length(notices) + 1L]] <<- ui
+      invisible()
+    },
+    .package = "shiny"
+  )
   calls <- 0L
   client <- deterministic_chat(
     reply_for = function(input, seq) {
@@ -1343,9 +1351,17 @@ test_that("an owned provider error remains visible and records a valid checkpoin
       ),
       "ERROR: An error occurred when invoking the ExtendedTask"
     )
-    # The live rendering is unchanged; the record keeps only the user input
-    # and the projected error.
-    expect_true(any(grepl("provider failed", unlist(spy$messages))))
+    # The failure is reported by notification only: no inline error text
+    # reaches the live message list, and the stream opens and closes once.
+    expect_identical(notices, "provider failed")
+    expect_false(any(grepl("provider failed", unlist(spy$messages))))
+    expect_false(any(grepl("An error occurred", unlist(spy$messages))))
+    types <- vapply(wire_actions(spy), function(a) a$type %||% "", "")
+    streamed <- types[types %in% c("chunk_start", "chunk", "chunk_end")]
+    expect_identical(sum(streamed == "chunk_start"), 1L)
+    expect_identical(sum(streamed == "chunk_end"), 1L)
+    expect_identical(streamed[[length(streamed)]], "chunk_end")
+    expect_true("remove_loading" %in% types)
     record <- store$puts[[2]]
     expect_identical(record$nodes$n_0001$status, "error")
     expect_identical(record$nodes$n_0001$checkpoint, "valid")
@@ -1353,7 +1369,13 @@ test_that("an owned provider error remains visible and records a valid checkpoin
       record$nodes$n_0001$error$message,
       "The response stream could not be completed."
     )
-    expect_length(record$nodes$n_0001$messages, 1L)
+    # The input plus the partial reply the stream emitted before it failed.
+    messages <- record$nodes$n_0001$messages
+    expect_identical(
+      vapply(messages, function(m) m$role, ""),
+      c("user", "assistant")
+    )
+    expect_identical(messages[[2]]$segments[[1]]$content, "partial reply")
     expect_false(grepl("provider failed", jsonlite::toJSON(record)))
     # The turns the client holds are the checkpoint, so the chat continues.
     expect_length(record$nodes$n_0001$state[["shinychat:turns"]]$data, 2L)
@@ -1587,7 +1609,7 @@ test_that("a user-role UI append is a captured message, never the accepted input
   })
 })
 
-test_that("provider failure keeps the out-of-band UI and omits the derived reply", {
+test_that("provider failure keeps the out-of-band UI and only the emitted partial reply", {
   for (phase in c("start", "terminal")) {
     ctx <- new.env()
     client <- oob_chat(
@@ -1610,9 +1632,16 @@ test_that("provider failure keeps the out-of-band UI and omits the derived reply
       )
       node <- store$puts[[2]]$nodes$n_0001
       expect_identical(node$status, "error")
+      # A failure before the first chunk has no reply to keep; one after it
+      # keeps what the stream emitted, after the UI shown before it started.
       expect_identical(
         node_display(node),
-        c("user: hello", "assistant: notice one", "assistant: notice two")
+        c(
+          "user: hello",
+          "assistant: notice one",
+          "assistant: notice two",
+          if (identical(phase, "terminal")) "assistant: partial reply"
+        )
       )
       expect_false(grepl("provider (refused|failed)", jsonlite::toJSON(node)))
     })

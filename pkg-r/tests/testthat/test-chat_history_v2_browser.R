@@ -1395,9 +1395,11 @@ exercise_claimed_slash_swap <- function(mode) {
   }
   if (mode == "stop") {
     app$run_js(
-      "window.afterStop = []; $(document).on('shiny:message', ({message}) => {
+      "window.afterStop = []; window.afterStopMetadata = [];
+       $(document).on('shiny:message', ({message}) => {
          const action = message.custom?.shinyChatMessage?.action;
          if (action) afterStop.push(action.type);
+         if (action?.type === 'update_exchange_metadata') afterStopMetadata.push(action);
        });"
     )
     stop <- "document.querySelector('#chat button[aria-label=\"Stop generating\"]')"
@@ -1405,7 +1407,7 @@ exercise_claimed_slash_swap <- function(mode) {
     app$run_js(paste0(stop, ".click()"))
     app$wait_for_js("afterStop.includes('chunk_end')")
     app$run_js(
-      "window.afterStop = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
+      "window.afterStop = []; window.afterStopMetadata = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
     )
     app$wait_for_idle()
     expect_false(app$get_value(export = "replacement_active"))
@@ -1413,9 +1415,20 @@ exercise_claimed_slash_swap <- function(mode) {
       app$get_value(export = "replacement_prompt"),
       "Replacement prompt"
     )
+    # The late producer publishes nothing. Drain only republishes the
+    # transition state: the stopped exchange is still pending.
     expect_false(app$get_js(
-      "afterStop.some(type => type.startsWith('chunk') || type === 'update_exchange_metadata')"
+      "afterStop.some(type => type.startsWith('chunk'))"
     ))
+    expect_true(app$get_js(
+      "afterStop.includes('update_exchange_metadata') && afterStop.includes('history_update')"
+    ))
+    expect_identical(
+      app$get_js(
+        "Object.values(afterStopMetadata.at(-1)?.data ?? {}).map(e => e.status)"
+      ),
+      list("pending")
+    )
     expect_identical(jsonlite::fromJSON(file, simplifyVector = FALSE), before)
     return(invisible())
   }
@@ -1432,8 +1445,18 @@ exercise_claimed_slash_swap <- function(mode) {
     display <- app$get_js(
       "document.querySelector('#chat [role=log]').innerText"
     )
-    expect_match(display, "An error occurred", fixed = TRUE)
+    # The failure is the exchange's error footer plus a notification, not an
+    # inline assistant message.
+    expect_match(
+      display,
+      "The response stream could not be completed.",
+      fixed = TRUE
+    )
+    expect_no_match(display, "An error occurred", fixed = TRUE)
     expect_no_match(display, "private provider failure", fixed = TRUE)
+    app$wait_for_js(
+      "document.querySelector('#shiny-notification-panel .shiny-notification-error') !== null"
+    )
     # A rejected stream is an accepted exchange: it takes the terminal
     # capture before the queued swap and settles its values afterwards, like
     # a completed one.
