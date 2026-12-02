@@ -2,7 +2,7 @@
 
 This is the design reference for exchange-tree conversation history: the domain model, lifecycle, and rules that should remain consistent across Python and R. It explains the shape of the solution rather than every implementation mechanism. Use the [implementation map](#implementation-map) for source-level detail and the [port contract](#port-contract) when extending the foundation to R.
 
-**Implementation status:** Python and the shared JavaScript frontend implement this foundation. R has an isolated schema-2 capture, file restore, and correlated admission proof; public R history registration still uses v1. The broader design below is not a claim of R parity. Record schema version is 2. Capture/restore callback roles are called `on_save`/`on_restore` here; language-specific API signatures belong in package documentation.
+**Implementation status:** Python and the shared JavaScript frontend implement this foundation; R has not yet been ported. The shared design below describes the implemented Python behavior and the target for the R port, not existing R parity. Record schema version is 2. Capture/restore callback roles are called `on_save`/`on_restore` here; language-specific API signatures belong in package documentation.
 
 For rendering and HTML trust boundaries, see [Content Rendering](content-rendering.md). For Python upgrade procedures, see the [migration guide](../pkg-py/docs/migrating-to-0.8.0.qmd).
 
@@ -65,7 +65,7 @@ Streams retain their opening exchange association for chunks and terminal events
 4. **Complete the response.** Terminal capture records actual client context and outcome. Required app capture follows reactive settlement, when response results and their reactive consequences are available. These two stages form one conceptual response-completion event.
 5. **Persist and publish.** Detached snapshots record state and checkpoint classification; settled outcome metadata informs the live browser before fallible post-save hooks, without reload. Eligible failed/cancelled responses expose Retry, and successful replacement clears stale retry/error metadata. Capture, persistence, and publication can fail at different boundaries.
 
-If model capture fails before admission commits, neither owner accepted the input. Under completion-v2 the browser holds a composer submission out of its message list, with the text and attachments still in a locked composer, until the server sends `input_received` (admitted: the row and loading placeholder appear and the composer clears together) or `input_rejected` (the held submission is discarded and the composer unlocks with its content intact). No optimistic row exists to remove, so rejection needs no positional metadata refresh. Programmatic submits take the same hold but never clear or overwrite the composer, and programmatic input updates wait out the lock. Servers announce `completion-v2`; a missing or unrecognized protocol (including the retired v1 completion protocol) is treated as a legacy server, which sends no acknowledgement, so it appends the row and clears on submit as before. Persistence failure after commit must not be treated as unaccepted input. For later input, an unresolved predecessor is validated, not promoted; superseded candidate positions on its path are invalidated.
+If model capture fails before admission commits, neither owner accepted the input. Under completion-v2 the browser holds a composer submission out of its message list, with the text and attachments still in a locked composer, until the server sends `input_received` (admitted: the row and loading placeholder appear and the composer clears together) or `input_rejected` (the held submission is discarded and the composer unlocks with its content intact). No optimistic row exists to remove, so rejection needs no positional metadata refresh. Programmatic submits take the same hold but never clear or overwrite the composer, and programmatic input updates wait out the lock. Other protocols send no acknowledgement, so they append the row and clear on submit as before. Persistence failure after commit must not be treated as unaccepted input. For later input, an unresolved predecessor is validated, not promoted; superseded candidate positions on its path are invalidated.
 
 First input captures the starting condition once, not an earlier startup configuration. The model/app pair is staged together; failed automatic app capture retains prior state or its absence, not only a new model half. When the first-input capture fails on a root with no previously saved frame, the root is finished but marked invalid rather than claiming a valid empty start. Explicit programmatic content can create a record before input; an actively streamed or otherwise ineligible root is not recaptured as a settled starting checkpoint.
 
@@ -226,7 +226,7 @@ Once R lands, extend the implementation map with its equivalent entry points and
 
 ## Implementation map
 
-Python paths are relative to `pkg-py/`. The R row covers the isolated proof, not public registration.
+This map is intentionally compact. Python paths are relative to `pkg-py/`; the R equivalents should be added after implementation, not guessed in advance.
 
 | Concern | Current entry points and behavioral anchors |
 |---|---|
@@ -237,14 +237,6 @@ Python paths are relative to `pkg-py/`. The R row covers the isolated proof, not
 | Checkpoints, compaction, interrupted views | `tests/test_history_checkpoint_models.py`, `tests/test_history_checkpoint_validity.py`, `tests/test_history_turn_rewrite_matrix.py`, `tests/test_history_interrupted.py`, `tests/test_history_stream_persistence.py` |
 | Stores and conversion | `src/shinychat/_history_store.py`, `src/shinychat/_history_v1.py`; `tests/test_history_store.py`, `tests/test_history_import_matrix.py` |
 | Explicit exits / metadata-only capture | `tests/test_history_new_chat_recovery.py`, `tests/test_history_retitle_checkpoints.py` |
-| Isolated R admission, capture, and restore | `pkg-r/R/chat_history_v2.R`: `boot_history_owner_v2()`; `pkg-r/R/attachments.R`: typed input ingress; `pkg-r/R/chat_app.R`: slash ingress; `pkg-r/tests/testthat/test-chat_history_v2_browser.R` |
 | Shared browser transitions | `js/src/chat/historyStore.ts`, `js/src/chat/ChatApp.tsx`; `js/tests/chat/historyStore.test.ts`, `js/tests/chat/historyNavigate.test.tsx`; history end-to-end tests in `pkg-py/tests/playwright/chat/` |
 
 The shared matrices cover tree behavior, message transcripts, values, checkpoint validity, rewritten turns, stores, and legacy import. Tests must distinguish captured state, persisted state, navigation eligibility, restored display, and live client context—a happy-path transcript is not proof of all five. Earlier design notes' delta-by-default capture against a global baseline, chunk-persistence writer, and separate public navigation hook have been superseded; they must not override this reference. The exact-prefix, branch-parent-baseline deltas described above are the current turn-storage policy, not a revival of the superseded global-baseline mechanism.
-
-The R v2 owner captures detached JSON values at root close, later admission,
-response settlement, and explicit `save()`. `v2_sparse_values_entry()` omits
-snapshots that match the effective ancestor and pins existing inheriting
-children before changing their parent's effective values. Restore reads the
-result via `v2_resolve_values()`. Explicit save commits model and value captures
-together; disconnect remains model-only.

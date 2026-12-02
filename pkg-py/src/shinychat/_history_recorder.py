@@ -122,6 +122,12 @@ class _ExchangeRecorder:
         self._host = host
         self.record: ConversationRecordV2 | None = None
         self._stream_exchanges: dict[str, str] = {}
+        # The producing role of each open stream, keyed like
+        # ``_stream_exchanges``: ``stream_finished`` only receives the
+        # stream id, and the node alone cannot identify the role, because
+        # an out-of-band append can land after the stream shell in a
+        # pending node's messages.
+        self._stream_roles: dict[str, str] = {}
         self.lock = asyncio.Lock()
         # The one staged submission slot for the active record: the
         # controller stages, prepares, and then either admits or finishes
@@ -616,6 +622,7 @@ class _ExchangeRecorder:
         self.record = record
         self._source_isolated = source_isolated
         self._stream_exchanges.clear()
+        self._stream_roles.clear()
         self._active_id_published_for = None
         self._read_only = read_only
         self._read_only_reason = read_only_reason if read_only else None
@@ -718,6 +725,7 @@ class _ExchangeRecorder:
     def reset(self) -> None:
         self.record = None
         self._stream_exchanges.clear()
+        self._stream_roles.clear()
         self._staged_input = None
         self._active_id_published_for = None
         self._read_only = False
@@ -1037,33 +1045,39 @@ class _ExchangeRecorder:
             )
             active_leaf = self.record.active_leaf
             assert active_leaf is not None
+            # The first input's starting frame belongs to the position it
+            # attaches to: the root, unless standalone UI moved the selected
+            # position to an inputless child.
+            start_id = active_leaf
+            root_id = self.record.root_id
             capture_start = (
                 is_first_input
-                and self.record.nodes[self.record.root_id].is_checkpoint
-                and self.record.root_id not in self._stream_exchanges.values()
+                and self.record.nodes[start_id].is_checkpoint
+                and start_id not in self._stream_exchanges.values()
             )
             try:
                 if capture_start:
                     # First input defines the starting position. Capture model
                     # and app state together, with one on_save invocation.
-                    root_had_saved_state = bool(
-                        self.record.nodes[self.record.root_id].state
+                    start_had_saved_state = bool(
+                        self.record.nodes[start_id].state
                     )
                     captured = await self.capture_state_locked(
-                        self.record.root_id, "root_close", strict=False
+                        start_id,
+                        "root_close" if start_id == root_id else "node_close",
+                        strict=False,
                     )
                     self._close_root_if_inactive()
-                    if not captured and not root_had_saved_state:
-                        # The first-input capture failed and this root never
-                        # held a saved frame (no explicit chat.history.save()
-                        # preceded the first input). Its empty state can
-                        # never restore the live client, so finish it
-                        # invalid: it must not serve as a rewind destination
-                        # for editing/retrying message 1. A root that already
-                        # holds a manually saved frame keeps that valid pair.
-                        self.record.nodes[
-                            self.record.root_id
-                        ].checkpoint = "invalid"
+                    if not captured and not start_had_saved_state:
+                        # The first-input capture failed and this position
+                        # never held a saved frame (no explicit
+                        # chat.history.save() preceded the first input). Its
+                        # empty state can never restore the live client, so
+                        # finish it invalid: it must not serve as a rewind
+                        # destination for editing/retrying message 1. A
+                        # position that already holds a manually saved frame
+                        # keeps that valid pair.
+                        self.record.nodes[start_id].checkpoint = "invalid"
                 elif not self.record.nodes[active_leaf].is_checkpoint:
                     # Validate admission without promoting an unresolved
                     # predecessor into a model checkpoint.
@@ -1156,12 +1170,16 @@ class _ExchangeRecorder:
             if not self.continuation_allowed:
                 return
             if (
-                entry.message.role == "assistant"
+                entry.message.role in ("assistant", "user")
                 and self.record is not None
                 and exchange_id in self.record.nodes
                 and self.record.nodes[exchange_id].status != "pending"
             ):
-                # Independent responses must not reopen a coherent checkpoint.
+                # Independent content must not reopen a coherent checkpoint.
+                # A concluded exchange — including the id the chat client
+                # still attributes later appends and streams to — is never
+                # the home for standalone content: assistant responses and
+                # programmatic user UI alike go to a new inputless position.
                 exchange_id = None
             previous_leaf = (
                 self.record.active_leaf if self.record is not None else None
@@ -1194,13 +1212,22 @@ class _ExchangeRecorder:
                         self.record.nodes[target].checkpoint = "invalid"
                         raise
                 self.record.append_message(target, captured)
-                if (
-                    entry.message.role == "assistant"
-                    and not self._requires_app_capture()
-                ):
-                    self.record.nodes[target].checkpoint = "valid"
+                target_node = self.record.nodes[target]
+                if entry.message.role == "assistant":
+                    if not self._requires_app_capture():
+                        target_node.checkpoint = "valid"
+                elif target_node.input is None:
+                    # A complete user-role append on an inputless position
+                    # (the fresh record's root or an inputless child) is
+                    # standalone programmatic UI. It owns no model turn and
+                    # no capture, so it finalizes itself with the state it
+                    # inherits from its ancestors. A pending ordinary
+                    # exchange keeps waiting for its real response.
+                    target_node.status = "ok"
+                    target_node.checkpoint = "valid"
             else:
                 self._stream_exchanges[stream_id] = target
+                self._stream_roles[stream_id] = entry.message.role
                 self.record.append_stream_message(target, captured)
             if stream_id is None or (
                 target != self.record.root_id
@@ -1244,6 +1271,20 @@ class _ExchangeRecorder:
                 exchange_id = self._stream_exchanges.get(stream_id)
                 if exchange_id is None or self.record is None:
                     return
+                if self._stream_roles.get(stream_id) == "user":
+                    # A user-role stream is programmatic UI, not a provider
+                    # response: it never runs the assistant-only capture or
+                    # on_save, and a pending ordinary exchange keeps
+                    # waiting for its real response as the only settler. An
+                    # inputless position finalizes as generic UI, so only
+                    # the terminal content that already reached the node
+                    # persists as a durable message.
+                    if self.record.nodes[exchange_id].input is None:
+                        self.record.finish_exchange(exchange_id, status, error)
+                        if status == "ok":
+                            self.record.nodes[exchange_id].checkpoint = "valid"
+                    await self.persist_record_locked()
+                    return
                 try:
                     await self.capture_state_locked(
                         exchange_id, "stream_finish", model_only=True
@@ -1262,3 +1303,4 @@ class _ExchangeRecorder:
             # The provider stream has ended even if capture or persistence
             # fails. Durability retries operate on the record, not this map.
             self._stream_exchanges.pop(stream_id, None)
+            self._stream_roles.pop(stream_id, None)

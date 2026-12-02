@@ -3775,6 +3775,9 @@ async def test_v2_read_only_record_suppresses_message_and_stream_captures() -> (
     entry = TranscriptEntry(
         message=_stored_message("assistant", "unsolicited"), icon=None
     )
+    user_entry = TranscriptEntry(
+        message=_stored_message("user", "programmatic ui"), icon=None
+    )
     await recorder.accepted_input(
         "n_forged", _stored_message("user", "forged"), lambda: None
     )
@@ -3782,6 +3785,12 @@ async def test_v2_read_only_record_suppresses_message_and_stream_captures() -> (
     await recorder.stream_started("s1", "n_0001", entry)
     await recorder.stream_updated("s1", entry)
     await recorder.stream_finished("s1", "ok", None)
+    # Standalone programmatic user UI is subject to the same suppression:
+    # a read-only view displays appends but never captures them.
+    await recorder.message_committed(None, user_entry)
+    await recorder.stream_started("s2", None, user_entry)
+    await recorder.stream_updated("s2", user_entry)
+    await recorder.stream_finished("s2", "ok", None)
     await recorder.capture_state_locked("n_0001", "node_close")
     assert not await recorder.save_current()
     assert not await recorder.response_settled()
@@ -8389,6 +8398,613 @@ async def test_v2_recorder_creates_inputless_child_for_unowned_content() -> (
     assert [
         message.as_stored_message().content for message in child.messages
     ] == ["notice"]
+
+
+# ---------------------------------------------------------------------------
+# Standalone programmatic user UI (generic UI): fresh-root and later-child
+# positions, pending ordinary exchanges, and user-role streams.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_append_on_fresh_record_root_finalizes_generic_ui() -> (
+    None
+):
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_message_committed=recorder.message_committed,
+    )
+
+    # The record does not exist yet, so this append resolves through
+    # _content_exchange's fresh-record path: the root is the target.
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("user", "logged before input")),
+        exchange_id=None,
+        send=_sent,
+    )
+
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    assert record.active_leaf == record.root_id
+    root = record.nodes[record.root_id]
+    assert root.input is None
+    assert root.status == "ok"
+    assert root.checkpoint == "valid"
+    assert [
+        message.as_stored_message().content for message in root.messages
+    ] == ["logged before input"]
+    # Generic UI owns no model turn and no app values: the node inherits
+    # whatever state its ancestors hold, which for the root is nothing.
+    assert root.state == {}
+
+    # The complete append persists immediately, with the same settled shape.
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    stored_root = stored.nodes[stored.root_id]
+    assert stored_root.status == "ok"
+    assert stored_root.checkpoint == "valid"
+    assert stored_root.input is None
+    assert stored_root.state == {}
+    assert [
+        message.as_stored_message().content for message in stored_root.messages
+    ] == ["logged before input"]
+
+    # And it round-trips through the real restore path.
+    restored, _ = _make_controller(store=store)
+    await replay_exchange_record(restored, stored)
+    fake_chat = cast(_FakeChat, restored.chat)
+    assert [message["role"] for message in fake_chat.restored_messages] == [
+        "user"
+    ]
+    assert [
+        message["segments"][0]["content"]
+        for message in fake_chat.restored_messages
+    ] == ["logged before input"]
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_append_after_exchange_creates_settled_inputless_child() -> (
+    None
+):
+    saves: list[dict[str, Any]] = []
+
+    def save_callback(values: dict[str, Any]) -> None:
+        saves.append(values)
+
+    store = InMemoryConversationStore()
+    # A save callback keeps the ordinary exchange from certifying itself,
+    # so it finishes as a candidate — the predecessor the UI child must
+    # invalidate when it moves the leaf.
+    controller, _ = _make_controller(
+        store=store, save_callbacks=[save_callback]
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "answer")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    assert record.nodes[exchange_id].checkpoint == "candidate"
+
+    # A live chat attributes later appends to the still-open exchange id,
+    # even though its response concluded: standalone user UI goes to a new
+    # inputless child, never into the coherent exchange.
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("user", "ui later")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+
+    assert isinstance(record, ConversationRecordV2)
+    child_id = record.active_leaf
+    assert child_id is not None and child_id != exchange_id
+    child = record.nodes[child_id]
+    assert child.parent_id == exchange_id
+    assert record.nodes[exchange_id].selected_child == child_id
+    assert child.input is None
+    assert child.status == "ok"
+    assert child.checkpoint == "valid"
+    assert child.state == {}
+    assert [
+        message.as_stored_message().content for message in child.messages
+    ] == ["ui later"]
+    # The finished candidate predecessor is invalidated by the leaf move.
+    assert record.nodes[exchange_id].checkpoint == "invalid"
+    # The UI position is never an accepted-input/Edit/Retry target:
+    # attribution is positional, and no input-bearing view includes it.
+    assert [node_id for node_id, _ in record.iter_visible_inputs()] == [
+        exchange_id
+    ]
+    # The UI itself ran no app-capture callback; only the accepted input's
+    # starting frame did.
+    assert len(saves) == 1
+
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.active_leaf == child_id
+    assert stored.nodes[child_id].status == "ok"
+    assert stored.nodes[child_id].checkpoint == "valid"
+    assert stored.nodes[exchange_id].checkpoint == "invalid"
+
+    restored, _ = _make_controller(store=store)
+    await replay_exchange_record(restored, stored)
+    fake_chat = cast(_FakeChat, restored.chat)
+    assert [message["role"] for message in fake_chat.restored_messages] == [
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [
+        message["segments"][0]["content"]
+        for message in fake_chat.restored_messages
+    ] == ["question", "answer", "ui later"]
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_append_in_pending_exchange_waits_for_real_response() -> (
+    None
+):
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+
+    # An out-of-band user append lands in the pending exchange's own
+    # messages, in commit order, without settling it.
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("user", "side note")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    node = record.nodes[exchange_id]
+    assert node.status == "pending"
+    assert node.checkpoint == "candidate"
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["side note"]
+    # The intermediate save keeps the exchange pending: the UI is durable
+    # display, never a settlement.
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.nodes[exchange_id].status == "pending"
+
+    # The ordinary response remains the only settler, and it retains the
+    # admitted UI in order.
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "answer")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+
+    assert node.status == "ok"
+    assert node.checkpoint == "valid"
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["side note", "answer"]
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert [
+        message.as_stored_message().content
+        for message in stored.nodes[exchange_id].messages
+    ] == ["side note", "answer"]
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_stream_on_fresh_record_root_finalizes_generic_ui() -> (
+    None
+):
+    saves: list[dict[str, Any]] = []
+
+    def save_callback(values: dict[str, Any]) -> None:
+        saves.append(values)
+
+    store = InMemoryConversationStore()
+    adapter = _TrackingFakeAdapter()
+    controller, _ = _make_controller(
+        store=store, adapter=adapter, save_callbacks=[save_callback]
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+
+    await transcript.start_stream(
+        stream_id="ui",
+        entry=TranscriptEntry(message=_stored_message("user", "")),
+        owner_task=None,
+        exchange_id=None,
+        send=_sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "partial"),
+        operation="append",
+        send=_sent,
+    )
+    # Chunks are live-only, and the root is never a streamed-persist
+    # target: nothing is durable yet.
+    assert await store.get(part(), recorder.record.id) is None  # type: ignore[union-attr]
+
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "final ui"),
+        operation="replace",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="ui",
+        status=None,
+        error=None,
+        send=_sent,
+    )
+
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    assert record.active_leaf == record.root_id
+    root = record.nodes[record.root_id]
+    assert root.input is None
+    assert root.status == "ok"
+    assert root.checkpoint == "valid"
+    # Only terminal content is durable: the persisted message is the final
+    # replace, never the streamed partial.
+    assert [
+        message.as_stored_message().content for message in root.messages
+    ] == ["final ui"]
+    # No provider work, no capture, no on_save: the UI inherits state.
+    assert root.state == {}
+    assert saves == []
+
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert [
+        message.as_stored_message().content
+        for message in stored.nodes[stored.root_id].messages
+    ] == ["final ui"]
+    assert stored.nodes[stored.root_id].status == "ok"
+    assert stored.nodes[stored.root_id].checkpoint == "valid"
+    assert stored.nodes[stored.root_id].state == {}
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_stream_on_inputless_child_persists_terminal_content_only() -> (
+    None
+):
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "answer")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+
+    await transcript.start_stream(
+        stream_id="ui",
+        entry=TranscriptEntry(message=_stored_message("user", "")),
+        owner_task=None,
+        exchange_id=None,
+        send=_sent,
+    )
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    child_id = record.active_leaf
+    assert child_id is not None and child_id != exchange_id
+    assert record.nodes[child_id].input is None
+
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "partial"),
+        operation="append",
+        send=_sent,
+    )
+    # An inputless non-root start persists an unresolved child marker — a
+    # pending snapshot that never carries streamed content, not even the
+    # stream shell.
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.nodes[child_id].status == "pending"
+    assert stored.nodes[child_id].messages == []
+
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "streamed ui"),
+        operation="replace",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="ui",
+        status=None,
+        error=None,
+        send=_sent,
+    )
+
+    assert isinstance(record, ConversationRecordV2)
+    child = record.nodes[child_id]
+    assert child.status == "ok"
+    assert child.checkpoint == "valid"
+    assert [
+        message.as_stored_message().content for message in child.messages
+    ] == ["streamed ui"]
+    assert child.state == {}
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert [
+        message.as_stored_message().content
+        for message in stored.nodes[child_id].messages
+    ] == ["streamed ui"]
+    assert stored.nodes[child_id].status == "ok"
+    assert stored.nodes[child_id].checkpoint == "valid"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", ["error", "cancelled"])
+async def test_v2_recorder_failed_user_stream_on_inputless_child_stays_candidate(
+    status: str,
+) -> None:
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "answer")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    await transcript.start_stream(
+        stream_id="ui",
+        entry=TranscriptEntry(message=_stored_message("user", "")),
+        owner_task=None,
+        exchange_id=None,
+        send=_sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "partial ui"),
+        operation="append",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="ui",
+        status=status,  # type: ignore[arg-type]
+        error="generator failed" if status == "error" else None,
+        send=_sent,
+    )
+
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    child_id = record.active_leaf
+    assert child_id is not None
+    child = record.nodes[child_id]
+    # The outcome is recorded so the node is not pending forever, but a
+    # failed UI stream is not certified a coherent checkpoint; the leaf-
+    # invalidation rule retires the candidate when the leaf next moves.
+    assert child.status == status
+    assert child.checkpoint == "candidate"
+    assert child.state == {}
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.nodes[child_id].status == status
+    assert stored.nodes[child_id].checkpoint == "candidate"
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_stream_after_settled_exchange_opens_inputless_child() -> (
+    None
+):
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "answer")),
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    assert record.nodes[exchange_id].status == "ok"
+
+    # The chat attributes streams to the still-open exchange id even after
+    # its response concluded. The user-role stream must not demote the
+    # coherent exchange: its UI goes to a new inputless child.
+    await transcript.start_stream(
+        stream_id="ui",
+        entry=TranscriptEntry(message=_stored_message("user", "")),
+        owner_task=None,
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "streamed ui"),
+        operation="append",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="ui",
+        status=None,
+        error=None,
+        send=_sent,
+    )
+
+    assert isinstance(record, ConversationRecordV2)
+    child_id = record.active_leaf
+    assert child_id is not None and child_id != exchange_id
+    child = record.nodes[child_id]
+    assert child.parent_id == exchange_id
+    assert child.input is None
+    assert child.status == "ok"
+    assert child.checkpoint == "valid"
+    assert child.state == {}
+    assert [
+        message.as_stored_message().content for message in child.messages
+    ] == ["streamed ui"]
+    # The concluded exchange keeps its coherent answer, live and stored.
+    node = record.nodes[exchange_id]
+    assert node.status == "ok"
+    assert node.checkpoint == "valid"
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["answer"]
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.nodes[exchange_id].status == "ok"
+    assert [
+        message.as_stored_message().content
+        for message in stored.nodes[exchange_id].messages
+    ] == ["answer"]
+    assert [
+        message.as_stored_message().content
+        for message in stored.nodes[child_id].messages
+    ] == ["streamed ui"]
+    assert stored.nodes[child_id].status == "ok"
+    assert stored.nodes[child_id].checkpoint == "valid"
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_user_stream_in_pending_exchange_waits_for_real_response() -> (
+    None
+):
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+
+    await transcript.start_stream(
+        stream_id="ui",
+        entry=TranscriptEntry(message=_stored_message("user", "")),
+        owner_task=None,
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id="ui",
+        source_segments=[],
+        message=_stored_message("user", "side note"),
+        operation="append",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="ui",
+        status=None,
+        error=None,
+        send=_sent,
+    )
+
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    node = record.nodes[exchange_id]
+    # The streamed UI is durable display content in the pending exchange,
+    # but only the real response settles it.
+    assert node.status == "pending"
+    assert node.checkpoint == "candidate"
+    assert node.state == {}
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["side note"]
+    # A still-pending exchange persists only an unresolved marker, never
+    # streamed content: the durable UI arrives with the real response.
+    stored = await store.get(part(), record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    assert stored.nodes[exchange_id].status == "pending"
+    assert stored.nodes[exchange_id].messages == []
+
+    # The real response settles it later, retaining the UI in order.
+    await transcript.start_stream(
+        stream_id="reply",
+        entry=TranscriptEntry(message=_stored_message("assistant", "")),
+        owner_task=None,
+        exchange_id=exchange_id,
+        send=_sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id="reply",
+        source_segments=[],
+        message=_stored_message("assistant", "answer"),
+        operation="append",
+        send=_sent,
+    )
+    await transcript.end_stream(
+        stream_id="reply",
+        status=None,
+        error=None,
+        send=_sent,
+    )
+
+    assert node.status == "ok"
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["side note", "answer"]
 
 
 @pytest.mark.anyio

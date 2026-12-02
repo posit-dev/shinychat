@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Text file attachments now use the model provider's native document support when available. (#415)
 * Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
 * With conversation history enabled, a sent message stays in the (locked) message box until the app has accepted it, and only then moves into the chat. If the app rejects the message ("Message not sent"), it never appears in the chat, and your text and attachments are still in the message box, which becomes editable again. `Chat.update_user_input()` calls that change the message box while a message waits are applied after it is accepted, or discarded if it is not. (#453)
+* With conversation history enabled, programmatic user-role UI — a `Chat.append_message()` or `Chat.append_message_stream()` with `role="user"` that no chat input explains — is now saved as durable generic UI on its own inputless position (the conversation root before any input, or a standalone child), and replays after a reload or restore. It adds no model turn, runs no model or app-state capture, never triggers `@chat.history.on_save`, and never becomes an Edit or Retry target. A user-role message appended while a response is still streaming stays display content of that exchange, which its real response still settles.
 
 ### Changes
 
@@ -35,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Streamed responses are saved after they finish, fail, or are cancelled. An abrupt server shutdown can still lose the unfinished question and answer. If a conversation was interrupted or its saved model or application state cannot be restored, you can browse saved messages read-only and start a new chat to continue. History errors now show a user-friendly message, with details reported to app authors as Python warnings. (#433, #437, #439)
 
 * If model state cannot be saved before sending a message, the message is not sent or resent automatically, and previous history is kept. Starting a new chat now works even if the current model state cannot be saved; previously, that failure could prevent the reset. The app receives a warning, and previously saved history is kept. (#433, #439)
+
+* When standalone generic UI (for example, an appended greeting or note) precedes the first typed message, that message's saved starting frame now captures the model context and application values at the moment you submit it, not the older values from before the UI. Retrying or editing the first message and restoring after a disconnect now use the values and model context the app actually had.
 
 * Failed or cancelled responses now show a Retry control immediately, without reopening the conversation. Read-only conversations do not show it. (#444)
 

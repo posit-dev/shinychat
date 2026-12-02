@@ -110,6 +110,127 @@ def _wire_transcript(recorder: Any) -> ChatTranscript:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("with_callback", [False, True])
+async def test_values_user_ui_before_first_input_leaves_root_frame_to_first_input(
+    with_callback: bool,
+) -> None:
+    """Pre-input programmatic user UI is durable display only.
+
+    The UI append writes no model or values entry and runs no on_save; the
+    first accepted submission still captures the starting model/app frame
+    on the root, and the UI adds no model turn to it.
+    """
+    saves: list[dict[str, Any]] = []
+
+    def save_callback(values: dict[str, Any]) -> None:
+        saves.append(values)
+
+    controller, _ = _make_controller(
+        store=InMemoryConversationStore(),
+        save_callbacks=[save_callback] if with_callback else None,
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+    )
+
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("user", "startup notice")),
+        exchange_id=None,
+        send=_sent,
+    )
+    record = recorder.record
+    assert record is not None
+    root = record.nodes[record.root_id]
+    assert root.status == "ok"
+    assert root.state == {}
+    assert saves == []
+
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "hi")
+    )
+
+    # The first input — not the UI — is the root close: one paired capture,
+    # one on_save invocation, and the new exchange inherits the root frame.
+    assert len(saves) == (1 if with_callback else 0)
+    assert VALUES_STATE_KEY in record.nodes[record.root_id].state
+    assert VALUES_STATE_KEY not in record.nodes[exchange_id].state
+    assert resolve_path_values(record, exchange_id) == {}
+    # The UI added no model turn: the captured starting context is exactly
+    # what the live client held before the submission.
+    turns_entry = record.nodes[record.root_id].state[TURNS_STATE_KEY]
+    assert turns_entry.data == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi there"},
+    ]
+
+
+@pytest.mark.anyio
+async def test_values_first_input_under_inputless_position_captures_frame_at_parent() -> (
+    None
+):
+    """The first input's starting frame lands on the position it attaches to.
+
+    Standalone UI moved the selected position off the root, so the new
+    exchange opens under an inputless child. The frame is captured there
+    (one on_save call) at submit time; the root's settled frame is not
+    rewritten and the exchange resolves the submit-time app values.
+    """
+    live: dict[str, Any] = {"v": "V0"}
+    saves: list[dict[str, Any]] = []
+
+    def save_callback(values: dict[str, Any]) -> None:
+        values.update(live)
+        saves.append(dict(values))
+
+    controller, _ = _make_controller(
+        store=InMemoryConversationStore(),
+        save_callbacks=[save_callback],
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = _wire_transcript(recorder)
+
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "welcome")),
+        exchange_id=None,
+        send=_sent,
+    )
+    assert await recorder.response_settled()
+    record = recorder.record
+    assert record is not None
+    root_id = record.root_id
+    assert record.nodes[root_id].state[VALUES_STATE_KEY].data == {"v": "V0"}
+
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("user", "note")),
+        exchange_id=None,
+        send=_sent,
+    )
+    parent_id = record.active_leaf
+    assert parent_id is not None and parent_id != root_id
+    assert record.nodes[parent_id].input is None
+
+    live["v"] = "V1"
+    saves.clear()
+    exchange_id = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "hi")
+    )
+
+    assert record.nodes[exchange_id].parent_id == parent_id
+    assert resolve_path_values(record, exchange_id) == {"v": "V1"}
+    # The root's own saved frame is untouched, and the frame landed on the
+    # parent with exactly one on_save call; the exchange holds no entry.
+    assert record.nodes[root_id].state[VALUES_STATE_KEY].data == {"v": "V0"}
+    assert VALUES_STATE_KEY in record.nodes[parent_id].state
+    assert TURNS_STATE_KEY in record.nodes[parent_id].state
+    assert len(saves) == 1
+    assert VALUES_STATE_KEY not in record.nodes[exchange_id].state
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_callback", [False, True])
 async def test_values_first_input_root_close_captures_starting_state(
     with_callback: bool,
 ) -> None:
