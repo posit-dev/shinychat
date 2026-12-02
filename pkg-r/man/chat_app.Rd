@@ -51,7 +51,15 @@ dynamically. See the \strong{Greeting} section below for details.}
 
 \item{history}{Conversation history configuration. \code{TRUE} (default) enables
 history with default settings; \code{FALSE} disables it; pass a \code{\link[=history_options]{history_options()}}
-object to customise storage, identity, titling, or hooks.}
+object to customise storage, identity, titling, or restore behaviour.
+
+With history on, messages and history actions (switching, renaming,
+deleting, new chat) wait until the stored conversation has loaded, so the
+message box stays locked briefly at page start. By default, conversations
+are scoped to \code{session$user} when the session is authenticated and
+otherwise to a per-browser token. Apps that run their own chat loop with
+\code{\link[=chat_ui]{chat_ui()}} and \code{\link[=chat_append]{chat_append()}} instead of \code{chat_server()} should pass
+\code{chat_ui(history = FALSE)}.}
 
 \item{bookmark_store}{The bookmarking store to use for the app. Passed to
 \code{enableBookmarking} in \code{\link[shiny:shinyApp]{shiny::shinyApp()}}. Defaults to \code{"url"}, which
@@ -92,15 +100,16 @@ message is a list with \code{role} and \code{content} fields. The
 updated after clearing. It can be one of: \code{"clear"} the chat history;
 \code{"set"} the chat history to \code{messages}; \code{"append"} \code{messages} to the
 existing chat history; or \code{"keep"} the existing chat history.
-\code{clear()} is unavailable when conversation history is enabled; use
-\code{new_chat()} instead.
-\item \code{new_chat()}: A function to save the current conversation and start a
-new one by clearing the chat client's turns and chat UI, resetting the
-active conversation, and updating the history drawer. It is available
-only when conversation history is enabled. \code{new_chat(greeting = TRUE)}
-also clears the greeting and requests a new one. \code{new_chat()} errors
-while a response is streaming; wait for it to complete or stop it
-first.
+\code{clear()} always errors when conversation history is enabled, even
+on an empty chat; use \code{new_chat()} instead.
+\item \code{new_chat()}: A function to start a new conversation by clearing the
+chat client's turns and chat UI, resetting the active conversation,
+and updating the history drawer. The conversation you leave is
+already stored; nothing extra is written. It is available only when
+conversation history is enabled. \code{new_chat(greeting = TRUE)} also
+clears the greeting and requests a new one. \code{new_chat()} errors
+while a response is streaming, or before the stored conversation has
+loaded at page start; wait for it to complete or stop it first.
 \item \code{set_greeting()}: A function to set, stream, or clear the chat
 greeting. Pass a \code{\link[=chat_greeting]{chat_greeting()}} object, a plain string, or
 \code{NULL} to clear. Streaming greetings run inside an
@@ -116,6 +125,25 @@ state. Returns \code{"idle"} when no response is in progress, or
 persistence. \code{saved <- chat_module$history$save()} saves only the
 existing active conversation and returns whether it was saved. Storage
 and bookmark errors propagate to the caller.
+\code{history$on_save(fn)} and \code{history$on_restore(fn)} register
+\verb{function(values)} callbacks. \code{on_save} runs when a response settles,
+on an explicit \code{save()}, and when a submission is admitted before the
+model call. It does not run when you leave a conversation. The first
+submission captures starting values once, on the starting position if
+it has no children, or on the new exchange otherwise.
+To save values, return a named, JSON-serializable list: no functions,
+environments, \code{NaN}, or infinite numbers. At a position that already
+has children, an explicit save still runs the callbacks, but does not
+validate or store their return values or capture new model state.
+Callback errors still propagate. \code{on_restore} runs after a stored
+conversation becomes active, in every restore mode, with saved values. It
+also runs when a Retry or Edit restores the parent position before
+a replacement attempt, receiving the app values saved there. It does
+not run when you load or browse a position that was never sent to
+the model, because no app values were saved for it.
+Callbacks run in registration order. Saved values are never
+migrated, so handle missing keys (for example,
+\code{values$key \%||\% default}).
 \item \code{last_error}: A reactive value holding the condition from the most
 recent response if it failed, and \code{NULL} otherwise. Both a finished
 and a failed response read as \code{"idle"} in \code{status}, so this is what
@@ -136,10 +164,9 @@ when supported), which records it as the \code{gen_ai.conversation.id}
 attribute on its own OpenTelemetry spans.
 \item \code{history$title()}: A reactive expression returning the active
 conversation's title, mirroring \code{history$conversation_id()}: \code{NULL}
-when history is disabled, the chat is an empty draft, or the
-conversation has an ID but hasn't been saved yet. After the first
-response is saved it is the fallback title derived from the first
-user message, even with \code{history_options(title = NULL)}; it then
+when history is disabled or the chat is an empty draft. Once the
+first message is admitted it is the fallback title derived from that
+message, even with \code{history_options(title = NULL)}; it then
 updates when the active conversation is renamed or automatically
 retitled, and follows restores, conversation switches, and
 \code{set_client()} calls. It is \code{NULL} again after a new chat or after
@@ -149,9 +176,14 @@ reactive context; use \code{\link[shiny:isolate]{shiny::isolate()}} outside one.
 the module. When \code{sync} is \code{TRUE} (the default), the new client
 inherits conversation turns, system prompt, and tools from the previous
 client so the conversation continues seamlessly. Set \code{sync = FALSE} to
-use the new client as-is. If a response is currently streaming, the
-swap is deferred until the stream completes. If called multiple times
-while streaming, only the most recent new client is used.
+use the new client as-is. With conversation history enabled, the swap
+keeps the active conversation on screen and its ID and title
+unchanged, runs no \code{on_restore} callbacks, and writes nothing to the
+store; with \code{sync = FALSE} the new client is detached from the stored
+conversation until you start or restore another one. If a response
+is currently streaming, the swap is deferred until the stream
+completes. If called multiple times while streaming, only the most
+recent new client is used.
 \item \code{slash_command(name, description, handler, ..., echo, force)}: Register
 a slash command. \code{handler} is required: pass a function (taking 0 or 1
 argument), or \code{NULL} for a client-side command handled in JavaScript via
@@ -206,7 +238,11 @@ and \code{uiPattern}.
 
 When \code{greeting} is a \strong{function}, it is called each time the
 \code{greeting_requested} event fires — on first view when the chat is empty,
-and again after \code{clear(greeting = TRUE)}. The function should return a
+and again after \code{clear(greeting = TRUE)}. With conversation history
+enabled, the greeting instead waits for the history decision: it shows
+once when the chat starts empty (not when a stored conversation is
+restored) and again after \code{new_chat()}, and the client's request does
+nothing. The function should return a
 \code{\link[=chat_greeting]{chat_greeting()}} (typically wrapping a stream). Static values (strings,
 \code{\link[=chat_greeting]{chat_greeting()}} objects) are set once at init and do not regenerate.
 

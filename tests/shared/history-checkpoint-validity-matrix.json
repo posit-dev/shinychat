@@ -1,15 +1,24 @@
 {
   "schema_version": 2,
   "cases": [
-    {"name": "legacy-terminal-ok", "node": {"parent_id": "root", "status": "ok"}, "expected": "valid"},
-    {"name": "legacy-terminal-error", "node": {"parent_id": "root", "status": "error"}, "expected": "valid"},
-    {"name": "legacy-terminal-cancelled", "node": {"parent_id": "root", "status": "cancelled"}, "expected": "valid"},
-    {"name": "legacy-pending-child", "node": {"parent_id": "root", "status": "pending"}, "expected": "candidate"},
-    {"name": "legacy-empty-starting-root", "node": {"status": "pending"}, "expected": "valid"},
-    {"name": "nullable-legacy-terminal", "node": {"parent_id": "root", "status": "ok", "checkpoint": null}, "expected": "valid"},
-    {"name": "app-not-settled", "node": {"parent_id": "root", "status": "ok", "checkpoint": "candidate"}, "expected": "candidate"},
-    {"name": "failed-root-is-not-a-draft", "node": {"status": "pending", "checkpoint": "invalid"}, "expected": "invalid"},
-    {"name": "failed-ok-response", "node": {"parent_id": "root", "status": "ok", "checkpoint": "invalid"}, "expected": "invalid"},
-    {"name": "reliable-error-response", "node": {"parent_id": "root", "status": "error", "checkpoint": "valid"}, "expected": "valid"}
+    {"name": "legacy-terminal-ok", "node": {"parent_id": "root", "status": "ok"}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "legacy-terminal-error", "node": {"parent_id": "root", "status": "error"}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "legacy-terminal-cancelled", "node": {"parent_id": "root", "status": "cancelled"}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "legacy-pending-child", "node": {"parent_id": "root", "status": "pending"}, "expected": "candidate", "terminal_incomplete": false},
+    {"name": "legacy-empty-starting-root", "node": {"status": "pending"}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "nullable-legacy-terminal", "node": {"parent_id": "root", "status": "ok", "checkpoint": null}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "app-not-settled", "node": {"parent_id": "root", "status": "ok", "checkpoint": "candidate"}, "expected": "candidate", "terminal_incomplete": false},
+    {"name": "failed-root-is-not-a-draft", "node": {"status": "pending", "checkpoint": "invalid"}, "expected": "invalid", "terminal_incomplete": false},
+    {"name": "failed-ok-response", "node": {"parent_id": "root", "status": "ok", "checkpoint": "invalid"}, "expected": "invalid", "terminal_incomplete": false},
+    {"name": "reliable-error-response", "node": {"parent_id": "root", "status": "error", "checkpoint": "valid"}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "pending-root-with-input-is-not-empty", "node": {"status": "pending", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "candidate", "terminal_incomplete": false},
+    {"name": "pending-root-with-messages-is-not-empty", "node": {"status": "pending", "messages": [{"role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}]}, "expected": "candidate", "terminal_incomplete": false},
+    {"name": "cancelled-invalid-is-terminal-incomplete", "node": {"parent_id": "root", "status": "cancelled", "checkpoint": "invalid", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "invalid", "terminal_incomplete": true},
+    {"name": "cancelled-invalid-with-partial-display-is-terminal-incomplete", "node": {"parent_id": "root", "status": "cancelled", "checkpoint": "invalid", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}, "messages": [{"role": "assistant", "segments": [{"content": "partial", "content_type": "markdown"}]}]}, "expected": "invalid", "terminal_incomplete": true},
+    {"name": "cancelled-invalid-without-input-is-not-terminal", "node": {"parent_id": "root", "status": "cancelled", "checkpoint": "invalid"}, "expected": "invalid", "terminal_incomplete": false},
+    {"name": "legacy-cancelled-with-input-stays-a-checkpoint", "node": {"parent_id": "root", "status": "cancelled", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "explicit-valid-cancelled-is-a-checkpoint", "node": {"parent_id": "root", "status": "cancelled", "checkpoint": "valid", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "valid", "terminal_incomplete": false},
+    {"name": "not-sent-error-is-terminal-incomplete", "node": {"parent_id": "root", "status": "error", "checkpoint": "invalid", "not_sent": true, "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "invalid", "terminal_incomplete": true},
+    {"name": "invalid-error-without-not-sent-is-not-terminal", "node": {"parent_id": "root", "status": "error", "checkpoint": "invalid", "input": {"version": 1, "role": "user", "segments": [{"content": "hi", "content_type": "markdown"}]}}, "expected": "invalid", "terminal_incomplete": false}
   ]
 }

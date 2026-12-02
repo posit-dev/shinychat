@@ -12,6 +12,8 @@ drawer_content <- function(version) {
 ui <- page_chat(
   "Drawer controls",
   id = "chat",
+  # Hand-built loop, no history server: unlock the composer at startup.
+  history = FALSE,
   toolbar = bslib::toolbar(
     bslib::toolbar_input_button("show_drawer", "Show"),
     bslib::toolbar_input_button("update_drawer", "Update"),

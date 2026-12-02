@@ -209,7 +209,7 @@ def test_checkpoint_traversal_rejects_malformed_children(
 
 
 @pytest.mark.anyio
-async def test_state_staging_preserves_all_sparse_pins_and_avoids_payload_copies(
+async def test_leaf_state_staging_is_atomic_and_avoids_payload_copies(
     backend: _Backend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -225,14 +225,6 @@ async def test_state_staging_preserves_all_sparse_pins_and_avoids_payload_copies
     assert await recorder.response_settled()
     record = recorder.record
     assert record is not None
-    child = record.open_inputless_exchange()
-    record.nodes[child].state[TURNS_STATE_KEY] = StateEntry(
-        kind="turns",
-        version=1,
-        mode="delta",
-        data=[{"role": "assistant", "content": "delta child"}],
-    )
-    record.set_active_leaf(node_id)
     unrelated = record.nodes[record.root_id].state[TURNS_STATE_KEY].data
     original_dicts = {key: node.state for key, node in record.nodes.items()}
     frozen = record.model_dump_json()
@@ -242,11 +234,11 @@ async def test_state_staging_preserves_all_sparse_pins_and_avoids_payload_copies
         [{"role": "assistant", "content": "new SDK frame"}]
     )
 
-    async def fail_after_all_builtin_pins(context: Any) -> StateEntry | None:
+    async def fail_after_builtin_captures(context: Any) -> StateEntry | None:
         assert recorder.record is record
         raise RuntimeError("last hook failed")
 
-    recorder._register_capture_hook("app:last", fail_after_all_builtin_pins)
+    recorder._register_capture_hook("app:last", fail_after_builtin_captures)
     original_copy = ConversationRecordV2.model_copy
     deep_copies: list[bool] = []
 
@@ -260,16 +252,12 @@ async def test_state_staging_preserves_all_sparse_pins_and_avoids_payload_copies
     with pytest.raises(RuntimeError, match="last hook failed"):
         async with recorder.lock:
             await recorder.capture_state_locked(node_id, "node_close")
-    assert deep_copies and not any(deep_copies)
+    assert not any(deep_copies)
     assert record.model_dump_json() == frozen
     assert all(
         record.nodes[key].state is state
         for key, state in original_dicts.items()
     )
-    assert VALUES_STATE_KEY not in record.nodes[child].state
-    assert SYSTEM_PROMPT_STATE_KEY not in record.nodes[child].state
-    assert record.nodes[child].state[TURNS_STATE_KEY].mode == "delta"
-
     external = StateEntry(
         kind="custom", version=1, mode="snapshot", data={"list": [1]}
     )
@@ -278,11 +266,12 @@ async def test_state_staging_preserves_all_sparse_pins_and_avoids_payload_copies
         assert await recorder.capture_state_locked(node_id, "node_close")
     assert not any(deep_copies)
     assert record.nodes[record.root_id].state[TURNS_STATE_KEY].data is unrelated
-    assert record.nodes[child].state[TURNS_STATE_KEY].mode == "snapshot"
-    assert (
-        record.nodes[child].state[SYSTEM_PROMPT_STATE_KEY].data == "live prompt"
-    )
-    assert record.nodes[child].state[VALUES_STATE_KEY].data == {"value": "old"}
+    leaf = record.nodes[node_id]
+    assert leaf.state[TURNS_STATE_KEY].data == [
+        {"role": "assistant", "content": "new SDK frame"}
+    ]
+    assert leaf.state[SYSTEM_PROMPT_STATE_KEY].data == "new prompt"
+    assert leaf.state[VALUES_STATE_KEY].data == {"value": "new"}
     saved_custom = deepcopy(record.nodes[node_id].state["app:last"].data)
     assert isinstance(external.data, dict)
     local = external.data["list"]

@@ -409,3 +409,71 @@ test_that("the wrapped conversion boundary passes ordinary stream values through
   expect_identical(contents_shinychat_wrapped("plain text"), "plain text")
   expect_null(contents_shinychat_wrapped(NULL))
 })
+
+test_that("tool UI appended independently of an active stream is rejected, but stream-carried tool UI is not", {
+  local_shinychat_tool_display(opt = "rich")
+
+  sent <- list()
+  local_mocked_bindings(
+    chat_append_message = function(id, msg, chunk = TRUE, ...) {
+      if (!chunk %in% c("start", "end")) {
+        sent[[length(sent) + 1L]] <<- msg$content
+      }
+      invisible()
+    },
+    send_chat_action = function(...) invisible()
+  )
+
+  ToolResult <- S7::new_class(
+    "RejectedToolResult",
+    parent = ellmer::ContentToolResult
+  )
+  S7::method(contents_shinychat, ToolResult) <- function(content) {
+    htmltools::div(class = "my-custom", "Sunny, 72F")
+  }
+  tool_result <- function(id) {
+    ToolResult(
+      value = "Sunny, 72F",
+      request = new_tool_request(id = id, name = "get_weather")
+    )
+  }
+
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    resolve <- NULL
+    gate <- promises::promise(function(res, rej) resolve <<- res)
+    stream <- coro::async_generator(function() {
+      yield(tool_result("in-stream-1"))
+      await(gate)
+      yield(tool_result("in-stream-2"))
+    })
+    p <- chat_append_stream("chat", stream())
+    for (i in 1:50) {
+      if (length(sent) >= 1L) {
+        break
+      }
+      later::run_now(0.05)
+    }
+    expect_length(sent, 1L)
+
+    # Appended on the side while the stream is open: rejected, nothing sent.
+    expect_warning(
+      res <- tryCatch(
+        sync(chat_append("chat", tool_result("side"))),
+        error = identity
+      ),
+      "was rejected"
+    )
+    expect_s3_class(res, "shinychat_stream_active")
+    expect_length(sent, 1L)
+
+    resolve(NULL)
+    sync(p)
+    expect_length(sent, 2L)
+    expect_equal(sent[[2]]$request_id, "in-stream-2")
+
+    # Once the stream has settled, independent tool UI is admitted again.
+    sync(chat_append("chat", tool_result("after")))
+    expect_length(sent, 3L)
+    expect_equal(sent[[3]]$request_id, "after")
+  })
+})

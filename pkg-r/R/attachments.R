@@ -231,35 +231,56 @@ content_from_attachment <- function(att) {
 }
 
 
-# Shape the value exposed on `input$<id>_user_input`. The wire shape encodes the
-# upload mode, so the return type is predictable per mode:
-#   * disabled -> a bare string (the historical string-valued input).
-#   * enabled  -> a {text, attachments} list, always shaped into a splat-ready
-#     list of ellmer Content (text first, then one content per attachment),
-#     even when no files are attached.
-# This is what the registered "shinychat.userInput" handler returns.
-user_input_contents <- function(value, session = NULL, name = NULL) {
-  if (is.null(value)) {
+filter_wire_attachments <- function(attachments) {
+  if (is.null(attachments)) {
     return(NULL)
   }
-  if (is.character(value)) {
-    return(value)
+  lapply(attachments, function(attachment) {
+    attachment[intersect(
+      c("mime", "data_url", "name", "size"),
+      names(attachment)
+    )]
+  })
+}
+
+# The browser always submits the {text, attachments, client_message_id}
+# envelope (ShinyTransport.sendInput). The `is.character(value)` early
+# return below only serves a legacy string wire value.
+user_input_contents <- function(value, session = NULL, name = NULL) {
+  input_id <- sub(":.*$", "", name %||% "")
+  chat_id <- sub("_user_input$", "", input_id)
+  owner <- resolve_history_owner(session, chat_id)
+  decode <- function(attachments) {
+    text <- value[["text"]] %||% ""
+    contents <- contents_from_attachments(attachments)
+    if (nzchar(text)) {
+      contents <- c(list(text), contents)
+    }
+    contents
   }
-  text <- value[["text"]] %||% ""
-  attachments <- value[["attachments"]]
-  validate_attachments(attachments)
-  if (!is.null(session) && !is.null(name)) {
-    input_id <- sub(":.*$", "", name)
-    chat_id <- sub("_user_input$", "", input_id)
-    set_session_chat_bookmark_info(
-      session,
-      paste0(chat_id, ".pending-attachments"),
-      attachments
-    )
-  }
-  contents <- contents_from_attachments(attachments)
-  if (nzchar(text)) {
-    contents <- c(list(text), contents)
+
+  if (inherits(owner, "HistoryOwnerV2")) {
+    # Refusal reaches Shiny as NULL, so the native submit observer does not run.
+    contents <- owner$admit_wire_input(value, function(files) {
+      if (!rlang::is_string(value[["text"]] %||% "")) {
+        rlang::abort("Invalid chat input text.")
+      }
+      contents <- decode(files)
+      if (!length(contents)) {
+        rlang::abort("Empty chat input.")
+      }
+      contents
+    })
+    if (is.null(contents)) {
+      return(NULL)
+    }
+  } else {
+    if (is.null(value) || is.character(value)) {
+      return(value)
+    }
+    attachments <- filter_wire_attachments(value[["attachments"]])
+    validate_attachments(attachments)
+    contents <- decode(attachments)
   }
   contents
 }

@@ -49,7 +49,7 @@ vi.mock("../../src/chat/ChatContainer", () => ({
 let chatSeq = 0
 
 /**
- * Renders a completion-v2 chat, then replays a transcript whose last user
+ * Renders a history-owned chat, then replays a transcript whose last user
  * row (index 2) failed preparation in a read-only conversation that allows
  * explicit resubmit. Returns the transport and the ORIGINAL mount-time
  * handler capture.
@@ -75,13 +75,12 @@ function renderReadOnlyFailedExchange() {
     })
   }
 
-  // History restore under the completion-v2 protocol.
+  // History restore in a history-owned chat.
   fire({
     type: "history_update",
     enabled: true,
     conversations: [],
     active_id: "conv-1",
-    transition_protocol: "completion-v2",
   })
   fire({
     type: "message",
@@ -132,7 +131,6 @@ function renderReadOnlyFailedExchange() {
     active_id: "conv-1",
     active_read_only: true,
     active_can_resubmit: true,
-    transition_protocol: "completion-v2",
   })
 
   return { transport, elementId, mountProps: containerProps[0]! }

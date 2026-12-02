@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 from typing import Any, cast
 
@@ -14,6 +15,7 @@ from shiny.types import NotifyException
 from shinychat import Chat, chat_ui
 from shinychat._chat_client import ChatClient, messages_to_turns
 from shinychat._chat_types import ChatMessageDict
+from shinychat.express import Chat as ExpressChat
 
 # ---------------------------------------------------------------------------
 # Test session / mock client helpers
@@ -358,10 +360,81 @@ def test_chat_ui_enable_cancel_unset_omits_attribute():
     assert "enable-cancel" not in html
 
 
-def test_chat_ui_seeds_completion_v2_history_transition_protocol():
+_HISTORY_ATTR = "data-shinychat-history"
+
+
+def _history_attr_count(html: str) -> int:
+    # htmltools serializes the bare boolean attribute as `name=""`; match the
+    # exact name, not longer attributes sharing the prefix.
+    return len(re.findall(rf"{_HISTORY_ATTR}(?![\w-])", html))
+
+
+def test_chat_ui_seeds_history_owner_attribute():
     html = chat_ui("myid").get_html_string()
-    attr = 'data-shinychat-history-transition-protocol="completion-v2"'
-    assert html.count(attr) == 1
+    assert _history_attr_count(html) == 1
+    assert f'{_HISTORY_ATTR}="' not in html.replace(f'{_HISTORY_ATTR}=""', "")
+    assert "completion-v2" not in html
+
+
+def test_chat_ui_history_default_keeps_history_owner_mark():
+    html = chat_ui("myid").get_html_string()
+    assert _history_attr_count(html) == 1
+
+
+def test_chat_ui_history_true_keeps_history_owner_mark():
+    html = chat_ui("myid", history=True).get_html_string()
+    assert _history_attr_count(html) == 1
+
+
+def test_chat_ui_history_false_omits_history_owner_mark():
+    html = chat_ui("myid", history=False).get_html_string()
+    assert _HISTORY_ATTR not in html
+
+
+def test_chat_ui_history_false_leaves_show_history_alone():
+    html = chat_ui("myid", history=False).get_html_string()
+    assert "show-history" not in html
+    html = chat_ui("myid", history=False, show_history=False).get_html_string()
+    assert 'show-history="false"' in html
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false"])
+def test_chat_ui_history_rejects_non_bool(value: object):
+    with pytest.raises(TypeError, match="`history` must be a bool"):
+        chat_ui("myid", history=value)  # type: ignore[arg-type]
+
+
+def _express_chat(**kwargs: Any) -> ExpressChat:
+    with session_context(test_session):
+        return ExpressChat("myid", **kwargs)
+
+
+def test_express_chat_ui_default_keeps_history_owner_mark():
+    html = _express_chat().ui().get_html_string()
+    assert _history_attr_count(html) == 1
+
+
+@pytest.mark.parametrize("history", [True, False])
+def test_express_chat_ui_forwards_history(history: bool):
+    html = _express_chat().ui(history=history).get_html_string()
+    assert (_HISTORY_ATTR in html) is history
+
+
+def test_express_chat_ui_rejects_non_bool_history():
+    chat = _express_chat()
+    with pytest.raises(TypeError, match="`history` must be a bool"):
+        chat.ui(history="no")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("server_history", [True, False])
+def test_server_history_does_not_change_ui_history_owner_mark(
+    server_history: bool,
+):
+    # The server-side `Chat(history=)` flag and the UI-side `ui(history=)`
+    # flag are independent: only the UI argument controls the mark.
+    chat = _express_chat(history=server_history)
+    assert _HISTORY_ATTR in chat.ui().get_html_string()
+    assert _HISTORY_ATTR not in chat.ui(history=False).get_html_string()
 
 
 def test_chat_ui_show_thinking_after_s_attribute():

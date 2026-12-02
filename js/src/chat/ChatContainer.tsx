@@ -29,6 +29,7 @@ import {
   HistoryIcon,
 } from "./ChatHistoryDrawer"
 import { isHistorySubmissionBlocked, type HistoryStore } from "./historyStore"
+import { readOnlyComposerCopy } from "./readOnlyComposerCopy"
 import { useFillPaddingTransfer } from "./useFillPaddingTransfer"
 import { useOverlapNudge } from "./useOverlapNudge"
 import type { ChatDrawerState, ChatMessageData, GreetingData } from "./state"
@@ -1121,8 +1122,7 @@ export const ChatContainer = forwardRef<
                       history.busy ||
                       history.historyTransitionPending !== null ||
                       isHistorySubmissionBlocked(history) ||
-                      (history.transitionProtocol === "completion-v2" &&
-                        inputDisabled) ||
+                      (history.holdsInputForServer && inputDisabled) ||
                       isStreaming
                     }
                     inputId={inputId}
@@ -1154,16 +1154,7 @@ export const ChatContainer = forwardRef<
                   role="status"
                   id={`${elementId}-readonly-message`}
                 >
-                  {history.canResubmit
-                    ? "This message was not sent. Retry or edit it after the application is ready, or start a New chat."
-                    : history.readOnlyReason === "app_restore_failed"
-                      ? "This conversation can be viewed but not continued. Its saved application state couldn't be restored."
-                      : history.readOnlyReason === "interrupted"
-                        ? "This conversation was interrupted and can be viewed but not continued. Start a New chat to continue chatting."
-                        : history.readOnlyReason === "model_unavailable" ||
-                            history.readOnlyReason === undefined
-                          ? "This conversation can be viewed but not continued. Its saved model context couldn't be loaded."
-                          : "This conversation can be viewed but not continued."}
+                  {readOnlyComposerCopy(history, messages)}
                 </p>
                 <button
                   type="button"

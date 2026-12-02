@@ -1786,6 +1786,48 @@ describe("chatReducer", () => {
     })
   })
 
+  describe("history_withdrawn", () => {
+    const staleMessages = () => [
+      makeAssistantMsg({
+        id: "u1",
+        role: "user",
+        content: "question",
+        siblings: { index: 0, total: 2 },
+        exchange: { status: "error", retryable: true, error_message: "x" },
+      }),
+      makeAssistantMsg({ id: "a1", content: "kept" }),
+    ]
+
+    it("clears sibling metadata but keeps the transcript and exchange facts", () => {
+      const state = makeState({ messages: staleMessages() })
+      const next = chatReducer(state, { type: "history_withdrawn" })
+      expect(next.messages).toHaveLength(2)
+      expect(next.messages[0]).toMatchObject({ id: "u1", content: "question" })
+      expect(next.messages[0]?.siblings).toBeUndefined()
+      expect(next.messages[0]?.exchange).toEqual(state.messages[0]?.exchange)
+      // Messages without metadata keep their identity.
+      expect(next.messages[1]).toBe(state.messages[1])
+    })
+
+    it("returns the same state when there is no sibling metadata to clear", () => {
+      const state = makeState({
+        messages: [
+          makeAssistantMsg({
+            id: "u1",
+            role: "user",
+            exchange: { status: "ok", retryable: false },
+          }),
+        ],
+      })
+      expect(chatReducer(state, { type: "history_withdrawn" })).toBe(state)
+    })
+
+    it("returns the same state when there are no messages", () => {
+      const state = makeState({ messages: [] })
+      expect(chatReducer(state, { type: "history_withdrawn" })).toBe(state)
+    })
+  })
+
   describe("history_update", () => {
     it("sets enabled, conversations, and activeId", () => {
       const conversations = [

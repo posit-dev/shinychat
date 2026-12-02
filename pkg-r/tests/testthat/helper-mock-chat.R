@@ -27,6 +27,7 @@ mock_chat_client <- function(turns = list()) {
       get_provider = function() mock_provider(),
       get_model = function() "mock-model",
       clone = function() mock_chat_client(stored_turns),
+      get_system_prompt = function() NULL,
       set_system_prompt = function(prompt) invisible(NULL),
       set_tools = function(tools) invisible(NULL),
       last_turn = function() {
@@ -58,13 +59,4 @@ mock_chat_client <- function(turns = list()) {
   client$get_provider <- function() mock_provider()
   client$get_model <- function() "mock-model"
   client
-}
-
-.make_test_controller <- function(client, cfg = history_options()) {
-  HistoryController$new(
-    chat_id = "test",
-    client = client,
-    options = cfg,
-    session = shiny::MockShinySession$new()
-  )
 }

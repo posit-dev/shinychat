@@ -104,15 +104,16 @@
 #'       updated after clearing. It can be one of: `"clear"` the chat history;
 #'       `"set"` the chat history to `messages`; `"append"` `messages` to the
 #'       existing chat history; or `"keep"` the existing chat history.
-#'       `clear()` is unavailable when conversation history is enabled; use
-#'       `new_chat()` instead.
-#'     * `new_chat()`: A function to save the current conversation and start a
-#'       new one by clearing the chat client's turns and chat UI, resetting the
-#'       active conversation, and updating the history drawer. It is available
-#'       only when conversation history is enabled. `new_chat(greeting = TRUE)`
-#'       also clears the greeting and requests a new one. `new_chat()` errors
-#'       while a response is streaming; wait for it to complete or stop it
-#'       first.
+#'       `clear()` always errors when conversation history is enabled, even
+#'       on an empty chat; use `new_chat()` instead.
+#'     * `new_chat()`: A function to start a new conversation by clearing the
+#'       chat client's turns and chat UI, resetting the active conversation,
+#'       and updating the history drawer. The conversation you leave is
+#'       already stored; nothing extra is written. It is available only when
+#'       conversation history is enabled. `new_chat(greeting = TRUE)` also
+#'       clears the greeting and requests a new one. `new_chat()` errors
+#'       while a response is streaming, or before the stored conversation has
+#'       loaded at page start; wait for it to complete or stop it first.
 #'     * `set_greeting()`: A function to set, stream, or clear the chat
 #'       greeting. Pass a [chat_greeting()] object, a plain string, or
 #'       `NULL` to clear. Streaming greetings run inside an
@@ -128,6 +129,25 @@
 #'       persistence. `saved <- chat_module$history$save()` saves only the
 #'       existing active conversation and returns whether it was saved. Storage
 #'       and bookmark errors propagate to the caller.
+#'       `history$on_save(fn)` and `history$on_restore(fn)` register
+#'       `function(values)` callbacks. `on_save` runs when a response settles,
+#'       on an explicit `save()`, and when a submission is admitted before the
+#'       model call. It does not run when you leave a conversation. The first
+#'       submission captures starting values once, on the starting position if
+#'       it has no children, or on the new exchange otherwise.
+#'       To save values, return a named, JSON-serializable list: no functions,
+#'       environments, `NaN`, or infinite numbers. At a position that already
+#'       has children, an explicit save still runs the callbacks, but does not
+#'       validate or store their return values or capture new model state.
+#'       Callback errors still propagate. `on_restore` runs after a stored
+#'       conversation becomes active, in every restore mode, with saved values. It
+#'       also runs when a Retry or Edit restores the parent position before
+#'       a replacement attempt, receiving the app values saved there. It does
+#'       not run when you load or browse a position that was never sent to
+#'       the model, because no app values were saved for it.
+#'       Callbacks run in registration order. Saved values are never
+#'       migrated, so handle missing keys (for example,
+#'       `values$key %||% default`).
 #'     * `last_error`: A reactive value holding the condition from the most
 #'       recent response if it failed, and `NULL` otherwise. Both a finished
 #'       and a failed response read as `"idle"` in `status`, so this is what
@@ -148,10 +168,9 @@
 #'       attribute on its own OpenTelemetry spans.
 #'     * `history$title()`: A reactive expression returning the active
 #'       conversation's title, mirroring `history$conversation_id()`: `NULL`
-#'       when history is disabled, the chat is an empty draft, or the
-#'       conversation has an ID but hasn't been saved yet. After the first
-#'       response is saved it is the fallback title derived from the first
-#'       user message, even with `history_options(title = NULL)`; it then
+#'       when history is disabled or the chat is an empty draft. Once the
+#'       first message is admitted it is the fallback title derived from that
+#'       message, even with `history_options(title = NULL)`; it then
 #'       updates when the active conversation is renamed or automatically
 #'       retitled, and follows restores, conversation switches, and
 #'       `set_client()` calls. It is `NULL` again after a new chat or after
@@ -161,9 +180,14 @@
 #'       the module. When `sync` is `TRUE` (the default), the new client
 #'       inherits conversation turns, system prompt, and tools from the previous
 #'       client so the conversation continues seamlessly. Set `sync = FALSE` to
-#'       use the new client as-is. If a response is currently streaming, the
-#'       swap is deferred until the stream completes. If called multiple times
-#'       while streaming, only the most recent new client is used.
+#'       use the new client as-is. With conversation history enabled, the swap
+#'       keeps the active conversation on screen and its ID and title
+#'       unchanged, runs no `on_restore` callbacks, and writes nothing to the
+#'       store; with `sync = FALSE` the new client is detached from the stored
+#'       conversation until you start or restore another one. If a response
+#'       is currently streaming, the swap is deferred until the stream
+#'       completes. If called multiple times while streaming, only the most
+#'       recent new client is used.
 #'     * `slash_command(name, description, handler, ..., echo, force)`: Register
 #'       a slash command. `handler` is required: pass a function (taking 0 or 1
 #'       argument), or `NULL` for a client-side command handled in JavaScript via
@@ -251,6 +275,7 @@ chat_app <- function(
       icon = icon,
       !!!dots,
       id = id,
+      history = !isFALSE(history),
       window_title = window_title
     )
   }
@@ -389,7 +414,15 @@ chat_mod_ui <- function(
 #' @inheritParams chat_restore
 #' @param history Conversation history configuration. `TRUE` (default) enables
 #'   history with default settings; `FALSE` disables it; pass a [history_options()]
-#'   object to customise storage, identity, titling, or hooks.
+#'   object to customise storage, identity, titling, or restore behaviour.
+#'
+#'   With history on, messages and history actions (switching, renaming,
+#'   deleting, new chat) wait until the stored conversation has loaded, so the
+#'   message box stays locked briefly at page start. By default, conversations
+#'   are scoped to `session$user` when the session is authenticated and
+#'   otherwise to a per-browser token. Apps that run their own chat loop with
+#'   [chat_ui()] and [chat_append()] instead of `chat_server()` should pass
+#'   `chat_ui(history = FALSE)`.
 #' @param session The Shiny session. Defaults to the current reactive domain.
 #' @param greeting Optional greeting to set when the module initializes.
 #'   Accepts a static value (string, [htmltools::HTML()], [htmltools::tagList()],
@@ -400,7 +433,11 @@ chat_mod_ui <- function(
 #'
 #' When `greeting` is a **function**, it is called each time the
 #' `greeting_requested` event fires — on first view when the chat is empty,
-#' and again after `clear(greeting = TRUE)`. The function should return a
+#' and again after `clear(greeting = TRUE)`. With conversation history
+#' enabled, the greeting instead waits for the history decision: it shows
+#' once when the chat starts empty (not when a stored conversation is
+#' restored) and again after `new_chat()`, and the client's request does
+#' nothing. The function should return a
 #' [chat_greeting()] (typically wrapping a stream). Static values (strings,
 #' [chat_greeting()] objects) are set once at init and do not regenerate.
 #'
@@ -470,16 +507,43 @@ chat_server <- function(
   }
 
   append_stream_task <- shiny::ExtendedTask$new(
-    function(client, ui_id, user_input, controller = NULL) {
-      stream <- client$stream_async(
-        !!!user_input,
-        stream = "content",
-        controller = controller
+    function(client, ui_id, user_input, controller, session, ownership) {
+      if (!is.null(ownership) && !ownership$current()) {
+        # Stopped before the task ran: no producer pull will start.
+        ownership$drained()
+        return(promises::promise_resolve(NULL))
+      }
+      stream <- tryCatch(
+        client$stream_async(
+          !!!user_input,
+          stream = "content",
+          controller = controller
+        ),
+        error = function(e) {
+          if (is.null(ownership)) {
+            stop(e)
+          }
+          as_generator(promises::promise_reject(e))
+        }
       )
 
       p <- promises::promise_resolve(stream)
       promises::then(p, function(stream) {
-        chat_append(ui_id, stream)
+        if (is.null(ownership)) {
+          chat_append(ui_id, stream, session = session)
+        } else if (ownership$current()) {
+          # `chat_append_stream()` drains the receipt when it settles.
+          chat_append_stream(
+            ui_id,
+            as_generator(stream),
+            session = session,
+            ownership = ownership
+          )
+        } else {
+          # Stopped before streaming: the generator is never pulled.
+          ownership$drained()
+          NULL
+        }
       })
     }
   )
@@ -495,44 +559,43 @@ chat_server <- function(
     }
   )
 
-  saved_on_save_fns <- list()
-  saved_on_restore_fns <- list()
-
-  # `history` (chat_enable_history()) and `chat_restore()` are mutually
-  # exclusive: history_options(restore_mode = "bookmark") is the modern,
-  # per-conversation replacement for chat_restore()'s whole-session Shiny
-  # bookmark. chat_restore() is kept only for apps built before history
-  # existed, or that don't need multi-conversation history at all.
-  cancel_history <- if (!isFALSE(history)) {
-    config <- if (isTRUE(history)) history_options() else history
-    chat_enable_history(id, client, options = config, session = session)
-  } else if (bm_on_input || bm_on_response) {
-    chat_restore(
-      id,
-      client,
-      bookmark_on_input = bm_on_input,
-      bookmark_on_response = bm_on_response,
-      session = session
-    )
-  } else {
-    NULL
-  }
-
-  # Reactive reference to the live history controller, so the public
-  # `history$conversation_id()` reactive stays stable across the controller
-  # replacement that set_client() performs.
-  history_controller <- shiny::reactiveVal(NULL, label = "history_controller")
-  if (!isFALSE(history)) {
-    history_controller(get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    ))
-  }
-
   last_turn <- shiny::reactiveVal(NULL, label = "last_turn")
   last_input <- shiny::reactiveVal(NULL, label = "last_input")
   pending_swap <- shiny::reactiveVal(NULL, label = "pending_swap")
   ctrl <- ellmer::stream_controller()
+
+  cancel_bookmarks <- NULL
+  bind_legacy_bookmarks <- function(restore_ui) {
+    if (!is.null(cancel_bookmarks)) {
+      cancel_bookmarks()
+    }
+    cancel_bookmarks <<- chat_restore(
+      id,
+      client,
+      bookmark_on_input = bm_on_input,
+      bookmark_on_response = bm_on_response,
+      restore_ui = restore_ui,
+      session = session
+    )
+  }
+
+  if (isFALSE(history)) {
+    # Only the deprecated bookmark flags use the legacy Shiny restore path.
+    if (bm_on_input || bm_on_response) {
+      bind_legacy_bookmarks(restore_ui = TRUE)
+    }
+    # With no owner to announce history, release the composer before greeting.
+    send_chat_action(
+      id,
+      list(
+        type = "history_update",
+        enabled = FALSE,
+        conversations = list(),
+        active_id = NULL
+      ),
+      session = session
+    )
+  }
 
   swap_client <- function(new_client, sync) {
     if (sync) {
@@ -542,80 +605,41 @@ chat_server <- function(
     }
     client <<- new_client
 
-    config <- if (isTRUE(history)) history_options() else history
-
-    # Preserve the active conversation across the controller replacement.
-    # A completed response has already created a record, while an in-progress
-    # draft has only an allocated ID.
-    old_ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
-    active_record <- if (!is.null(old_ctrl)) old_ctrl$record else NULL
-    # Carry the old controller's *published* title, not record$title: after a
-    # failed first save the in-memory record was never persisted.
-    active_title <- if (!is.null(old_ctrl)) {
-      shiny::isolate(old_ctrl$title())
-    } else {
-      NULL
-    }
-    active_id <- if (!is.null(old_ctrl) && is.null(active_record)) {
-      shiny::isolate(old_ctrl$conversation_id())
-    } else {
-      NULL
+    owner <- resolve_history_owner(session, id)
+    if (inherits(owner, "HistoryOwnerV2")) {
+      owner$replace_client(new_client, sync)
+      return(invisible())
     }
 
-    if (!is.null(cancel_history)) {
-      cancel_history()
-    }
-
-    cancel_history <<- if (!isFALSE(history)) {
-      chat_enable_history(
-        id,
-        client,
-        options = config,
-        restore_ui = FALSE,
-        session = session
-      )
-    } else if (bm_on_input || bm_on_response) {
-      chat_restore(
-        id,
-        client,
-        bookmark_on_input = bm_on_input,
-        bookmark_on_response = bm_on_response,
-        restore_ui = FALSE,
-        session = session
-      )
-    } else {
-      NULL
-    }
-
-    new_ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
-    history_controller(new_ctrl)
-    if (!is.null(new_ctrl)) {
-      if (
-        !is.null(active_record) &&
-          !identical(config$restore_mode, "none")
-      ) {
-        new_ctrl$activate_saved_record(active_record, title = active_title)
-      } else if (!is.null(active_id)) {
-        new_ctrl$seed_conversation_id(active_id)
-      }
-      for (fn in saved_on_save_fns) {
-        new_ctrl$add_save_callback(fn)
-      }
-      for (fn in saved_on_restore_fns) {
-        new_ctrl$add_restore_callback(fn)
-      }
+    if (!is.null(cancel_bookmarks)) {
+      bind_legacy_bookmarks(restore_ui = FALSE)
     }
     invisible()
   }
 
   set_client <- function(new_client, sync = TRUE) {
     check_ellmer_chat(new_client)
+
+    owner <- resolve_history_owner(session, id)
+    if (inherits(owner, "HistoryOwnerV2")) {
+      force(sync)
+      if (
+        owner$defer_slash_client_swap(function() swap_client(new_client, sync))
+      ) {
+        return(invisible())
+      }
+      # A stopped stream may still be pulling a producer that mutates the
+      # current client; syncing or replacing it now could capture or lose
+      # that work. An ordinary response defers below until its task ends.
+      if (owner$is_stopping() && append_stream_task$status() != "running") {
+        cli::cli_abort(
+          c(
+            "Can't replace the chat client while a stopped response is still finishing.",
+            i = "Try again once the stopped response has ended."
+          )
+        )
+      }
+    }
 
     if (append_stream_task$status() == "running") {
       pending_swap(list(client = new_client, sync = sync))
@@ -625,54 +649,99 @@ chat_server <- function(
     swap_client(new_client, sync)
   }
 
+  start_response <- function(user_input) {
+    last_input(user_input)
+
+    owner <- resolve_history_owner(session, id)
+    ownership <- NULL
+    if (inherits(owner, "HistoryOwnerV2")) {
+      set_client_conversation_id(
+        client,
+        shiny::isolate(owner$conversation_id())
+      )
+      ownership <- owner$bind_stream(client)
+      if (is.null(ownership)) {
+        # No remove_loading fallback: the v2 owner admits input at wire
+        # ingress, so admission itself acknowledges or refuses the input
+        # on the wire.
+        return()
+      }
+    }
+    append_stream_task$invoke(
+      client,
+      id,
+      user_input,
+      controller = ctrl,
+      session = session,
+      ownership = ownership
+    )
+  }
+
+  set_greeting_mod <- function(greeting) {
+    greeting_stream_task$invoke(id, greeting, session)
+  }
+
+  resolve_greeting_mod <- function() {
+    if (is.function(greeting)) {
+      greeting_fmls <- names(formals(greeting))
+      args <- list()
+      if ("client" %in% greeting_fmls) {
+        greeter <- client$clone()
+        greeter$set_turns(list())
+        args$client <- greeter
+      }
+      greeting_stream_task$invoke(id, do.call(greeting, args), session)
+    } else {
+      set_greeting_mod(greeting)
+    }
+  }
+
+  # Keep the server's response callbacks available for chat_enable_history(),
+  # which registers an owner after chat_server() returns.
+  response_hooks <- list(
+    start = start_response,
+    busy = function() append_stream_task$status() == "running",
+    commit = function(content) last_input(content)
+  )
+
+  # A failed attachment must not leave live chat input observers.
+  if (!isFALSE(history)) {
+    # History decides whether to greet after the initial restore decision
+    # and after each New chat, independently of `_greeting_requested`.
+    settled_hook <- if (!is.null(greeting)) {
+      function(restored) {
+        if (!restored) {
+          resolve_greeting_mod()
+        }
+      }
+    }
+    config <- if (isTRUE(history)) history_options() else history
+    enable_history(
+      id,
+      client,
+      config,
+      session = session,
+      settled_hook = settled_hook,
+      response_hooks = response_hooks
+    )
+  }
+
+  set_session_chat_bookmark_info(session, chat_server_key(id), response_hooks)
+
   shiny::observeEvent(
     session$input[[paste0(id, "_user_input")]],
     label = "on_chat_user_input",
-    {
-      user_input <- session$input[[paste0(id, "_user_input")]]
-      last_input(user_input)
-
-      # Resolve the active conversation ID before model work begins and set
-      # it on the client as a scalar: later history switches, new-chat
-      # actions, or client swaps must not relabel in-flight work. Assumes
-      # one active stream per client; overlapping submissions could
-      # cross-label spans.
-      hist_ctrl <- history_controller()
-      if (!is.null(hist_ctrl)) {
-        # Match Python: surface failures (e.g. url-mode send_navigate)
-        # through the standard error path instead of escaping the observer.
-        tryCatch(
-          set_client_conversation_id(
-            client,
-            hist_ctrl$ensure_conversation_id()
-          ),
-          error = function(e) {
-            shiny::showNotification(
-              sanitized_error_message(e),
-              type = "error",
-              duration = NULL
-            )
-            rlang::warn(
-              "Error resolving the active conversation ID",
-              parent = e
-            )
-          }
-        )
-      }
-
-      append_stream_task$invoke(
-        client,
-        id,
-        user_input,
-        controller = ctrl
-      )
-    }
+    start_response(session$input[[paste0(id, "_user_input")]])
   )
 
   shiny::observeEvent(
     session$input[[paste0(id, "_cancel")]],
     label = "on_chat_cancel",
     {
+      owner <- resolve_history_owner(session, id)
+      if (inherits(owner, "HistoryOwnerV2")) {
+        owner$cancel_stream()
+      }
       ctrl$cancel()
     }
   )
@@ -714,59 +783,28 @@ chat_server <- function(
   }
 
   chat_append_mod <- function(response, role = "assistant", icon = NULL) {
+    owner <- resolve_history_owner(session, id)
+    if (
+      inherits(owner, "HistoryOwnerV2") &&
+        identical(role, "assistant") &&
+        inherits(response, "coro_generator_instance")
+    ) {
+      ownership <- owner$bind_stream(client, source = "slash")
+      if (!is.null(ownership)) {
+        return(chat_append_stream(id, response, role, icon, session, ownership))
+      }
+    }
     chat_append(id, response, role = role, icon = icon, session = session)
   }
 
-  set_greeting_mod <- function(greeting) {
-    greeting_stream_task$invoke(id, greeting, session)
-  }
-
-  resolve_greeting_mod <- function() {
+  if (isFALSE(history)) {
     if (is.function(greeting)) {
-      greeting_fmls <- names(formals(greeting))
-      args <- list()
-      if ("client" %in% greeting_fmls) {
-        greeter <- client$clone()
-        greeter$set_turns(list())
-        args$client <- greeter
-      }
-      greeting_stream_task$invoke(id, do.call(greeting, args), session)
-    } else {
-      set_greeting_mod(greeting)
-    }
-  }
-
-  if (!is.null(greeting)) {
-    history_enabled <- !isFALSE(history)
-    # NB: not `history_controller` -- that name is the reactiveVal above
-    # tracking the live controller, and a plain assignment here would
-    # clobber it in this scope.
-    hist_ctrl <- if (history_enabled) {
-      get_session_chat_bookmark_info(
-        session,
-        paste0(id, ".history-controller")
-      )
-    } else {
-      NULL
-    }
-
-    if (!is.null(hist_ctrl)) {
-      # Defer to history's own restore-decision instead of racing the
-      # client's independent `_greeting_requested` request.
-      hist_ctrl$on_settled <- function(restored) {
-        if (!restored) {
-          resolve_greeting_mod()
-        }
-      }
-    } else if (is.function(greeting)) {
       shiny::observeEvent(
         session$input[[paste0(id, "_greeting_requested")]],
-        label = "on_greeting_requested",
-        {
-          resolve_greeting_mod()
-        }
+        resolve_greeting_mod(),
+        label = "on_greeting_requested"
       )
-    } else {
+    } else if (!is.null(greeting)) {
       resolve_greeting_mod()
     }
   }
@@ -794,11 +832,42 @@ chat_server <- function(
     label = "on_chat_slash_command",
     {
       data <- session$input[[paste0(id, "_slash_command")]]
-      reg <- isolate(slash_commands())[[data$command]]
-      if (!is.null(reg) && is.function(reg$handler)) {
+      echoed <- FALSE
+      owner <- resolve_history_owner(session, id)
+      if (inherits(owner, "HistoryOwnerV2")) {
+        if (!is.list(data)) {
+          return()
+        }
+        commands <- isolate(slash_commands())
+        command <- data[["command"]]
+        reg <- if (rlang::is_string(command)) commands[[command]]
+        if (isTRUE(data[["echo"]])) {
+          admitted <- owner$admit_wire_input(
+            data,
+            function(attachments) {
+              user_text <- data[["userText"]] %||% ""
+              if (is.null(reg) || !rlang::is_string(user_text)) {
+                rlang::abort("Invalid echoed slash command.")
+              }
+              trimws(paste0("/", command, " ", user_text), which = "right")
+            },
+            source = "slash"
+          )
+          if (is.null(admitted)) {
+            return()
+          }
+          echoed <- TRUE
+        }
+      } else {
+        reg <- isolate(slash_commands())[[data$command]]
+      }
+      invoke <- function() {
+        if (is.null(reg) || !is.function(reg$handler)) {
+          return(list())
+        }
         tryCatch(
-          {
-            if (isTRUE(reg$takes_args)) {
+          list(
+            value = if (isTRUE(reg$takes_args)) {
               user_text <- data$userText %||% ""
               content <- ContentSlashCommand(
                 command = data$command,
@@ -819,18 +888,24 @@ chat_server <- function(
             } else {
               reg$handler()
             }
-          },
-          error = function(e) {
-            shiny::showNotification(
-              sanitized_error_message(e),
-              type = "error",
-              duration = NULL
-            )
-            rlang::warn(
-              sprintf("Error in slash command '/%s'", data$command),
-              parent = e
-            )
-          }
+          ),
+          error = function(e) list(error = e)
+        )
+      }
+      handler_error <- if (echoed) {
+        owner$dispatch_slash(invoke)
+      } else {
+        invoke()$error
+      }
+      if (!is.null(handler_error)) {
+        shiny::showNotification(
+          sanitized_error_message(handler_error),
+          type = "error",
+          duration = NULL
+        )
+        rlang::warn(
+          sprintf("Error in slash command '/%s'", data$command),
+          parent = handler_error
         )
       }
       send_chat_action(
@@ -923,8 +998,14 @@ chat_server <- function(
   ) {
     client_history <- arg_match(client_history)
 
-    hist_ctrl <- history_controller()
-    if (!is.null(hist_ctrl)) {
+    # Any registered history owner refuses the clear, not only a
+    # chat_server(history on) attachment: the soft-deprecated
+    # chat_server(history = FALSE) + chat_enable_history() combination
+    # registers an owner too, and clear() there would wipe the client
+    # under the owner's live record. A history-off chat with no owner
+    # clears normally.
+    owner <- resolve_history_owner(session, id)
+    if (!isFALSE(history) || !is.null(owner)) {
       cli::cli_abort(
         "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."
       )
@@ -974,8 +1055,8 @@ chat_server <- function(
   }
 
   client_new_chat <- function(greeting = FALSE) {
-    hist_ctrl <- history_controller()
-    if (is.null(hist_ctrl)) {
+    owner <- resolve_history_owner(session, id)
+    if (is.null(owner)) {
       cli::cli_abort(
         "Can't start a new chat without conversation history enabled. Use {.code chat$clear()} instead."
       )
@@ -985,8 +1066,18 @@ chat_server <- function(
         "Can't start a new chat while a response is still being generated. Please wait for it to finish or stop it first."
       )
     }
+    if (!owner$ready()) {
+      cli::cli_abort(
+        "Can't start a new chat before conversation history has loaded."
+      )
+    }
+    if (owner$is_stopping()) {
+      cli::cli_abort(
+        "Can't start a new chat while a stopped response is still finishing."
+      )
+    }
 
-    hist_ctrl$new_chat(greeting = greeting)
+    owner$new_chat(greeting = greeting)
     last_turn(NULL)
     last_input(NULL)
     invisible()
@@ -1022,10 +1113,7 @@ chat_server <- function(
   hist_env <- new.env(parent = emptyenv())
 
   hist_env$save <- function() {
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (is.null(ctrl)) {
       return(FALSE)
     }
@@ -1033,11 +1121,7 @@ chat_server <- function(
   }
 
   hist_env$on_save <- function(fn) {
-    saved_on_save_fns <<- c(saved_on_save_fns, list(fn))
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (!is.null(ctrl)) {
       ctrl$add_save_callback(fn)
     }
@@ -1045,11 +1129,7 @@ chat_server <- function(
   }
 
   hist_env$on_restore <- function(fn) {
-    saved_on_restore_fns <<- c(saved_on_restore_fns, list(fn))
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (!is.null(ctrl)) {
       ctrl$add_restore_callback(fn)
     }
@@ -1057,19 +1137,19 @@ chat_server <- function(
   }
 
   hist_env$conversation_id <- shiny::reactive(label = "mod_conversation_id", {
-    hist_ctrl <- history_controller()
-    if (is.null(hist_ctrl)) {
+    owner <- resolve_history_owner(session, id)
+    if (is.null(owner)) {
       return(NULL)
     }
-    hist_ctrl$conversation_id()
+    owner$conversation_id()
   })
 
   hist_env$title <- shiny::reactive(label = "mod_conversation_title", {
-    hist_ctrl <- history_controller()
-    if (is.null(hist_ctrl)) {
+    owner <- resolve_history_owner(session, id)
+    if (is.null(owner)) {
       return(NULL)
     }
-    hist_ctrl$title()
+    owner$title()
   })
 
   lockEnvironment(hist_env)

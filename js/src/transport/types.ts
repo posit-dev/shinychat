@@ -294,7 +294,6 @@ export type ChatAction =
       active_read_only_reason?: ReadOnlyReason
       /** Explicit recovery is available from a known terminal incomplete node. */
       active_can_resubmit?: boolean
-      transition_protocol?: string
     }
   | {
       type: "history_navigate"

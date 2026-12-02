@@ -6,7 +6,7 @@
  * transfers focus between the composer and the bar.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { render, screen, act, fireEvent } from "@testing-library/react"
+import { render, screen, act, fireEvent, cleanup } from "@testing-library/react"
 import { ChatApp } from "../../src/chat/ChatApp"
 import type { ChatAction } from "../../src/transport/types"
 import { resetHistoryStoreRegistryForTests } from "../../src/chat/historyStore"
@@ -80,7 +80,6 @@ describe("read-only composer bar", () => {
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
       active_read_only_reason: "interrupted",
-      transition_protocol: "completion-v2",
     })
     expect(screen.getByRole("status")).toHaveTextContent(
       "This conversation was interrupted and can be viewed but not continued.",
@@ -146,9 +145,7 @@ describe("read-only composer bar", () => {
     const transport = createMockTransport()
     const elementId = renderChat(transport)
 
-    fireHistoryUpdate(transport, elementId, {
-      transition_protocol: "completion-v2",
-    })
+    fireHistoryUpdate(transport, elementId)
     act(() => {
       transport.fire(elementId, {
         type: "message",
@@ -185,7 +182,6 @@ describe("read-only composer bar", () => {
 
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
-      transition_protocol: "completion-v2",
     })
 
     expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
@@ -207,7 +203,6 @@ describe("read-only composer bar", () => {
 
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
-      transition_protocol: "completion-v2",
     })
 
     const newChat = screen.getByRole("button", { name: "New chat" })
@@ -311,8 +306,16 @@ describe("read-only focus transfer", () => {
     fireEvent.click(newChat)
     expect(transport.sendHistoryNew).toHaveBeenCalled()
 
-    // Server completes the New chat: writable again, input restored.
+    // Server completes the New chat: writable again, input restored. The
+    // history owner also releases the correlated transition.
+    const requestId = vi.mocked(transport.sendHistoryNew).mock.calls[0]![1]!
     fireHistoryUpdate(transport, elementId, { active_id: null })
+    act(() => {
+      transport.fire(elementId, {
+        type: "history_transition_complete",
+        requestId,
+      })
+    })
 
     const restored = screen.getByRole("textbox", { name: "Chat message" })
     expect(document.activeElement).toBe(restored)
@@ -400,5 +403,177 @@ describe("read-only send guards", () => {
 
     expect(transport.sendInput).not.toHaveBeenCalled()
     expect(screen.queryByText("forged suggestion")).toBeNull()
+  })
+})
+
+describe("read-only composer copy for a selected cancelled exchange", () => {
+  const NOT_SENT_COPY =
+    "This message was not sent. Retry or edit it after the application is ready, or start a New chat."
+  const INTERRUPTED_COPY =
+    "This conversation was interrupted and can be viewed but not continued. Start a New chat to continue chatting."
+  const APP_RESTORE_COPY =
+    "This conversation can be viewed but not continued. Its saved application state couldn't be restored."
+
+  type ExchangeFacts = Extract<
+    ChatAction,
+    { type: "update_exchange_metadata" }
+  >["data"][number]
+
+  function renderSelectedExchange(
+    exchange: ExchangeFacts,
+    history: Partial<Extract<ChatAction, { type: "history_update" }>>,
+  ) {
+    const transport = createMockTransport()
+    const elementId = renderChat(transport)
+    act(() => {
+      transport.fire(elementId, {
+        type: "message",
+        message: {
+          role: "user",
+          segments: [{ content: "question", content_type: "markdown" }],
+        },
+      })
+      transport.fire(elementId, {
+        type: "update_exchange_metadata",
+        data: { 0: exchange },
+      })
+    })
+    fireHistoryUpdate(transport, elementId, {
+      active_read_only: true,
+      ...history,
+    })
+    return { transport, elementId }
+  }
+
+  const cancelled: ExchangeFacts = {
+    status: "cancelled",
+    retryable: false,
+    parent_editable: true,
+    preparation_failed: true,
+  }
+
+  function composerCopy() {
+    return screen.getByRole("status").textContent
+  }
+
+  it("says the response was cancelled when Retry/Edit is available", () => {
+    renderSelectedExchange(
+      { ...cancelled, retryable: true },
+      { active_can_resubmit: true },
+    )
+    expect(composerCopy()).toBe(
+      "This response was cancelled. Retry or edit your message, or start a New chat.",
+    )
+    expect(composerCopy()).not.toContain("not sent")
+    expect(screen.getByRole("button", { name: "Retry message" })).toBeVisible()
+    expect(screen.queryByText("This message was not sent.")).toBeNull()
+  })
+
+  it("says the response may still be stopping while the producer drains", () => {
+    renderSelectedExchange(cancelled, {})
+    expect(composerCopy()).toBe(
+      "This response was cancelled and may still be stopping. If the conversation can be continued, Retry and Edit will appear when it finishes. Otherwise, start a New chat.",
+    )
+    expect(composerCopy()).not.toContain("model context")
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull()
+  })
+
+  it("says it cannot be continued when no valid parent exists", () => {
+    renderSelectedExchange({ ...cancelled, parent_editable: false }, {})
+    expect(composerCopy()).toBe(
+      "This response was cancelled and can be viewed but not continued. Start a New chat to continue chatting.",
+    )
+    expect(composerCopy()).not.toContain("Retry")
+    expect(composerCopy()).not.toContain("model context")
+  })
+
+  it("treats an absent parent_editable flag as no promised recovery", () => {
+    const { parent_editable: _omit, ...legacy } = cancelled
+    renderSelectedExchange(legacy, {})
+    expect(composerCopy()).toContain("viewed but not continued")
+    expect(composerCopy()).not.toContain("stopping")
+  })
+
+  it("keeps not-sent copy for an error row that failed preparation", () => {
+    renderSelectedExchange(
+      {
+        status: "error",
+        retryable: true,
+        parent_editable: true,
+        preparation_failed: true,
+        error_message: "Message not sent.",
+      },
+      { active_can_resubmit: true },
+    )
+    expect(composerCopy()).toBe(NOT_SENT_COPY)
+    expect(screen.getByText("This message was not sent.")).toBeVisible()
+  })
+
+  it("keeps unavailable-model copy for an unreasoned non-cancelled row", () => {
+    renderSelectedExchange(
+      { status: "ok", retryable: false, parent_editable: true },
+      {},
+    )
+    expect(composerCopy()).toBe(READ_ONLY_COPY)
+  })
+
+  it("keeps unavailable-model copy for an unreasoned error row while draining", () => {
+    renderSelectedExchange(
+      {
+        status: "error",
+        retryable: false,
+        parent_editable: true,
+        preparation_failed: true,
+      },
+      {},
+    )
+    expect(composerCopy()).toBe(READ_ONLY_COPY)
+  })
+
+  it("keeps explicit reasons authoritative even on a cancelled row", () => {
+    renderSelectedExchange(cancelled, {
+      active_read_only_reason: "interrupted",
+    })
+    expect(composerCopy()).toBe(INTERRUPTED_COPY)
+    cleanup()
+    renderSelectedExchange(cancelled, {
+      active_read_only_reason: "app_restore_failed",
+    })
+    expect(composerCopy()).toBe(APP_RESTORE_COPY)
+    cleanup()
+    renderSelectedExchange(cancelled, {
+      active_read_only_reason: "model_unavailable",
+    })
+    expect(composerCopy()).toBe(READ_ONLY_COPY)
+  })
+
+  it("does not apply a stale earlier cancelled row once a later row is selected", () => {
+    const transport = createMockTransport()
+    const elementId = renderChat(transport)
+    act(() => {
+      transport.fire(elementId, {
+        type: "message",
+        message: {
+          role: "user",
+          segments: [{ content: "first", content_type: "markdown" }],
+        },
+      })
+      transport.fire(elementId, {
+        type: "message",
+        message: {
+          role: "user",
+          segments: [{ content: "second", content_type: "markdown" }],
+        },
+      })
+      transport.fire(elementId, {
+        type: "update_exchange_metadata",
+        data: {
+          0: cancelled,
+          1: { status: "ok", retryable: false, parent_editable: true },
+        },
+      })
+    })
+    fireHistoryUpdate(transport, elementId, { active_read_only: true })
+    expect(composerCopy()).toBe(READ_ONLY_COPY)
   })
 })

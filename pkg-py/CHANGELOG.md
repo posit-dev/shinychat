@@ -17,8 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Text file attachments now use the model provider's native document support when available. (#415)
 * Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
 * With conversation history enabled, a sent message stays in the (locked) message box until the app has accepted it, and only then moves into the chat. If the app rejects the message ("Message not sent"), it never appears in the chat, and your text and attachments are still in the message box, which becomes editable again. `Chat.update_user_input()` calls that change the message box while a message waits are applied after it is accepted, or discarded if it is not. (#453)
+* With conversation history enabled, a message you add with `Chat.append_message()` or `Chat.append_message_stream()` and `role="user"` now comes back after a reload or restore. It is saved as display content, never as a message the user sent, so it adds no model turn, does no provider work, never runs `@chat.history.on_save`, and cannot be edited or retried. A user-role message appended while a response is streaming stays display content of that exchange.
 
 ### Changes
+
+* `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. The default leaves the markup unchanged. Pass `history=False` when you write the chat loop yourself instead of using conversation history, so the message box isn't locked waiting for a history server. A server-side `Chat(history=False)` is unaffected. `Chat.history.enable()` requires a `client`: it raises `ValueError` without one, so for apps that don't use `client=`, use `history=False` instead of enabling history manually. This supersedes the 0.6.0 note that suggested wiring history up manually without a client.
 
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
@@ -33,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Streamed responses are saved after they finish, fail, or are cancelled. An abrupt server shutdown can still lose the unfinished question and answer. If a conversation was interrupted or its saved model or application state cannot be restored, you can browse saved messages read-only and start a new chat to continue. History errors now show a user-friendly message, with details reported to app authors as Python warnings. (#433, #437, #439)
 
 * If model state cannot be saved before sending a message, the message is not sent or resent automatically, and previous history is kept. Starting a new chat now works even if the current model state cannot be saved; previously, that failure could prevent the reset. The app receives a warning, and previously saved history is kept. (#433, #439)
+
+* When standalone generic UI (for example, an appended greeting or note) precedes the first typed message, that message's saved starting frame now captures the model context and application values at the moment you submit it, not the older values from before the UI. Retrying or editing the first message and restoring after a disconnect now use the values and model context the app actually had.
 
 * Failed or cancelled responses now show a Retry control immediately, without reopening the conversation. Read-only conversations do not show it. (#444)
 

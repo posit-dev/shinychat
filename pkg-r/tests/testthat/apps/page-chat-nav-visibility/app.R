@@ -28,6 +28,8 @@ nav_action_buttons <- function(ctor) {
 ui <- page_chat(
   title = "Nav visibility test",
   id = "chat",
+  # Hand-built loop, no history server: unlock the composer at startup.
+  history = FALSE,
   messages = "Welcome!",
   sidebar = chat_sidebar(
     div(id = "home-sidebar", "Home sidebar"),

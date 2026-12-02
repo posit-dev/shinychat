@@ -209,11 +209,12 @@ class ChatContainerElement extends HTMLElement {
     if (this.reactRoot) return
 
     const elementId = this.getAttribute("id") ?? ""
-    if (
-      this.getAttribute("data-shinychat-history-transition-protocol") ===
-      "completion-v2"
-    ) {
-      getHistoryStore(elementId).seedCompletionV2TransitionProtocol()
+    // A history-owning server is declared in markup so submissions hold
+    // for the server's answer even before the first `history_update`
+    // arrives (the server may be restoring a conversation, so `enabled`
+    // alone cannot decide that pre-init period).
+    if (this.hasAttribute("data-shinychat-history")) {
+      getHistoryStore(elementId).expectHistory()
     }
     const iconAssistant = this.getAttribute("icon-assistant") ?? undefined
     const iconSend = this.getAttribute("icon-send") ?? undefined

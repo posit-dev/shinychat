@@ -194,7 +194,6 @@ describe("shiny-chat-history custom element", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v2",
     })
     const host = await appendHistory("chat")
 

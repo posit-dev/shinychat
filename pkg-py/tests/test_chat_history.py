@@ -913,7 +913,6 @@ async def test_history_enabled_startup_advertises_completion_v2() -> None:
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
     assert chat.history._started is True
@@ -1170,7 +1169,7 @@ async def test_v2_initial_restore_preflight_failure_recovers(
     ]
     assert len(updates) == 1
     assert updates[0]["active_id"] is None
-    assert updates[0]["transition_protocol"] == "completion-v2"
+    assert "transition_protocol" not in updates[0]
     assert chat.history._initial_history_initialized
     notifier.assert_awaited_once_with(
         recovery_incomplete=False,
@@ -1852,7 +1851,7 @@ async def test_v2_initial_restore_preflight_cancellation_recovers_once() -> (
     updates = _history_updates(session)
     assert len(updates) == 1
     assert updates[0]["active_id"] is None
-    assert updates[0]["transition_protocol"] == "completion-v2"
+    assert "transition_protocol" not in updates[0]
     assert chat.history._initial_history_initialized
     # Cancellation keeps the generic message: no detail to attribute.
     notifier.assert_awaited_once_with(recovery_incomplete=False, detail=None)

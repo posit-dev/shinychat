@@ -5,13 +5,6 @@ import type {
 } from "../transport/types"
 import { uuid } from "../utils/uuid"
 
-type TransitionProtocol = "completion-v1" | "completion-v2"
-
-const completionTransitionProtocols: readonly TransitionProtocol[] = [
-  "completion-v1",
-  "completion-v2",
-]
-
 export interface HistorySnapshot {
   initialized: boolean
   enabled: boolean
@@ -27,7 +20,16 @@ export interface HistorySnapshot {
   canResubmit: boolean
   busy: boolean
   connected: boolean
-  transitionProtocol: TransitionProtocol | null
+  /**
+   * True while a server-side history owner takes each submission and
+   * answers with acceptance or rejection: the composer holds the user's
+   * input until the server responds. Seeded from the markup-time
+   * `data-shinychat-history` attribute before the first `history_update`
+   * (the server may be restoring a conversation, so `enabled` alone cannot
+   * decide); derived from `enabled` afterwards. `enabled: false` withdraws
+   * the signal and releases any pending hold.
+   */
+  holdsInputForServer: boolean
   historyTransitionPending: string | null
 }
 
@@ -47,7 +49,7 @@ const initialSnapshot: HistorySnapshot = Object.freeze({
   canResubmit: false,
   busy: false,
   connected: false,
-  transitionProtocol: null,
+  holdsInputForServer: false,
   historyTransitionPending: null,
 })
 
@@ -72,7 +74,7 @@ export class HistoryStore {
       const transport = this.activeTransport()
       if (!transport || this.isMutationBlocked()) return
       const requestId =
-        this.snapshot.activeId === null || !this.supportsCompletionProtocol()
+        this.snapshot.activeId === null || !this.hasHistoryOwner()
           ? undefined
           : this.beginTransition()
       if (requestId === undefined) {
@@ -90,8 +92,7 @@ export class HistoryStore {
       const transport = this.activeTransport()
       if (!transport || this.isMutationBlocked()) return
       const requestId =
-        conversationId === this.snapshot.activeId &&
-        this.supportsCompletionProtocol()
+        conversationId === this.snapshot.activeId && this.hasHistoryOwner()
           ? this.beginTransition()
           : undefined
       if (requestId === undefined) {
@@ -118,13 +119,17 @@ export class HistoryStore {
     this.publish({ ...this.snapshot, connected: transport !== null })
   }
 
-  seedCompletionV2TransitionProtocol(): void {
-    if (this.snapshot.initialized || this.snapshot.transitionProtocol !== null)
-      return
-    this.publish({
-      ...this.snapshot,
-      transitionProtocol: "completion-v2",
-    })
+  /**
+   * Seed the pre-initialization history-ownership signal from the
+   * markup-time `data-shinychat-history` attribute. Before the first
+   * `history_update` the store cannot know whether the server is
+   * restoring a conversation, so the attribute is the only signal that
+   * submissions must hold for the server's answer. The first
+   * `history_update` replaces the seed with `enabled`.
+   */
+  expectHistory(): void {
+    if (this.snapshot.initialized || this.snapshot.holdsInputForServer) return
+    this.publish({ ...this.snapshot, holdsInputForServer: true })
   }
 
   updateHistory({
@@ -134,7 +139,6 @@ export class HistoryStore {
     readOnly = false,
     readOnlyReason,
     canResubmit = false,
-    transitionProtocol,
   }: {
     enabled: boolean
     conversations: ConversationMeta[]
@@ -142,7 +146,6 @@ export class HistoryStore {
     readOnly?: boolean
     readOnlyReason?: ReadOnlyReason
     canResubmit?: boolean
-    transitionProtocol?: string
   }): void {
     const nextConversations = conversationsEqual(
       this.snapshot.conversations,
@@ -153,9 +156,14 @@ export class HistoryStore {
           conversations.map((conversation) => ({ ...conversation })),
         )
 
-    const normalizedProtocol = normalizeTransitionProtocol(transitionProtocol)
-    const protocolChanged =
-      normalizedProtocol !== this.snapshot.transitionProtocol
+    // After initialization, `enabled` decides ownership: `true` means a
+    // history owner is attached. Losing it (`enabled: false`) withdraws the
+    // hold and releases any pending transition, mirroring the old
+    // protocol-change release; a legacy server that never sends
+    // `history_update` keeps its seeded/absent signal.
+    const holdsInputForServer = enabled
+    const holdsChanged =
+      holdsInputForServer !== this.snapshot.holdsInputForServer
     this.publish({
       initialized: true,
       enabled,
@@ -166,8 +174,8 @@ export class HistoryStore {
       canResubmit,
       busy: this.snapshot.busy,
       connected: this.snapshot.connected,
-      transitionProtocol: normalizedProtocol,
-      historyTransitionPending: !protocolChanged
+      holdsInputForServer,
+      historyTransitionPending: !holdsChanged
         ? this.snapshot.historyTransitionPending
         : null,
     })
@@ -178,14 +186,12 @@ export class HistoryStore {
   }
 
   beginEditTransition(): string | null {
-    if (!this.supportsEditProjectionProtocol() || this.isMutationBlocked())
-      return null
+    if (!this.hasHistoryOwner() || this.isMutationBlocked()) return null
     return this.beginTransition()
   }
 
   beginNavigationTransition(): string | null {
-    if (!this.supportsEditProjectionProtocol() || this.isMutationBlocked())
-      return null
+    if (!this.hasHistoryOwner() || this.isMutationBlocked()) return null
     return this.beginTransition()
   }
 
@@ -225,12 +231,8 @@ export class HistoryStore {
     return this.snapshot.historyTransitionPending !== null
   }
 
-  private supportsCompletionProtocol(): boolean {
-    return this.snapshot.transitionProtocol !== null
-  }
-
-  private supportsEditProjectionProtocol(): boolean {
-    return this.snapshot.transitionProtocol === "completion-v2"
+  private hasHistoryOwner(): boolean {
+    return this.snapshot.holdsInputForServer
   }
 
   private beginTransition(): string {
@@ -381,17 +383,9 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
     a.canResubmit === b.canResubmit &&
     a.busy === b.busy &&
     a.connected === b.connected &&
-    a.transitionProtocol === b.transitionProtocol &&
+    a.holdsInputForServer === b.holdsInputForServer &&
     a.historyTransitionPending === b.historyTransitionPending
   )
-}
-
-function normalizeTransitionProtocol(
-  protocol: string | undefined,
-): TransitionProtocol | null {
-  return completionTransitionProtocols.includes(protocol as TransitionProtocol)
-    ? (protocol as TransitionProtocol)
-    : null
 }
 
 export function resetHistoryStoreRegistryForTests(): void {
@@ -401,6 +395,6 @@ export function resetHistoryStoreRegistryForTests(): void {
 export function isHistorySubmissionBlocked(snapshot: HistorySnapshot): boolean {
   return (
     snapshot.historyTransitionPending !== null ||
-    (snapshot.transitionProtocol === "completion-v2" && !snapshot.initialized)
+    (snapshot.holdsInputForServer && !snapshot.initialized)
   )
 }

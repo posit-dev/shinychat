@@ -263,7 +263,7 @@ describe("ChatInput", () => {
       })
     })
 
-    historyStore.seedCompletionV2TransitionProtocol()
+    historyStore.expectHistory()
     fireEvent.click(screen.getByRole("button", { name: "Send message" }))
 
     expect(dispatch).not.toHaveBeenCalled()
@@ -296,7 +296,7 @@ describe("ChatInput", () => {
     act(() => {
       ref.current?.setInputValue("draft")
     })
-    historyStore.seedCompletionV2TransitionProtocol()
+    historyStore.expectHistory()
 
     act(() => {
       ref.current?.setInputValue("/help topic details", { submit: true })
@@ -443,13 +443,12 @@ describe("ChatInput", () => {
         )
       })
 
-      function sendUnderProtocol(protocol?: "completion-v2") {
+      function sendWithHistory(historyEnabled: boolean) {
         const historyStore = new HistoryStore("lock-input")
         historyStore.updateHistory({
-          enabled: true,
+          enabled: historyEnabled,
           conversations: [],
           activeId: null,
-          transitionProtocol: protocol,
         })
         const ref = createRef<ChatInputHandle>()
         const view = renderChatInput({ historyStore }, ref)
@@ -459,8 +458,8 @@ describe("ChatInput", () => {
         return view
       }
 
-      it("asks for the lock on completion-v2 submissions", () => {
-        const { dispatch } = sendUnderProtocol("completion-v2")
+      it("asks for the lock when a history owner holds input for the server", () => {
+        const { dispatch } = sendWithHistory(true)
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "INPUT_SENT",
@@ -469,13 +468,12 @@ describe("ChatInput", () => {
         )
       })
 
-      it("retains interactive v2 submissions in the composer, not programmatic ones", () => {
+      it("retains interactive history-owned submissions in the composer, not programmatic ones", () => {
         const historyStore = new HistoryStore("retained-input")
         historyStore.updateHistory({
           enabled: true,
           conversations: [],
           activeId: null,
-          transitionProtocol: "completion-v2",
         })
         const ref = createRef<ChatInputHandle>()
         const { dispatch, editorEl } = renderChatInput({ historyStore }, ref)
@@ -504,7 +502,6 @@ describe("ChatInput", () => {
           enabled: true,
           conversations: [],
           activeId: null,
-          transitionProtocol: "completion-v2",
         })
         const ref = createRef<ChatInputHandle>()
         const { dispatch, editorEl } = renderChatInput(
@@ -528,8 +525,8 @@ describe("ChatInput", () => {
         expect(editorEl.textContent).toContain("help")
       })
 
-      it("does not ask for the lock without completion-v2", () => {
-        const { dispatch } = sendUnderProtocol()
+      it("does not ask for the lock without a history owner", () => {
+        const { dispatch } = sendWithHistory(false)
         expect(dispatch).toHaveBeenCalledWith(
           expect.objectContaining({
             type: "INPUT_SENT",

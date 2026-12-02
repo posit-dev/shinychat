@@ -57,6 +57,7 @@ from ._history_types import (
     VALUES_STATE_KEY,
     CapturedMessage,
     ConversationRecordV2,
+    ExchangeNode,
     StateEntry,
     TurnDict,
     new_conversation_record_v2,
@@ -84,6 +85,13 @@ def _warn_values_capture_failed(node_id: str, error: BaseException) -> None:
         "are any; otherwise the position may not be restorable.\n"
         f"{details}",
         stacklevel=3,
+    )
+
+
+def _has_children(record: ConversationRecordV2, node_id: str) -> bool:
+    # State inherits via parent_id even when the stored reverse link is missing.
+    return bool(record.nodes[node_id].children) or any(
+        node.parent_id == node_id for node in record.nodes.values()
     )
 
 
@@ -122,6 +130,12 @@ class _ExchangeRecorder:
         self._host = host
         self.record: ConversationRecordV2 | None = None
         self._stream_exchanges: dict[str, str] = {}
+        # The producing role of each open stream, keyed like
+        # ``_stream_exchanges``: ``stream_finished`` only receives the
+        # stream id, and the node alone cannot identify the role, because
+        # an out-of-band append can land after the stream shell in a
+        # pending node's messages.
+        self._stream_roles: dict[str, str] = {}
         self.lock = asyncio.Lock()
         # The one staged submission slot for the active record: the
         # controller stages, prepares, and then either admits or finishes
@@ -212,28 +226,10 @@ class _ExchangeRecorder:
     def _register_rewind_hook(self, name: str, hook: RewindHook) -> None:
         self._rewind_hooks[name] = hook
 
-    def _capture_system_prompt(
-        self,
-        context: CaptureContext,
-        *,
-        record: ConversationRecordV2 | None = None,
-    ) -> StateEntry | None:
-        record = self.record if record is None else record
-        assert record is not None
+    def _capture_system_prompt(self, _context: CaptureContext) -> StateEntry:
         prompt = self._host.adapter.get_system_prompt()
         if prompt is None:
             prompt = ""
-        # Preserve historical prompt inheritance before replacing the parent.
-        sparse_snapshot_entry(
-            record,
-            context.node_id,
-            SYSTEM_PROMPT_STATE_KEY,
-            prompt,
-            is_effective=lambda entry: (
-                entry is not None and entry.data is not None
-            ),
-            kind="system_prompt",
-        )
         return StateEntry(
             kind="system_prompt", version=1, mode="snapshot", data=prompt
         )
@@ -244,73 +240,31 @@ class _ExchangeRecorder:
         *,
         record: ConversationRecordV2 | None = None,
     ) -> StateEntry | None:
-        return self._capture_values_at(
-            context.node_id, strict=True, record=record
-        )
-
-    def _capture_values_at(
-        self,
-        node_id: str,
-        *,
-        strict: bool = False,
-        record: ConversationRecordV2 | None = None,
-    ) -> StateEntry | None:
-        """Run the ``on_save`` callbacks and sparsely record their values.
-
-        The callbacks receive a fresh dictionary and run inside
-        ``reactive.isolate()`` so callbacks can read reactive state without
-        taking dependencies. The first accepted input captures starting
-        values on the root; later inputs capture on the new exchange.
-        Values also capture at post-flush response settlement and explicit save.
-        Serializer-supported keys become JSON strings; collisions keep the
-        later dictionary entry. Non-finite floats are rejected. The JSON
-        round trip detaches the result from the callback's object.
-        Values treat every validated object -- including ``{}`` -- as
-        effective, so an empty object records an explicit value rather
-        than inheriting.
-
-        Recorder boundaries call this helper with ``strict=True`` so a
-        failure can discard the staged model/app pair. Automatic boundary
-        captures warn and retain the previously recorded state; an explicit
-        ``chat.history.save()`` propagates the error. A direct non-strict
-        call instead warns and returns a detached copy of this node's prior
-        entry, or ``None`` when it has none. Cancellation and fatal errors
-        propagate in both modes; store/model-state errors are not handled
-        here.
-        """
+        """Run ``on_save`` and serialize a detached, sparse values entry."""
         record = self.record if record is None else record
         assert record is not None
-        from shiny import reactive
-
-        try:
-            values: dict[str, Any] = {}
-            with reactive.isolate():
-                for callback in self._host._save_callbacks:
-                    callback(values)
-            data = canonical_values(values)
-        except Exception as error:
-            if strict:
-                raise
-            _warn_values_capture_failed(node_id, error)
-            previous = record.nodes[node_id].state.get(VALUES_STATE_KEY)
-            if previous is not None:
-                return previous.model_copy(deep=True)
-            return None
-
+        data = canonical_values(self._run_save_callbacks())
         return sparse_snapshot_entry(
             record,
-            node_id,
+            context.node_id,
             VALUES_STATE_KEY,
             data,
             is_effective=lambda entry: entry is not None,
             kind="values",
-            # A path without any entry resolves to {}: the default answers
-            # the previous-value fallback, the unchanged dedupe, and the
-            # child anchoring alike.
+            # A path without any entry resolves to {}.
             default_entry=StateEntry(
                 kind="values", version=1, mode="snapshot", data={}
             ),
         )
+
+    def _run_save_callbacks(self) -> dict[str, Any]:
+        from shiny import reactive
+
+        values: dict[str, Any] = {}
+        with reactive.isolate():
+            for callback in self._host._save_callbacks:
+                callback(values)
+        return values
 
     def _restore_system_prompt(self, context: StatePathContext) -> None:
         entry = latest_system_prompt(context.entries)
@@ -363,10 +317,7 @@ class _ExchangeRecorder:
         The prefix baseline is the parent node's effective recorded
         context on this branch, compared per turn as canonical JSON. An
         unchanged context records an empty delta; a rewrite or a
-        missing/incompatible baseline records a full snapshot. When the
-        capture changes the node's effective context, children without
-        their own snapshot are first pinned to their pre-capture
-        materialized context so existing descendants resolve unchanged.
+        missing/incompatible baseline records a full snapshot.
         """
         adapter = self._host.adapter
         turns, turn_canonicals = canonical_turns(adapter.get_turns_json())
@@ -374,22 +325,6 @@ class _ExchangeRecorder:
         assert record is not None
         kind = turn_entry_kind(adapter)
         node = record.nodes[context.node_id]
-
-        # The node's effective context before this capture, when its
-        # branch holds any recorded turn entries. An incompatible
-        # recorded context cannot be compared; treat it as changed so
-        # dependent children are still pinned (or the pin raises).
-        old_context = self._turns_path_context(record, context.node_id)
-        changed = False
-        if old_context.entries:
-            old_turns, old_unavailable = materialize_restore_turns(
-                old_context, adapter=adapter
-            )
-            if old_unavailable is None:
-                _, old_canonicals = canonical_turns(old_turns)
-                changed = old_canonicals != turn_canonicals
-            else:
-                changed = True
 
         # The baseline is the parent's effective context on this branch.
         baseline: list[dict[str, Any]] | None = None
@@ -410,88 +345,7 @@ class _ExchangeRecorder:
             if turn_canonicals[:prefix] == baseline_canonicals:
                 mode = "delta"
                 data = cast(JsonValue, turns[prefix:])
-        entry = StateEntry(kind=kind, version=1, mode=mode, data=data)
-
-        if changed or not old_context.entries:
-            self._pin_turn_dependents(
-                record,
-                context.node_id,
-                turns,
-                inherited_changed=changed,
-                kind=kind,
-                adapter=adapter,
-            )
-        return entry
-
-    def _pin_turn_dependents(
-        self,
-        record: ConversationRecordV2,
-        node_id: str,
-        turns: list[dict[str, Any]],
-        *,
-        inherited_changed: bool,
-        kind: Literal["chatlas", "turns"],
-        adapter: TurnsAdapter,
-    ) -> None:
-        """Pin descendants whose saved context a recapture would rewrite.
-
-        Each dependent child folds from ``node_id``'s new entry, so its
-        post-capture context is ``turns`` plus its own delta suffix. A
-        child holding a delta entry is pinned to its pre-capture
-        materialized context whenever that differs -- including when the
-        branch above it held no recorded entries at all, where its saved
-        delta previously folded from the chain start. An entryless
-        completed child is pinned only when the node's recorded effective
-        context changed (``inherited_changed``): a first capture
-        establishes, rather than rewrites, what it inherits. A pending
-        entryless child never gains invented model state. The walk
-        traverses every unpinned entryless node to reach captured descendants. Pinned
-        snapshots anchor everything below, so the walk stops at the first
-        entry-holding node on each path. A child whose saved context
-        cannot be materialized fails the capture rather than silently
-        losing preservation.
-        """
-        for child_id in record.nodes[node_id].children:
-            child = record.nodes[child_id]
-            child_entry = child.state.get(TURNS_STATE_KEY)
-            if child_entry is not None and child_entry.mode == "snapshot":
-                continue
-            if child_entry is None:
-                if child.status == "pending" or not inherited_changed:
-                    self._pin_turn_dependents(
-                        record,
-                        child_id,
-                        turns,
-                        inherited_changed=inherited_changed,
-                        kind=kind,
-                        adapter=adapter,
-                    )
-                    continue
-            child_context = self._turns_path_context(record, child_id)
-            saved_turns, unavailable = materialize_restore_turns(
-                child_context, adapter=adapter
-            )
-            if unavailable is not None:
-                raise ValueError(
-                    "Cannot replace a shared prefix without its model context."
-                )
-            if child_entry is not None:
-                # Pin only when the child's own saved context would
-                # actually change: unchanged recaptures convert nothing.
-                new_turns = [
-                    *turns,
-                    *cast(list[dict[str, Any]], child_entry.data),
-                ]
-                _, new_canonicals = canonical_turns(new_turns)
-                _, saved_canonicals = canonical_turns(saved_turns)
-                if new_canonicals == saved_canonicals:
-                    continue
-            child.state[TURNS_STATE_KEY] = StateEntry(
-                kind=kind,
-                version=1,
-                mode="snapshot",
-                data=cast(JsonValue, saved_turns),
-            )
+        return StateEntry(kind=kind, version=1, mode=mode, data=data)
 
     def _validate_model_state(self) -> None:
         try:
@@ -525,18 +379,14 @@ class _ExchangeRecorder:
         )
 
     @staticmethod
-    def _stage_state(record: ConversationRecordV2) -> ConversationRecordV2:
-        # Builtin captures replace entries or pin fresh entries on children;
-        # none mutate an existing payload. Copy every state map so turns,
-        # sparse prompts, and sparse app values can all stage their child pins.
-        return record.model_copy(
-            update={
-                "nodes": {
-                    key: node.model_copy(update={"state": dict(node.state)})
-                    for key, node in record.nodes.items()
-                }
-            }
-        )
+    def _state_capture_target(
+        record: ConversationRecordV2, node_id: str
+    ) -> ExchangeNode:
+        if _has_children(record, node_id):
+            raise AssertionError(
+                f"Cannot capture state on exchange {node_id!r} with children."
+            )
+        return record.nodes[node_id]
 
     async def capture_state_locked(
         self,
@@ -546,15 +396,15 @@ class _ExchangeRecorder:
         model_only: bool = False,
         app_only: bool = False,
         strict: bool = True,
+        record: ConversationRecordV2 | None = None,
     ) -> bool:
-        assert self.record is not None
+        record = self.record if record is None else record
+        assert record is not None
         if not self.continuation_allowed:
             return False
-        # Hooks may pin inherited entries on children as well as returning a
-        # frame. Run them against a detached staging tree, committing all state
-        # dictionaries together only after every required hook succeeds.
-        live = self.record
-        staged = self._stage_state(live)
+        node = self._state_capture_target(record, node_id)
+        # Hooks build fresh entries; commit the frame only after all succeed.
+        state = dict(node.state)
         context = CaptureContext(node_id=node_id, reason=reason)
         for name, hook in self._capture_hooks.items():
             is_model = name in (TURNS_STATE_KEY, SYSTEM_PROMPT_STATE_KEY)
@@ -563,11 +413,9 @@ class _ExchangeRecorder:
             builtin = self._builtin_capture(hook)
             try:
                 if builtin == TURNS_STATE_KEY:
-                    entry = self._capture_turns(context, record=staged)
-                elif builtin == SYSTEM_PROMPT_STATE_KEY:
-                    entry = self._capture_system_prompt(context, record=staged)
+                    entry = self._capture_turns(context, record=record)
                 elif builtin == VALUES_STATE_KEY:
-                    entry = self._capture_values(context, record=staged)
+                    entry = self._capture_values(context, record=record)
                 else:
                     entry = hook(context)
             except Exception as error:
@@ -580,19 +428,18 @@ class _ExchangeRecorder:
             if inspect.isawaitable(entry):
                 entry = await entry
             if entry is None:
-                staged.nodes[node_id].state.pop(name, None)
+                state.pop(name, None)
             else:
                 # Builtins already validate and detach their fresh payloads.
                 # Overrides/wrappers/custom hooks cannot borrow that trust.
-                staged.nodes[node_id].state[name] = (
+                state[name] = (
                     entry
                     if builtin is not None
                     else StateEntry.model_validate(
                         canonical_values(entry.model_dump(mode="python"))
                     )
                 )
-        for key, node in staged.nodes.items():
-            live.nodes[key].state = node.state
+        node.state = state
         return True
 
     async def _restore_turns(self, context: StatePathContext) -> None:
@@ -616,6 +463,7 @@ class _ExchangeRecorder:
         self.record = record
         self._source_isolated = source_isolated
         self._stream_exchanges.clear()
+        self._stream_roles.clear()
         self._active_id_published_for = None
         self._read_only = read_only
         self._read_only_reason = read_only_reason if read_only else None
@@ -718,6 +566,7 @@ class _ExchangeRecorder:
     def reset(self) -> None:
         self.record = None
         self._stream_exchanges.clear()
+        self._stream_roles.clear()
         self._staged_input = None
         self._active_id_published_for = None
         self._read_only = False
@@ -796,28 +645,25 @@ class _ExchangeRecorder:
             if published:
                 self._active_id_published_for = record
 
-    def _capture_app_state(self, *, strict: bool = False) -> bool:
+    def _capture_app_state(self) -> bool:
         """Capture the active exchange's values without partially changing state."""
         assert self.record is not None
         if not self.continuation_allowed:
             return False
-        live = self.record
-        staged = self._stage_state(live)
-        node_id = live.active_leaf
+        node_id = self.record.active_leaf
         assert node_id is not None
+        node = self._state_capture_target(self.record, node_id)
         try:
-            entry = self._capture_values_at(node_id, strict=True, record=staged)
-            if entry is None:
-                staged.nodes[node_id].state.pop(VALUES_STATE_KEY, None)
-            else:
-                staged.nodes[node_id].state[VALUES_STATE_KEY] = entry
+            entry = self._capture_values(
+                CaptureContext(node_id=node_id, reason="node_close")
+            )
         except Exception as error:
-            if strict:
-                raise
             _warn_values_capture_failed(node_id, error)
             return False
-        for key, node in staged.nodes.items():
-            live.nodes[key].state = node.state
+        if entry is None:
+            node.state.pop(VALUES_STATE_KEY, None)
+        else:
+            node.state[VALUES_STATE_KEY] = entry
         return True
 
     async def save_current(self) -> bool:
@@ -844,11 +690,17 @@ class _ExchangeRecorder:
                 return False
             # An empty draft root can be explicitly saved; unlike a streamed
             # inputless root it has no response in flight.
-        if not self.record.nodes[leaf].is_checkpoint:
+        node = self.record.nodes[leaf]
+        if not node.is_checkpoint:
             return False
-        await self.capture_state_locked(
-            leaf, "node_close", model_only=not strict
-        )
+        if not _has_children(self.record, leaf):
+            await self.capture_state_locked(
+                leaf, "node_close", model_only=not strict
+            )
+        elif strict:
+            # Explicit save still notifies the app, but persists this position
+            # as recorded rather than storing any live state on it.
+            self._run_save_callbacks()
         self._close_root_if_inactive()
         await self.persist_record_locked()
         return True
@@ -870,9 +722,9 @@ class _ExchangeRecorder:
             if node.is_checkpoint and self._requires_app_capture():
                 return False
             try:
-                reliable = (
-                    not self._requires_app_capture()
-                    or await self.capture_state_locked(
+                reliable = not self._requires_app_capture() or (
+                    not _has_children(self.record, leaf)
+                    and await self.capture_state_locked(
                         leaf, "node_close", app_only=True
                     )
                 )
@@ -1032,55 +884,76 @@ class _ExchangeRecorder:
                 title = fallback_title_from_text(message.content)
                 self.record = await self._new_record(title=title)
                 created = True
+            record = self.record
             is_first_input = not any(
-                node.input is not None for node in self.record.nodes.values()
+                node.input is not None for node in record.nodes.values()
             )
-            active_leaf = self.record.active_leaf
-            assert active_leaf is not None
+            start_id = record.active_leaf
+            assert start_id is not None
+            start = record.nodes[start_id]
+            path_ids = record.path_node_ids()
+            capture_on_child = _has_children(record, start_id)
             capture_start = (
                 is_first_input
-                and self.record.nodes[self.record.root_id].is_checkpoint
-                and self.record.root_id not in self._stream_exchanges.values()
+                and start.is_checkpoint
+                and start_id not in self._stream_exchanges.values()
             )
             try:
-                if capture_start:
-                    # First input defines the starting position. Capture model
-                    # and app state together, with one on_save invocation.
-                    root_had_saved_state = bool(
-                        self.record.nodes[self.record.root_id].state
+                if capture_on_child:
+                    # Opening the child first changes tree links and selection.
+                    # Keep those changes off the live tree until capture succeeds.
+                    nodes = dict(record.nodes)
+                    for node_id in path_ids:
+                        nodes[node_id] = nodes[node_id].model_copy()
+                    nodes[start_id].children = list(start.children)
+                    staged = record.model_copy(update={"nodes": nodes})
+                    staged.open_exchange(exchange_id, message)
+                    await self.capture_state_locked(
+                        exchange_id,
+                        "node_close",
+                        model_only=not capture_start,
+                        strict=not capture_start,
+                        record=staged,
                     )
+                    record.nodes = staged.nodes
+                    record.active_leaf = staged.active_leaf
+                    record.next_node_seq = staged.next_node_seq
+                    record.updated_at = staged.updated_at
+                elif capture_start:
+                    # Capture model and app state together with one on_save.
                     captured = await self.capture_state_locked(
-                        self.record.root_id, "root_close", strict=False
+                        start_id,
+                        "root_close"
+                        if start_id == record.root_id
+                        else "node_close",
+                        strict=False,
                     )
                     self._close_root_if_inactive()
-                    if not captured and not root_had_saved_state:
-                        # The first-input capture failed and this root never
-                        # held a saved frame (no explicit chat.history.save()
-                        # preceded the first input). Its empty state can
-                        # never restore the live client, so finish it
-                        # invalid: it must not serve as a rewind destination
-                        # for editing/retrying message 1. A root that already
-                        # holds a manually saved frame keeps that valid pair.
-                        self.record.nodes[
-                            self.record.root_id
-                        ].checkpoint = "invalid"
-                elif not self.record.nodes[active_leaf].is_checkpoint:
-                    # Validate admission without promoting an unresolved
-                    # predecessor into a model checkpoint.
+                    if not captured and not start.state:
+                        # No saved starting frame: this position cannot serve
+                        # as a rewind destination for editing/retrying input 1.
+                        start.checkpoint = "invalid"
+                elif not start.is_checkpoint:
+                    # Validate admission without promoting an unresolved predecessor.
                     self._validate_model_state()
                 else:
                     await self.capture_state_locked(
-                        active_leaf, "node_close", model_only=True
+                        start_id, "node_close", model_only=True
                     )
             except BaseException:
                 if created:
                     self.record = None
                 raise
-            for node_id in self.record.path_node_ids():
-                node = self.record.nodes[node_id]
+            # Interior first-input capture didn't recapture the starting
+            # checkpoint, but an eligible draft root can still be closed.
+            if capture_start and capture_on_child:
+                self._close_root_if_inactive()
+            for node_id in path_ids:
+                node = record.nodes[node_id]
                 if node.checkpoint_state == "candidate":
                     node.checkpoint = "invalid"
-            self.record.open_exchange(exchange_id, message)
+            if not capture_on_child:
+                record.open_exchange(exchange_id, message)
             if not capture_start:
                 self._capture_app_state()
             commit()
@@ -1098,25 +971,21 @@ class _ExchangeRecorder:
 
         The staged node already records the input under its valid parent
         and is the active leaf, so there is no ``open_exchange``: the
-        parent closes (the required post-restore model capture, whose
-        failure attaches to the staged node), unresolved predecessors on
-        the parent prefix stay unpromoted, the automatic app-value capture
-        runs once, and only then does the transcript commit and the record
-        persist. The accepted-input signal fires after this returns,
+        post-restore model capture must succeed on the staged node before
+        app-value capture and the transcript commit. Unresolved predecessors
+        on the parent prefix stay unpromoted. The accepted-input signal
+        fires after the record persists and this returns,
         exactly as for an ordinary submission.
         """
         record = self.record
         assert record is not None
-        node = record.nodes.get(exchange_id)
-        if node is None or record.active_leaf != exchange_id:
+        if exchange_id not in record.nodes or record.active_leaf != exchange_id:
             raise RuntimeError(
                 f"Staged exchange {exchange_id!r} is not the active submission."
             )
-        parent_id = node.parent_id
-        if parent_id is not None:
-            await self.capture_state_locked(
-                parent_id, "node_close", model_only=True
-            )
+        await self.capture_state_locked(
+            exchange_id, "node_close", model_only=True
+        )
         for path_id in record.path_node_ids():
             if path_id == exchange_id:
                 continue
@@ -1156,12 +1025,16 @@ class _ExchangeRecorder:
             if not self.continuation_allowed:
                 return
             if (
-                entry.message.role == "assistant"
+                entry.message.role in ("assistant", "user")
                 and self.record is not None
                 and exchange_id in self.record.nodes
                 and self.record.nodes[exchange_id].status != "pending"
             ):
-                # Independent responses must not reopen a coherent checkpoint.
+                # Independent content must not reopen a coherent checkpoint.
+                # A concluded exchange — including the id the chat client
+                # still attributes later appends and streams to — is never
+                # the home for standalone content: assistant responses and
+                # programmatic user UI alike go to a new inputless position.
                 exchange_id = None
             previous_leaf = (
                 self.record.active_leaf if self.record is not None else None
@@ -1181,7 +1054,12 @@ class _ExchangeRecorder:
                 entry.message, icon=entry.icon
             )
             if stream_id is None:
-                if entry.message.role == "assistant":
+                target_node = self.record.nodes[target]
+                is_assistant = entry.message.role == "assistant"
+                has_children = is_assistant and _has_children(
+                    self.record, target
+                )
+                if is_assistant and not has_children:
                     try:
                         await self.capture_state_locked(
                             target, "node_close", model_only=True
@@ -1194,13 +1072,25 @@ class _ExchangeRecorder:
                         self.record.nodes[target].checkpoint = "invalid"
                         raise
                 self.record.append_message(target, captured)
-                if (
-                    entry.message.role == "assistant"
-                    and not self._requires_app_capture()
-                ):
-                    self.record.nodes[target].checkpoint = "valid"
+                if is_assistant:
+                    if has_children:
+                        # A late response still belongs to its opening node,
+                        # but cannot establish a new checkpoint there.
+                        target_node.checkpoint = "invalid"
+                    elif not self._requires_app_capture():
+                        target_node.checkpoint = "valid"
+                elif target_node.input is None:
+                    # A complete user-role append on an inputless position
+                    # (the fresh record's root or an inputless child) is
+                    # standalone programmatic UI. It owns no model turn and
+                    # no capture, so it finalizes itself with the state it
+                    # inherits from its ancestors. A pending ordinary
+                    # exchange keeps waiting for its real response.
+                    target_node.status = "ok"
+                    target_node.checkpoint = "valid"
             else:
                 self._stream_exchanges[stream_id] = target
+                self._stream_roles[stream_id] = entry.message.role
                 self.record.append_stream_message(target, captured)
             if stream_id is None or (
                 target != self.record.root_id
@@ -1244,17 +1134,37 @@ class _ExchangeRecorder:
                 exchange_id = self._stream_exchanges.get(stream_id)
                 if exchange_id is None or self.record is None:
                     return
+                if self._stream_roles.get(stream_id) == "user":
+                    # A user-role stream is programmatic UI, not a provider
+                    # response: it never runs the assistant-only capture or
+                    # on_save, and a pending ordinary exchange keeps
+                    # waiting for its real response as the only settler. An
+                    # inputless position finalizes as generic UI, so only
+                    # the terminal content that already reached the node
+                    # persists as a durable message.
+                    if self.record.nodes[exchange_id].input is None:
+                        self.record.finish_exchange(exchange_id, status, error)
+                        if status == "ok":
+                            self.record.nodes[exchange_id].checkpoint = "valid"
+                    await self.persist_record_locked()
+                    return
+                node = self.record.nodes[exchange_id]
+                has_children = _has_children(self.record, exchange_id)
                 try:
-                    await self.capture_state_locked(
-                        exchange_id, "stream_finish", model_only=True
-                    )
+                    if not has_children:
+                        await self.capture_state_locked(
+                            exchange_id, "stream_finish", model_only=True
+                        )
                 except BaseException:
                     self.record.finish_exchange(exchange_id, status, error)
-                    self.record.nodes[exchange_id].checkpoint = "invalid"
+                    node.checkpoint = "invalid"
                     raise
                 self.record.finish_exchange(exchange_id, status, error)
-                if self.record.nodes[exchange_id].checkpoint_state != "invalid":
-                    self.record.nodes[exchange_id].checkpoint = (
+                if has_children:
+                    # A late finish records the outcome, not a new frame.
+                    node.checkpoint = "invalid"
+                elif node.checkpoint_state != "invalid":
+                    node.checkpoint = (
                         "candidate" if self._requires_app_capture() else "valid"
                     )
                 await self.persist_record_locked()
@@ -1262,3 +1172,4 @@ class _ExchangeRecorder:
             # The provider stream has ended even if capture or persistence
             # fails. Durability retries operate on the record, not this map.
             self._stream_exchanges.pop(stream_id, None)
+            self._stream_roles.pop(stream_id, None)

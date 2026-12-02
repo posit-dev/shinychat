@@ -251,6 +251,7 @@ export type UIAction =
   | { type: "TRUNCATE_MESSAGES"; index: number }
   | { type: "greeting_dismissed" }
   | { type: "greeting_settle"; restored: boolean }
+  | { type: "history_withdrawn" }
   | { type: "CANCEL_REQUESTED" }
 
 export type AnyAction = ChatAction | UIAction
@@ -1494,6 +1495,27 @@ export function chatReducer(state: ChatState, action: AnyAction): ChatState {
             ? action.active_read_only_reason
             : undefined,
         },
+      }
+    }
+
+    case "history_withdrawn": {
+      // The server turned history off (`history_update` with enabled:
+      // false) while the user is still looking at a transcript. Branch
+      // navigation goes away with it, so a leftover "2 / 3" switcher would
+      // point at branches nothing can switch to. `siblings` exists only to
+      // drive that switcher, so clear it.
+      //
+      // Keep `exchange`: it records what happened to a message's content
+      // (not sent, errored), which stays true and useful without history.
+      // Edit/Retry are already hidden while history is disabled, so there
+      // is nothing else to undo here. Read-only conversations keep history
+      // enabled and never reach this case.
+      if (!state.messages.some((msg) => msg.siblings)) return state
+      return {
+        ...state,
+        messages: state.messages.map((msg) =>
+          msg.siblings ? { ...msg, siblings: undefined } : msg,
+        ),
       }
     }
 
