@@ -231,6 +231,18 @@ content_from_attachment <- function(att) {
 }
 
 
+filter_wire_attachments <- function(attachments) {
+  if (is.null(attachments)) {
+    return(NULL)
+  }
+  lapply(attachments, function(attachment) {
+    attachment[intersect(
+      c("mime", "data_url", "name", "size"),
+      names(attachment)
+    )]
+  })
+}
+
 # Shape the value exposed on `input$<id>_user_input`. The wire shape encodes the
 # upload mode, so the return type is predictable per mode:
 #   * disabled -> a bare string (the historical string-valued input).
@@ -239,27 +251,48 @@ content_from_attachment <- function(att) {
 #     even when no files are attached.
 # This is what the registered "shinychat.userInput" handler returns.
 user_input_contents <- function(value, session = NULL, name = NULL) {
-  if (is.null(value)) {
-    return(NULL)
+  input_id <- sub(":.*$", "", name %||% "")
+  chat_id <- sub("_user_input$", "", input_id)
+  owner <- resolve_history_owner(session, chat_id)
+  attachments <- NULL
+  decode <- function() {
+    text <- value[["text"]] %||% ""
+    attachments <<- filter_wire_attachments(value[["attachments"]])
+    validate_attachments(attachments)
+    contents <- contents_from_attachments(attachments)
+    if (nzchar(text)) {
+      contents <- c(list(text), contents)
+    }
+    contents
   }
-  if (is.character(value)) {
-    return(value)
+
+  if (inherits(owner, "HistoryOwnerV2") && owner$correlated_input) {
+    # Refusal reaches Shiny as NULL, so the native submit observer does not run.
+    contents <- owner$admit_wire_input(value, function() {
+      if (!rlang::is_string(value[["text"]] %||% "")) {
+        rlang::abort("Invalid chat input text.")
+      }
+      contents <- decode()
+      if (!length(contents)) {
+        rlang::abort("Empty chat input.")
+      }
+      contents
+    })
+    if (is.null(contents)) {
+      return(NULL)
+    }
+  } else {
+    if (is.null(value) || is.character(value)) {
+      return(value)
+    }
+    contents <- decode()
   }
-  text <- value[["text"]] %||% ""
-  attachments <- value[["attachments"]]
-  validate_attachments(attachments)
   if (!is.null(session) && !is.null(name)) {
-    input_id <- sub(":.*$", "", name)
-    chat_id <- sub("_user_input$", "", input_id)
     set_session_chat_bookmark_info(
       session,
       paste0(chat_id, ".pending-attachments"),
       attachments
     )
-  }
-  contents <- contents_from_attachments(attachments)
-  if (nzchar(text)) {
-    contents <- c(list(text), contents)
   }
   contents
 }

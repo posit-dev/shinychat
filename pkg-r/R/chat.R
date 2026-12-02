@@ -961,6 +961,13 @@ chat_append <- function(
   check_active_session(session)
   role <- match.arg(role)
 
+  owner <- resolve_history_owner(session, id)
+  if (inherits(owner, "HistoryOwnerV2")) {
+    display <- owner$append_slash_display(response, role, icon)
+    if (!is.null(display)) {
+      return(display)
+    }
+  }
   stream <- as_generator(response)
   chat_append_stream(id, stream, role = role, icon = icon, session = session)
 }
@@ -1426,7 +1433,18 @@ chat_append_message <- function(
   session = getDefaultReactiveDomain()
 ) {
   check_active_session(session)
+  emit_chat_message(id, msg, chunk, operation, icon, session)
+  invisible(NULL)
+}
 
+emit_chat_message <- function(
+  id,
+  msg,
+  chunk = TRUE,
+  operation = c("append", "replace"),
+  icon = NULL,
+  session
+) {
   if (!is.list(msg)) {
     rlang::abort("`msg` must be a named list with 'role' and 'content' fields")
   }
@@ -1547,6 +1565,7 @@ chat_append_message <- function(
         html_deps = all_block_deps,
         session = session
       )
+      return(invisible(message_payload))
     }
 
     invisible(NULL)
@@ -1629,6 +1648,7 @@ chat_append_message <- function(
       html_deps = html_deps,
       session = session
     )
+    return(invisible(message_payload))
   }
 
   invisible(NULL)
@@ -1669,7 +1689,8 @@ chat_append_stream <- function(
   stream,
   role = "assistant",
   icon = NULL,
-  session = getDefaultReactiveDomain()
+  session = getDefaultReactiveDomain(),
+  ownership = NULL
 ) {
   # `chat_append_stream_impl()` is a coroutine, so everything ahead of its
   # first `await` runs eagerly. A stream that fails before it yields anything
@@ -1678,11 +1699,18 @@ chat_append_stream <- function(
   # synchronous generator that performs the request on its first advance, so
   # this is the shape of every turn a provider rejects outright.
   result <- tryCatch(
-    chat_append_stream_impl(id, stream, role, icon, session),
+    chat_append_stream_impl(id, stream, role, icon, session, ownership),
     error = function(cnd) promises::promise_reject(cnd)
   )
-  result <- chat_update_bookmark(id, result, session = session)
-  result <- chat_history_on_response(id, result, session = session)
+  if (is.null(ownership)) {
+    result <- chat_update_bookmark(id, result, session = session)
+  }
+  result <- chat_history_on_response(
+    id,
+    result,
+    session = session,
+    ownership = ownership
+  )
   # Handle erroneous result...
   result <- promises::catch(result, function(reason) {
     # ...but rethrow the error as a silent error, so the caller can also handle
@@ -1692,6 +1720,9 @@ chat_append_stream <- function(
   })
 
   promises::catch(result, function(reason) {
+    if (!is.null(ownership) && !ownership$current()) {
+      return(invisible())
+    }
     chat_append_message(
       id,
       list(
@@ -1702,6 +1733,17 @@ chat_append_stream <- function(
       operation = "append",
       session = session
     )
+    if (!is.null(ownership)) {
+      ownership$set_open(FALSE)
+      tryCatch(
+        ownership$owner$on_response_error(
+          sanitized_error_message(reason),
+          sanitized_chat_error(reason),
+          ownership = ownership
+        ),
+        error = function(e) notify_error("Could not save conversation", e)
+      )
+    }
     rlang::warn(
       sprintf(
         "ERROR: An error occurred in `chat_append_stream(id=\"%s\")`",
@@ -1728,9 +1770,13 @@ rlang::on_load(
     stream,
     role = "assistant",
     icon = NULL,
-    session = shiny::getDefaultReactiveDomain()
+    session = shiny::getDefaultReactiveDomain(),
+    ownership = NULL
   ) {
     chat_append_ <- function(content, chunk = TRUE, ...) {
+      if (!is.null(ownership) && !ownership$current()) {
+        return(invisible())
+      }
       chat_append_message(
         id,
         msg = list(role = role, content = content),
@@ -1742,12 +1788,18 @@ rlang::on_load(
     }
 
     chat_append_("", chunk = "start", icon = icon)
+    if (!is.null(ownership) && ownership$current()) {
+      ownership$set_open(TRUE)
+    }
 
     res <- fastmap::fastqueue(200)
 
     for (msg in stream) {
       if (promises::is.promising(msg)) {
         msg <- await(msg)
+      }
+      if (!is.null(ownership) && !ownership$current()) {
+        return(NULL)
       }
       if (coro::is_exhausted(msg)) {
         break
@@ -1761,6 +1813,9 @@ rlang::on_load(
     }
 
     chat_append_("", chunk = "end")
+    if (!is.null(ownership)) {
+      ownership$set_open(FALSE)
+    }
 
     res <- res$as_list()
     if (every(res, is.character)) {

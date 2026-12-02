@@ -373,7 +373,11 @@ HistoryController <- R6::R6Class(
     get_record = function(partition, id) {
       record <- private$store$get(partition, id)
       if (!is.null(record)) {
-        check_schema_version(record$schema_version)
+        if (check_schema_version(record$schema_version) != 1L) {
+          rlang::abort(
+            "The v1 history controller cannot restore a v2 conversation."
+          )
+        }
       }
       record
     },
@@ -779,7 +783,8 @@ history_options <- function(
 #'   functions here. Receives the `values` list captured by `on_save`. Multiple
 #'   callbacks may be registered; they are called in registration order. In
 #'   `restore_mode = "bookmark"`, this callback also runs while Shiny restores
-#'   native bookmarked inputs.
+#'   native bookmarked inputs. Saved values are never migrated, so callbacks
+#'   must handle missing or renamed keys (for example, `values$key %||% default`).
 #' @param options A [history_options()] object controlling storage, identity,
 #'   titling, and restore behaviour.
 #' @param restore_ui Whether to render the active conversation into the chat
@@ -1225,20 +1230,31 @@ chat_enable_history <- function(
 chat_history_on_response <- function(
   id,
   stream_promise,
-  session = shiny::getDefaultReactiveDomain()
+  session = shiny::getDefaultReactiveDomain(),
+  ownership = NULL
 ) {
-  controller <- get_session_chat_bookmark_info(
-    session,
-    paste0(id, ".history-controller")
-  )
-  if (is.null(controller)) {
+  owner <- if (is.null(ownership)) {
+    resolve_history_owner(session, id)
+  } else {
+    ownership$owner
+  }
+  if (
+    is.null(owner) || (inherits(owner, "HistoryOwnerV2") && is.null(ownership))
+  ) {
     return(stream_promise)
   }
 
   promises::then(stream_promise, function(value) {
-    if (!controller$is_replaying) {
+    if (!is.null(ownership) && !ownership$current()) {
+      return(value)
+    }
+    if (!owner$is_replaying) {
       tryCatch(
         {
+          if (!is.null(ownership)) {
+            owner$on_response(ownership)
+            return(value)
+          }
           attachments <- get_session_chat_bookmark_info(
             session,
             paste0(id, ".pending-attachments")
@@ -1248,11 +1264,11 @@ chat_history_on_response <- function(
             paste0(id, ".pending-attachments"),
             NULL
           )
-          turns <- get_turns_recorded(controller$get_client())
+          turns <- get_turns_recorded(owner$get_client())
           if (is.null(attachments)) {
-            controller$on_response(turns)
+            owner$on_response(turns)
           } else {
-            controller$on_response(turns, attachments = attachments)
+            owner$on_response(turns, attachments = attachments)
           }
         },
         error = function(e) {

@@ -501,7 +501,7 @@ test_that("chat_append_message() non-streaming message carries inline mixed segm
     class = c("shinychat_tool_result", "shinychat_block")
   )
 
-  chat_append_message(
+  result <- withVisible(chat_append_message(
     "chat",
     list(
       role = "assistant",
@@ -509,7 +509,8 @@ test_that("chat_append_message() non-streaming message carries inline mixed segm
     ),
     chunk = FALSE,
     session = session
-  )
+  ))
+  expect_identical(result, list(value = NULL, visible = FALSE))
 
   expect_length(captured, 1)
   msg <- captured[[1]]$action

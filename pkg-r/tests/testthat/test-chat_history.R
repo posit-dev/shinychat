@@ -474,8 +474,15 @@ test_that("rename between the first and second response blocks auto-titling", {
   )
   ctrl$partition <- conversation_partition("chat", "test-user")
 
+  captures <- 0L
+  ctrl$add_save_callback(function(values) {
+    captures <<- captures + 1L
+    values
+  })
   ctrl$on_response(make_turns("Hi", "Hello"))
+  expect_identical(captures, 1L)
   ctrl$rename(ctrl$record$id, "My Title")
+  expect_identical(captures, 1L)
 
   turns <- c(make_turns("Hi", "Hello"), make_turns("More", "Sure"))
   ctrl$on_response(turns)
@@ -527,8 +534,15 @@ test_that("titling fires on the second response across sessions", {
   )
 
   turns <- c(make_turns("Hi", "Hello"), make_turns("More", "Sure"))
+  captures <- 0L
+  ctrl2$add_save_callback(function(values) {
+    captures <<- captures + 1L
+    values
+  })
   ctrl2$on_response(turns)
+  expect_identical(captures, 1L)
   wait_for_history_title(ctrl2, "Generated Title", "llm")
+  expect_identical(captures, 1L)
 
   expect_equal(ctrl2$record$title, "Generated Title")
   expect_equal(ctrl2$record$title_source, "llm")

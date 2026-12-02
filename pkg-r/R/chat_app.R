@@ -470,16 +470,36 @@ chat_server <- function(
   }
 
   append_stream_task <- shiny::ExtendedTask$new(
-    function(client, ui_id, user_input, controller = NULL) {
-      stream <- client$stream_async(
-        !!!user_input,
-        stream = "content",
-        controller = controller
+    function(client, ui_id, user_input, controller, session, ownership) {
+      if (!is.null(ownership) && !ownership$current()) {
+        return(promises::promise_resolve(NULL))
+      }
+      stream <- tryCatch(
+        client$stream_async(
+          !!!user_input,
+          stream = "content",
+          controller = controller
+        ),
+        error = function(e) {
+          if (is.null(ownership)) {
+            stop(e)
+          }
+          as_generator(promises::promise_reject(e))
+        }
       )
 
       p <- promises::promise_resolve(stream)
       promises::then(p, function(stream) {
-        chat_append(ui_id, stream)
+        if (is.null(ownership)) {
+          chat_append(ui_id, stream, session = session)
+        } else if (ownership$current()) {
+          chat_append_stream(
+            ui_id,
+            as_generator(stream),
+            session = session,
+            ownership = ownership
+          )
+        }
       })
     }
   )
@@ -541,6 +561,12 @@ chat_server <- function(
       new_client$set_tools(client$get_tools())
     }
     client <<- new_client
+
+    owner <- resolve_history_owner(session, id)
+    if (inherits(owner, "HistoryOwnerV2")) {
+      owner$replace_client(new_client, sync)
+      return(invisible())
+    }
 
     config <- if (isTRUE(history)) history_options() else history
 
@@ -617,6 +643,16 @@ chat_server <- function(
   set_client <- function(new_client, sync = TRUE) {
     check_ellmer_chat(new_client)
 
+    owner <- resolve_history_owner(session, id)
+    if (inherits(owner, "HistoryOwnerV2")) {
+      force(sync)
+      if (
+        owner$defer_slash_client_swap(function() swap_client(new_client, sync))
+      ) {
+        return(invisible())
+      }
+    }
+
     if (append_stream_task$status() == "running") {
       pending_swap(list(client = new_client, sync = sync))
       return(invisible())
@@ -660,11 +696,28 @@ chat_server <- function(
         )
       }
 
+      owner <- resolve_history_owner(session, id)
+      ownership <- NULL
+      if (inherits(owner, "HistoryOwnerV2")) {
+        ownership <- owner$bind_stream(client)
+        if (is.null(ownership)) {
+          if (!owner$correlated_input) {
+            send_chat_action(
+              id,
+              list(type = "remove_loading"),
+              session = session
+            )
+          }
+          return()
+        }
+      }
       append_stream_task$invoke(
         client,
         id,
         user_input,
-        controller = ctrl
+        controller = ctrl,
+        session = session,
+        ownership = ownership
       )
     }
   )
@@ -673,6 +726,10 @@ chat_server <- function(
     session$input[[paste0(id, "_cancel")]],
     label = "on_chat_cancel",
     {
+      owner <- resolve_history_owner(session, id)
+      if (inherits(owner, "HistoryOwnerV2")) {
+        owner$cancel_stream()
+      }
       ctrl$cancel()
     }
   )
@@ -714,6 +771,17 @@ chat_server <- function(
   }
 
   chat_append_mod <- function(response, role = "assistant", icon = NULL) {
+    owner <- resolve_history_owner(session, id)
+    if (
+      inherits(owner, "HistoryOwnerV2") &&
+        identical(role, "assistant") &&
+        inherits(response, "coro_generator_instance")
+    ) {
+      ownership <- owner$bind_stream(client, source = "slash")
+      if (!is.null(ownership)) {
+        return(chat_append_stream(id, response, role, icon, session, ownership))
+      }
+    }
     chat_append(id, response, role = role, icon = icon, session = session)
   }
 
@@ -750,7 +818,16 @@ chat_server <- function(
       NULL
     }
 
-    if (!is.null(hist_ctrl)) {
+    owner <- resolve_history_owner(session, id)
+    if (inherits(owner, "HistoryOwnerV2")) {
+      if (is.null(owner$record) && !length(client$get_turns())) {
+        shiny::observeEvent(
+          session$input[[paste0(id, "_greeting_requested")]],
+          resolve_greeting_mod(),
+          once = TRUE
+        )
+      }
+    } else if (!is.null(hist_ctrl)) {
       # Defer to history's own restore-decision instead of racing the
       # client's independent `_greeting_requested` request.
       hist_ctrl$on_settled <- function(restored) {
@@ -794,11 +871,42 @@ chat_server <- function(
     label = "on_chat_slash_command",
     {
       data <- session$input[[paste0(id, "_slash_command")]]
-      reg <- isolate(slash_commands())[[data$command]]
-      if (!is.null(reg) && is.function(reg$handler)) {
+      echoed <- FALSE
+      owner <- resolve_history_owner(session, id)
+      if (inherits(owner, "HistoryOwnerV2") && owner$correlated_input) {
+        if (!is.list(data)) {
+          return()
+        }
+        commands <- isolate(slash_commands())
+        command <- data[["command"]]
+        reg <- if (rlang::is_string(command)) commands[[command]]
+        if (isTRUE(data[["echo"]])) {
+          admitted <- owner$admit_wire_input(
+            data,
+            function() {
+              user_text <- data[["userText"]] %||% ""
+              if (is.null(reg) || !rlang::is_string(user_text)) {
+                rlang::abort("Invalid echoed slash command.")
+              }
+              trimws(paste0("/", command, " ", user_text), which = "right")
+            },
+            source = "slash"
+          )
+          if (is.null(admitted)) {
+            return()
+          }
+          echoed <- TRUE
+        }
+      } else {
+        reg <- isolate(slash_commands())[[data$command]]
+      }
+      invoke <- function() {
+        if (is.null(reg) || !is.function(reg$handler)) {
+          return(list())
+        }
         tryCatch(
-          {
-            if (isTRUE(reg$takes_args)) {
+          list(
+            value = if (isTRUE(reg$takes_args)) {
               user_text <- data$userText %||% ""
               content <- ContentSlashCommand(
                 command = data$command,
@@ -819,18 +927,24 @@ chat_server <- function(
             } else {
               reg$handler()
             }
-          },
-          error = function(e) {
-            shiny::showNotification(
-              sanitized_error_message(e),
-              type = "error",
-              duration = NULL
-            )
-            rlang::warn(
-              sprintf("Error in slash command '/%s'", data$command),
-              parent = e
-            )
-          }
+          ),
+          error = function(e) list(error = e)
+        )
+      }
+      handler_error <- if (echoed) {
+        owner$dispatch_slash(invoke)
+      } else {
+        invoke()$error
+      }
+      if (!is.null(handler_error)) {
+        shiny::showNotification(
+          sanitized_error_message(handler_error),
+          type = "error",
+          duration = NULL
+        )
+        rlang::warn(
+          sprintf("Error in slash command '/%s'", data$command),
+          parent = handler_error
         )
       }
       send_chat_action(
@@ -924,7 +1038,14 @@ chat_server <- function(
     client_history <- arg_match(client_history)
 
     hist_ctrl <- history_controller()
-    if (!is.null(hist_ctrl)) {
+    owner <- resolve_history_owner(session, id)
+    record <- if (inherits(owner, "HistoryOwnerV2")) owner$record
+    if (
+      !is.null(hist_ctrl) ||
+        (!is.null(record) &&
+          (owner$has_live_slash() ||
+            !identical(record@nodes[[record@active_leaf]]@status, "pending")))
+    ) {
       cli::cli_abort(
         "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."
       )
@@ -967,6 +1088,12 @@ chat_server <- function(
       turns <- client$get_turns()
       turns <- c(turns, as_ellmer_turns(messages))
       client$set_turns(turns)
+    }
+
+    if (client_history %in% c("clear", "set")) {
+      if (inherits(owner, "HistoryOwnerV2")) {
+        owner$reset_cancelled_stream()
+      }
     }
 
     last_turn(NULL)
@@ -1022,10 +1149,7 @@ chat_server <- function(
   hist_env <- new.env(parent = emptyenv())
 
   hist_env$save <- function() {
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (is.null(ctrl)) {
       return(FALSE)
     }
@@ -1034,10 +1158,7 @@ chat_server <- function(
 
   hist_env$on_save <- function(fn) {
     saved_on_save_fns <<- c(saved_on_save_fns, list(fn))
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (!is.null(ctrl)) {
       ctrl$add_save_callback(fn)
     }
@@ -1046,10 +1167,7 @@ chat_server <- function(
 
   hist_env$on_restore <- function(fn) {
     saved_on_restore_fns <<- c(saved_on_restore_fns, list(fn))
-    ctrl <- get_session_chat_bookmark_info(
-      session,
-      paste0(id, ".history-controller")
-    )
+    ctrl <- resolve_history_owner(session, id)
     if (!is.null(ctrl)) {
       ctrl$add_restore_callback(fn)
     }

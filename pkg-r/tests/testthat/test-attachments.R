@@ -207,7 +207,10 @@ test_that("user_input_contents retains attachments for history restore", {
   ))
 
   user_input_contents(
-    list(text = "See attached", attachments = attachments),
+    list(
+      text = "See attached",
+      attachments = list(c(attachments[[1]], list(future_field = "drop")))
+    ),
     session = session,
     name = "chat_user_input:shinychat.userInput"
   )

@@ -79,8 +79,43 @@ test_that("file-backed history restores after reload", {
     timeout = 30 * 1000
   )
 
+  # Hold the first actual wire submission. Public v1 must render it
+  # optimistically and finish without a v2 acknowledgement.
+  app$run_js(
+    "
+    window.admissionActions = [];
+    $(document).on('shiny:message', (event) => {
+      const action = event.message.custom?.shinyChatMessage?.action;
+      if (action?.type === 'input_received' || action?.type === 'input_rejected') {
+        admissionActions.push(action);
+      }
+    });
+    const send = Shiny.setInputValue.bind(Shiny);
+    Shiny.setInputValue = function holdFirst(name, value, options) {
+      if (name === 'chat_user_input:shinychat.userInput') {
+        window.messageId = value.client_message_id;
+        window.releaseFirst = () => send(name, value, options);
+        Shiny.setInputValue = send;
+      } else {
+        send(name, value, options);
+      }
+    };
+  "
+  )
   submit_message("first")
+  expect_true(app$get_js(
+    "typeof messageId === 'string' && messageId.length > 0"
+  ))
+  expect_equal(sum(unlist(messages()) == "first"), 1)
+  app$run_js("releaseFirst();")
   wait_for_message("echo: first")
+  expect_equal(app$get_js("admissionActions.length"), 0)
+
+  store <- FileConversationStore$new(history_dir)
+  partition <- conversation_partition("chat", "playwright-user")
+  metas <- store$list(partition)
+  expect_length(metas, 1L)
+  expect_identical(store$get(partition, metas[[1]]$id)$schema_version, 1L)
 
   reload_app()
   wait_for_message("echo: first")

@@ -35,7 +35,8 @@ to match the restored conversation. Call the appropriate \code{updateXxx()}
 functions here. Receives the \code{values} list captured by \code{on_save}. Multiple
 callbacks may be registered; they are called in registration order. In
 \code{restore_mode = "bookmark"}, this callback also runs while Shiny restores
-native bookmarked inputs.}
+native bookmarked inputs. Saved values are never migrated, so callbacks
+must handle missing or renamed keys (for example, \code{values$key \%||\% default}).}
 
 \item{options}{A \code{\link[=history_options]{history_options()}} object controlling storage, identity,
 titling, and restore behaviour.}

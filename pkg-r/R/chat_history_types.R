@@ -58,7 +58,11 @@ record_meta <- function(record, size_bytes) {
 }
 
 MIN_SCHEMA_VERSION <- 1L
-MAX_SCHEMA_VERSION <- 1L
+# Version 2 is the exchange-tree record written by the native v2 owner
+# (chat_history_v2.R). The v1 controller never writes v2, so public v1
+# behavior is unchanged; the widened gate exists so stores can accept v2
+# snapshots from the v2 owner path.
+MAX_SCHEMA_VERSION <- 2L
 
 # Current version marker for stored UI messages. Older or unversioned UI is
 # discarded at replay time and re-derived from the node's stored turns.

@@ -185,13 +185,13 @@ record_json_size <- function(record) {
   as.double(nchar(jsonlite::serializeJSON(record), type = "bytes"))
 }
 
-history_json <- function(value) {
+history_json <- function(value, force = TRUE) {
   as.character(jsonlite::toJSON(
     value,
     auto_unbox = TRUE,
     null = "null",
     digits = 17,
-    force = TRUE
+    force = force
   ))
 }
 
@@ -504,6 +504,9 @@ FileConversationStore <- R6::R6Class(
       }
       raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
       schema_version <- check_schema_version(raw$schema_version)
+      if (schema_version == 2L) {
+        return(raw)
+      }
 
       turns_map <- list()
       turns_file <- file.path(cdir, "turns.jsonl")
@@ -622,7 +625,7 @@ FileConversationStore <- R6::R6Class(
     #'   `get()`.
     #' @returns `NULL`, invisibly.
     put = function(partition, record) {
-      check_schema_version(record$schema_version)
+      schema_version <- check_schema_version(record$schema_version)
 
       key <- partition_key(partition)
       cdir <- safe_conv_path(private$partition_dir(partition), record$id)
@@ -632,9 +635,27 @@ FileConversationStore <- R6::R6Class(
       # untouched.
       if (file.exists(record_file) && !dir.exists(record_file)) {
         existing_raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
-        check_schema_version(existing_raw$schema_version)
+        existing_version <- check_schema_version(existing_raw$schema_version)
+        if (existing_version != schema_version) {
+          rlang::abort(
+            "Cannot overwrite a conversation with a different schema version."
+          )
+        }
       }
       dir.create(cdir, recursive = TRUE, showWarnings = FALSE)
+
+      if (schema_version == 2L) {
+        # V2 is a self-contained snapshot; never pass it through v1 journals.
+        json <- history_json(record, force = FALSE)
+        tmp <- tempfile(tmpdir = cdir, fileext = ".json.tmp")
+        on.exit(unlink(tmp), add = TRUE)
+        history_write_temp_record(json, tmp)
+        if (!suppressWarnings(file.rename(tmp, record_file))) {
+          rlang::abort(paste0("Failed to write conversation: ", cdir))
+        }
+        private$meta_cache[[key]] <- NULL
+        return(invisible(NULL))
+      }
 
       ws_key <- private$ws_key(partition, record$id)
       had_write_state <- !is.null(private$write_state[[ws_key]])
