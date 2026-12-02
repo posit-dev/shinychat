@@ -78,6 +78,7 @@ HistoryOwnerV2 <- R6::R6Class(
         is.null(record) ||
           self$is_replaying ||
           !private$model_attached ||
+          !private$source_writable() ||
           !is.null(private$restriction) ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
@@ -130,6 +131,14 @@ HistoryOwnerV2 <- R6::R6Class(
 
     delete = function(id) {
       private$check_lifecycle()
+      # An unresolved source may still belong to a producer elsewhere, so it
+      # is never removed from here (administrative removal is separate). The
+      # stored copy decides even for the active record: this session's view
+      # may be healthy while another tab's producer left the stored leaf
+      # unresolved, and that producer's next write would resurrect it.
+      if (!private$source_writable() || private$stored_unresolved(id)) {
+        v2_reject_transition("read_only")
+      }
       private$store$delete(self$partition, id)
       if (identical(id, shiny::isolate(self$conversation_id()))) {
         private$reset_chat()
@@ -156,31 +165,53 @@ HistoryOwnerV2 <- R6::R6Class(
         rlang::abort("Conversation to restore was not found.")
       }
       record <- v2_record_from_list(raw)
-      leaf <- record@nodes[[record@active_leaf]]
-      if (!identical(leaf@checkpoint, "valid") && !v2_node_not_sent(leaf)) {
-        rlang::abort(
-          "Cannot restore a conversation without a valid checkpoint."
-        )
+      # An unresolved record is shown through an in-memory view at its
+      # coherent leaf and is never written back (see `source_writable()`).
+      interrupted <- v2_unresolved_record(record)
+      if (interrupted) {
+        record <- v2_isolated_view(record)
       }
+      leaf <- record@nodes[[record@active_leaf]]
       values <- v2_resolve_values(record)
-      turns <- v2_resolve_turns(record)
+      # Malformed state aborts here, before anything is mutated; only
+      # well-formed context the live client cannot rebuild is unavailable.
+      unavailable <- private$model_context_cause(record, record@active_leaf)
       prompt <- v2_resolve_system_prompt(record)
 
       self$is_replaying <- TRUE
       on.exit(self$is_replaying <- FALSE, add = TRUE)
-      replayed <- lapply(
-        lapply(turns, ellmer_record_from_json),
-        ellmer::contents_replay,
-        tools = private$client$get_tools()
-      )
       private$model_attached <- FALSE
-      if (!is.null(prompt)) {
-        private$client$set_system_prompt(if (nzchar(prompt)) prompt else NULL)
+      if (is.null(unavailable)) {
+        replayed <- private$model_turns(record, record@active_leaf)
+        if (!is.null(prompt)) {
+          private$client$set_system_prompt(if (nzchar(prompt)) prompt else NULL)
+        }
+        private$client$set_turns(replayed)
+      } else {
+        # Never seed a partial reconstruction, and never apply the recorded
+        # prompt: the display and values are restored, the model is not.
+        private$client$set_turns(list())
       }
-      private$client$set_turns(replayed)
       self$record <- record
       private$pending_node_id <- NULL
       private$restriction <- NULL
+      if (interrupted) {
+        private$mark_restriction("interrupted")
+      }
+      if (!is.null(unavailable)) {
+        private$mark_restriction("model_unavailable")
+        # Developer-facing only (after the restore is complete); the client
+        # learns `model_unavailable` through the navigation update.
+        on.exit(
+          rlang::warn(paste0(
+            "Chat history restored a conversation read-only: its saved model ",
+            "context is unavailable (",
+            unavailable,
+            "). The conversation can be viewed but not continued."
+          )),
+          add = TRUE
+        )
+      }
       # A queued restore belongs to the record it replaced. A not-sent
       # selection installs none of its own, so drop it before describing
       # the new selection.
@@ -188,12 +219,13 @@ HistoryOwnerV2 <- R6::R6Class(
 
       private$replay_display(record)
       private$send_metadata()
-      private$model_attached <- TRUE
+      private$model_attached <- is.null(unavailable)
       private$send_navigation_update()
       if (v2_node_not_sent(leaf)) {
         return(invisible())
       }
       operation <- new.env(parent = emptyenv())
+      operation$record_id <- record@id
       private$restore_operation <- operation
       private$session$onFlushed(
         function() {
@@ -219,12 +251,26 @@ HistoryOwnerV2 <- R6::R6Class(
       private$response_starter <- start
       private$response_busy <- busy
       private$response_commit <- on_commit
-      # A not-sent selection restored at startup was described before Retry
-      # could start a response, so describe it again now that it can.
-      if (private$selected_not_sent()) {
-        private$send_metadata()
-        private$send_navigation_update()
-      }
+      # A failed row restored at startup was described before Retry could
+      # start a response, so describe it again now that it can.
+      private$describe_failed_rows()
+      # Retry is offered only while no response is running, and a failure is
+      # concluded inside the response that failed. Describe the failed rows
+      # again when the producer goes idle. Settlement describes them itself,
+      # and this observer must not depend on the metadata revision: a bump
+      # while the response is concluding would request a flush early enough
+      # to settle the checkpoint before a queued client swap has run.
+      shiny::observe(
+        {
+          if (!isTRUE(busy())) {
+            shiny::isolate(
+              if (private$has_failed_row()) private$send_metadata()
+            )
+          }
+        },
+        label = "history_v2_failed_rows",
+        domain = private$session
+      )
       invisible(NULL)
     },
 
@@ -240,9 +286,6 @@ HistoryOwnerV2 <- R6::R6Class(
           (!is.null(private$response_busy) && private$response_busy())
       ) {
         v2_reject_transition("unavailable")
-      }
-      if (!private$restriction_resolvable()) {
-        v2_reject_transition("read_only")
       }
       if (!rlang::is_string(direction) || !direction %in% c("prev", "next")) {
         v2_reject_transition("target")
@@ -268,14 +311,14 @@ HistoryOwnerV2 <- R6::R6Class(
         v2_reject_transition("target")
       }
       not_sent <- v2_node_not_sent(record@nodes[[destination]])
+      unavailable <- NULL
       tryCatch(
         {
           if (!not_sent) {
-            for (id in v2_path_node_ids(record, destination)) {
-              v2_resolve_values(record, id)
-              private$model_turns(record, id)
-              private$validate_prompt(v2_resolve_system_prompt(record, id))
-            }
+            # Classify before any mutation: malformed state aborts, and
+            # well-formed context the live client cannot rebuild leaves the
+            # target browsable but display-only for the model.
+            unavailable <- private$model_context_cause(record, destination)
             values <- v2_resolve_values(record, destination)
             # The live model is untrusted after a restriction or a display-only
             # visit to a not-sent leaf, so recovery applies the target's whole
@@ -288,6 +331,8 @@ HistoryOwnerV2 <- R6::R6Class(
               v2_resolve_system_prompt(record, destination) %||% ""
             }
           }
+          # The outgoing capture precedes any marking: a restriction
+          # suppresses it.
           if (private$model_attached && private$can_capture_outgoing()) {
             record <- private$capture_live_model(record)
           }
@@ -295,24 +340,45 @@ HistoryOwnerV2 <- R6::R6Class(
         error = function(e) v2_reject_transition("unavailable", e)
       )
       record <- v2_set_active_leaf(record, destination)
+      # A restriction that browsing cannot resolve (`interrupted`) leaves the
+      # model alone and writes nothing; the selection stays in memory.
+      display_only <- not_sent ||
+        !is.null(unavailable) ||
+        !private$restriction_resolvable()
       self$is_replaying <- TRUE
       on.exit(self$is_replaying <- FALSE)
+      # Whether the live model or app state has been touched, so that a
+      # failure restricts the view.
+      touched <- FALSE
       tryCatch(
         {
-          if (not_sent) {
-            # Nothing is applied, so persist first: a failed put leaves the
-            # display and the record on the outgoing leaf.
-            private$persist(record)
+          if (display_only) {
+            # Nothing is applied to the model, so persist first: a failed put
+            # leaves the display and the record on the outgoing leaf.
+            if (private$source_writable()) {
+              private$persist(record)
+            }
             self$record <- record
             private$replay_display(record)
+            if (!is.null(unavailable)) {
+              private$mark_restriction("model_unavailable")
+              touched <- TRUE
+            }
           } else {
+            touched <- TRUE
             private$apply_model(record, destination, prompt)
             private$replay_display(record)
             private$persist(record)
             self$record <- record
           }
           if (!not_sent) {
-            private$model_attached <- TRUE
+            # Values apply to the app even when the model does not.
+            if (!is.null(unavailable)) {
+              private$model_attached <- FALSE
+            } else if (!display_only) {
+              private$model_attached <- TRUE
+            }
+            touched <- TRUE
             shiny::withReactiveDomain(
               private$session,
               shiny::isolate({
@@ -321,14 +387,15 @@ HistoryOwnerV2 <- R6::R6Class(
                 }
               })
             )
-            private$validate_live_model()
-            private$restriction <- NULL
+          }
+          if (!display_only) {
+            private$finish_recovery()
           }
         },
         error = function(e) {
-          # A display-only visit applied nothing, so it cannot restrict.
-          if (!not_sent) {
-            private$restriction <- "app_restore_failed"
+          # A display-only visit that applied nothing cannot restrict.
+          if (touched) {
+            private$mark_restriction("app_restore_failed")
           }
           private$send_metadata()
           private$send_navigation_update()
@@ -348,7 +415,7 @@ HistoryOwnerV2 <- R6::R6Class(
       attachments = NULL
     ) {
       record <- self$record
-      private$check_resubmit_gate(record)
+      private$check_resubmit_gate(record, index)
       located <- private$locate_input(record, index)
       target <- located$target
       # The shared edit transport sends an index, but no exchange ID.
@@ -370,20 +437,20 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
-    # Retry the selected not-sent leaf: a new sibling built from its stored
-    # input. Only `kind = "retry"` is accepted; regenerate and the retry of
-    # ordinary error/cancelled rows belong to later units.
+    # Retry the selected not-sent leaf or any failed row on the active path:
+    # a new sibling built from its stored input. Only `kind = "retry"` is
+    # accepted; regenerate (no client sends it) and cancelled rows (Stop
+    # discards) stay refused.
     resubmit = function(index, kind, request_id) {
       record <- self$record
-      private$check_resubmit_gate(record)
+      private$check_resubmit_gate(record, index, kind)
       if (!identical(kind, "retry")) {
         v2_reject_transition("target")
       }
       target <- private$locate_input(record, index)$target
       if (
         is.null(target) ||
-          !identical(target, record@active_leaf) ||
-          !v2_node_not_sent(record@nodes[[target]])
+          !(private$retry_target(record, target))
       ) {
         v2_reject_transition("target")
       }
@@ -418,6 +485,11 @@ HistoryOwnerV2 <- R6::R6Class(
       if (self$is_replaying) {
         return(invisible(FALSE))
       }
+      if (!private$source_writable()) {
+        rlang::abort(
+          "Cannot continue an interrupted conversation. Start a new chat instead."
+        )
+      }
       if (
         !is.null(private$restore_operation) || !is.null(private$restriction)
       ) {
@@ -428,10 +500,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       text <- v2_input_text(user_input)
       record <- self$record
-      if (
-        !is.null(record) &&
-          record@nodes[[record@active_leaf]]@checkpoint != "valid"
-      ) {
+      if (!private$continuation_allowed()) {
         rlang::abort(
           "Cannot continue from an exchange without a valid checkpoint."
         )
@@ -580,131 +649,51 @@ HistoryOwnerV2 <- R6::R6Class(
         private$pending_node_id <- NULL
         return(invisible())
       }
-
-      record <- v2_finish_exchange(self$record, node_id, "ok")
-      frame <- tryCatch(
-        {
-          record <- private$capture_terminal_model(
-            record,
-            node_id,
-            ownership$client,
-            ownership$display_parent_turns,
-            slash_messages = slash_messages
-          )
-          captured <- private$capture_prompt(
-            record,
-            node_id,
-            node@parent_id,
-            ownership$client
-          )
-          v2_detach_record(captured)
-          captured
-        },
-        error = identity
+      private$conclude_exchange(
+        node_id,
+        "ok",
+        NULL,
+        ownership$client,
+        ownership$display_parent_turns,
+        slash_messages,
+        ownership
       )
-      if (inherits(frame, "error")) {
-        record@nodes[[node_id]]@state <- self$record@nodes[[node_id]]@state
-        record@nodes[[node_id]]@checkpoint <- "invalid"
-      } else {
-        record <- frame
-        record@nodes[[node_id]]@checkpoint <- if (
-          length(private$save_callbacks)
-        ) {
-          "candidate"
-        } else {
-          "valid"
-        }
-      }
-      if (!ownership$current()) {
-        return(invisible())
-      }
-      settle <- identical(record@nodes[[node_id]]@checkpoint, "candidate")
-      if (!settle) {
-        record@response_count <- record@response_count + 1L
-      }
-      self$record <- record
-      private$model_attached <- !inherits(frame, "error") &&
-        identical(ownership$client, private$client)
-      on.exit(ownership$finish())
-      # Register after the terminal write attempt, including on failure.
-      if (settle) {
-        private$settlement_pending <- TRUE
-        on.exit(
-          {
-            record_id <- record@id
-            private$session$onFlushed(
-              function() {
-                shiny::withReactiveDomain(
-                  private$session,
-                  tryCatch(
-                    private$settle_response(node_id, record_id),
-                    error = function(e) {
-                      notify_error("Could not settle conversation", e)
-                    }
-                  )
-                )
-              },
-              once = TRUE
-            )
-            # A slash stream can finish outside an ExtendedTask and leave no
-            # reactive invalidation to request this session's next flush.
-            if (identical(private$pending_input_source, "slash")) {
-              session <- private$session$rootScope()
-              if (inherits(session, "ShinySession")) {
-                session$requestFlush()
-              }
-            }
-          },
-          add = TRUE,
-          after = FALSE
-        )
-      }
-      private$persist()
-      private$send_metadata()
-      if (!settle && !inherits(frame, "error")) {
-        private$retitle(record)
-      }
-      private$send_navigation_update()
-      if (inherits(frame, "error")) {
-        stop(frame)
-      }
-      invisible()
     },
 
+    # A provider or handler failure is an accepted exchange: it records the
+    # same terminal model-only capture as a success, with the user's input as
+    # its only display and one projected error. `error` names the phase
+    # (`V2_ERROR_*`; any other text projects to the generic message). Without
+    # an `ownership` the failure came from the handler or the staged starter
+    # and the live client is the one that ran.
     on_response_error = function(
-      error,
-      content,
+      error = V2_ERROR_GENERIC,
       slash_messages = NULL,
       ownership = NULL
     ) {
       node_id <- private$pending_node_id
-      if (is.null(node_id)) {
+      if (is.null(node_id) || is.null(self$record)) {
         return(invisible())
       }
-      record <- v2_finish_exchange(self$record, node_id, "error", error)
-      node <- record@nodes[[node_id]]
-      node@checkpoint <- "invalid"
-      node@messages <- slash_messages %||%
-        list(
-          new_v2_captured_message("user", node@input@segments),
-          new_v2_captured_message(
-            "assistant",
-            list(list(
-              content = content,
-              content_type = "markdown"
-            ))
-          )
-        )
-      record@nodes[[node_id]] <- node
-      self$record <- record
-      if (is.null(ownership)) {
+      node <- self$record@nodes[[node_id]]
+      if (is.null(node) || !identical(node@status, "pending")) {
         private$pending_node_id <- NULL
-      } else {
-        on.exit(ownership$finish())
+        return(invisible())
       }
-      private$persist()
-      private$send_metadata()
-      invisible()
+      client <- if (is.null(ownership)) private$client else ownership$client
+      private$conclude_exchange(
+        node_id,
+        "error",
+        error,
+        client,
+        if (is.null(ownership)) {
+          private$admitted_parent_turns(client)
+        } else {
+          ownership$display_parent_turns
+        },
+        slash_messages,
+        ownership
+      )
     },
 
     defer_slash_client_swap = function(swap) {
@@ -744,16 +733,16 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       list(
         client = client,
-        display_parent_turns = if (
-          identical(client, private$admission_client)
-        ) {
-          private$admission_turns
-        } else {
-          length(get_turns_recorded(client))
-        },
+        display_parent_turns = private$admitted_parent_turns(client),
         exchange_id = node_id,
         owner = self,
         set_open = function(open) identity$open <- open,
+        # The first stream item separates a stream the provider rejected
+        # outright (`V2_ERROR_STREAM_START`) from one that failed after
+        # delivering content (`V2_ERROR_STREAM_TERMINAL`). `open` cannot:
+        # the display stream is opened before the provider is first read.
+        note_chunk = function() identity$chunked <- TRUE,
+        streamed = function() isTRUE(identity$chunked),
         finish = function() {
           # Called by the terminal response path, after capture/publication
           # has run. Stop, teardown and later admissions revoke this receipt.
@@ -809,8 +798,7 @@ HistoryOwnerV2 <- R6::R6Class(
             content <- sanitized_chat_error(error)
             private$end_open_stream(content)
             self$on_response_error(
-              sanitized_error_message(error),
-              content,
+              V2_ERROR_GENERIC,
               slash_messages = if (is.null(private$stream_identity)) {
                 display$messages
               }
@@ -963,7 +951,8 @@ HistoryOwnerV2 <- R6::R6Class(
     save_live_model = function(on_capture_error = stop) {
       record <- self$record
       if (
-        !is.null(private$restriction) ||
+        !private$source_writable() ||
+          !is.null(private$restriction) ||
           !private$model_attached ||
           is.null(record) ||
           !identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
@@ -994,6 +983,10 @@ HistoryOwnerV2 <- R6::R6Class(
       self$record <- NULL
       private$model_attached <- FALSE
       private$restriction <- NULL
+      # A queued restore belongs to the conversation being left; without this
+      # it would still look current and apply that record's values to the new
+      # one.
+      private$restore_operation <- NULL
       private$send_navigation_update()
       invisible()
     },
@@ -1001,6 +994,12 @@ HistoryOwnerV2 <- R6::R6Class(
     write_title = function(id, title, source) {
       raw <- private$store$get(self$partition, id)
       if (is.null(raw) || (source != "user" && !is.null(raw$title_source))) {
+        return(invisible())
+      }
+      if (private$source_isolated_record(id, raw)) {
+        if (identical(source, "user")) {
+          v2_reject_transition("read_only")
+        }
         return(invisible())
       }
       raw$title <- title
@@ -1170,13 +1169,13 @@ HistoryOwnerV2 <- R6::R6Class(
       # as a live producer when it decides whether Retry is available.
       private$editing <- FALSE
       if (restore_failed) {
-        private$restriction <- "app_restore_failed"
+        private$mark_restriction("app_restore_failed")
       }
       record <- v2_finish_exchange(
         self$record,
         node_id,
         "error",
-        "Message not sent."
+        V2_ERROR_NOT_SENT
       )
       record@nodes[[node_id]]@checkpoint <- "invalid"
       record@nodes[[node_id]]@not_sent <- TRUE
@@ -1218,9 +1217,131 @@ HistoryOwnerV2 <- R6::R6Class(
       !is.null(record) && v2_node_not_sent(record@nodes[[record@active_leaf]])
     },
 
-    restriction_resolvable = function() {
-      is.null(private$restriction) ||
-        identical(private$restriction, "app_restore_failed")
+    has_failed_row = function() {
+      record <- self$record
+      !is.null(record) &&
+        any(vapply(
+          v2_path_node_ids(record),
+          function(id) identical(record@nodes[[id]]@status, "error"),
+          logical(1)
+        ))
+    },
+
+    # A failed row's `retryable` depends on the producer's state and not only
+    # on the record, so the row is described again once that state settles.
+    describe_failed_rows = function() {
+      if (private$has_failed_row()) {
+        private$send_metadata()
+        private$send_navigation_update()
+      }
+      invisible()
+    },
+
+    # First reason wins: a later failure never replaces the reason a
+    # restriction was installed for.
+    mark_restriction = function(reason) {
+      stopifnot(reason %in% V2_RESTRICTION_REASONS)
+      if (is.null(private$restriction)) {
+        private$restriction <- reason
+      }
+      invisible()
+    },
+
+    # Capabilities (Python `continuation_allowed`): browsing is always allowed
+    # for a restricted view, continuing needs no restriction and a valid
+    # selected leaf, and the source record may be written unless it is
+    # `interrupted`: restore() installs that for an unresolved record, it is
+    # never resolvable, and it blocks every write to the source record (see
+    # `source_writable()` and `assert_source_writable()`).
+    continuation_allowed = function() {
+      record <- self$record
+      is.null(private$restriction) &&
+        (is.null(record) ||
+          identical(record@nodes[[record@active_leaf]]@checkpoint, "valid"))
+    },
+
+    source_writable = function() {
+      !identical(private$restriction, "interrupted")
+    },
+
+    # Whether the current restriction may be resolved. Called without a
+    # `target`, it answers for browsing, where a compatible destination
+    # recovers any resolvable reason. Called with the Retry/Edit target's
+    # node ID, `model_unavailable` resolves only for the selected not-sent
+    # leaf (a `NULL` target never resolves it).
+    restriction_resolvable = function(target) {
+      reason <- private$restriction
+      if (is.null(reason)) {
+        return(TRUE)
+      }
+      if (!reason %in% V2_RESOLVABLE_RESTRICTIONS) {
+        return(FALSE)
+      }
+      if (identical(reason, "model_unavailable") && !missing(target)) {
+        return(
+          rlang::is_string(target) &&
+            private$selected_not_sent() &&
+            identical(target, self$record@active_leaf)
+        )
+      }
+      TRUE
+    },
+
+    # A restriction clears only after a compatible target's model was applied
+    # and `on_restore` ran, and then only if the live model validates. A
+    # validation failure keeps the displayed target but never authorizes
+    # continuation (an unmarked view is marked `model_unavailable`).
+    finish_recovery = function() {
+      validated <- tryCatch(
+        {
+          private$validate_live_model()
+          TRUE
+        },
+        error = function(e) {
+          private$mark_restriction("model_unavailable")
+          rlang::warn(
+            paste0(
+              "Chat history could not validate the restored model; the ",
+              "conversation remains read-only."
+            ),
+            parent = e
+          )
+          FALSE
+        }
+      )
+      if (validated) {
+        private$restriction <- NULL
+      }
+      invisible(validated)
+    },
+
+    # Side-effect-free classification of the recorded model context at a
+    # node. Returns NULL when the live client can rebuild it, or a
+    # developer-only cause when it is well-formed but unusable (an
+    # unsupported turns version, or turns the live client cannot replay).
+    # Malformed state anywhere on the node's path aborts instead.
+    model_context_cause = function(record, node_id, replay = TRUE) {
+      v2_resolve_values(record, node_id)
+      private$validate_prompt(v2_resolve_system_prompt(record, node_id))
+      turns <- tryCatch(
+        v2_resolve_turns(record, node_id),
+        shinychat_error_model_context_unsupported = function(e) e
+      )
+      if (inherits(turns, "error")) {
+        return(conditionMessage(turns))
+      }
+      if (!replay) {
+        return(NULL)
+      }
+      tryCatch(
+        {
+          private$model_turns(record, node_id)
+          NULL
+        },
+        error = function(e) {
+          paste0("recorded turns could not be replayed: ", conditionMessage(e))
+        }
+      )
     },
 
     can_capture_outgoing = function() {
@@ -1229,7 +1350,7 @@ HistoryOwnerV2 <- R6::R6Class(
         identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
     },
 
-    check_resubmit_gate = function(record) {
+    check_resubmit_gate = function(record, index, kind = "edit") {
       if (
         is.null(record) ||
           is.null(private$response_starter) ||
@@ -1242,10 +1363,23 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         v2_reject_transition("unavailable")
       }
-      # `app_restore_failed` is resolved by restoring the valid parent; any
-      # other restriction (none exist in R yet) stays read-only.
-      if (!private$restriction_resolvable()) {
-        v2_reject_transition("read_only")
+      # `app_restore_failed` is resolved by restoring the valid parent;
+      # `model_unavailable` only for the selected not-sent leaf. Anything
+      # else stays read-only.
+      if (!is.null(private$restriction)) {
+        target <- tryCatch(
+          private$locate_input(record, index)$target,
+          error = function(e) NULL
+        )
+        if (
+          !private$restriction_resolvable(target) ||
+            (identical(kind, "retry") &&
+              rlang::is_string(target) &&
+              identical(record@nodes[[target]]@status, "error") &&
+              !v2_node_not_sent(record@nodes[[target]]))
+        ) {
+          v2_reject_transition("read_only")
+        }
       }
     },
 
@@ -1273,10 +1407,15 @@ HistoryOwnerV2 <- R6::R6Class(
     # included) fails before any mutation. Returns the parent's values and
     # the prompt to apply to the live model.
     preflight_rewind = function(record, parent) {
-      for (id in v2_path_node_ids(record)) {
-        v2_resolve_values(record, id)
-        private$model_turns(record, id)
-        private$validate_prompt(v2_resolve_system_prompt(record, id))
+      # The whole active path is checked for malformed state; only the
+      # parent's context is applied, so only it must be replayable.
+      private$model_context_cause(record, record@active_leaf, replay = FALSE)
+      unavailable <- private$model_context_cause(record, parent)
+      if (!is.null(unavailable)) {
+        rlang::abort(
+          paste0("The parent's model context is unavailable: ", unavailable),
+          class = "shinychat_error_model_context_unsupported"
+        )
       }
       values <- v2_resolve_values(record, parent)
       # After a restriction or a display-only visit to a not-sent leaf the
@@ -1292,25 +1431,49 @@ HistoryOwnerV2 <- R6::R6Class(
       list(values = values, prompt = prompt)
     },
 
-    # Whether an explicit Retry may recover the selected not-sent leaf.
-    # Mirrors the resubmit gate and preflight without touching any state.
-    can_resubmit = function() {
+    # Whether an explicit Retry may recover `target`, mirroring the resubmit
+    # gate and preflight without touching any state. With no target it asks
+    # about the selected leaf and is true only for a not-sent position (the
+    # wire's `active_can_resubmit`). An ordinary error row on the active path
+    # also qualifies, but only in an unrestricted conversation.
+    can_resubmit = function(target = NULL) {
       record <- self$record
+      active_only <- is.null(target)
+      if (active_only) {
+        target <- if (!is.null(record)) record@active_leaf
+      }
       if (
         is.null(record) ||
+          !rlang::is_string(target) ||
           is.null(private$response_starter) ||
           private$settlement_pending ||
           private$editing ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
           (!is.null(private$response_busy) &&
-            shiny::isolate(private$response_busy())) ||
-          !private$restriction_resolvable() ||
-          !private$selected_not_sent()
+            shiny::isolate(private$response_busy()))
       ) {
         return(FALSE)
       }
-      parent <- record@nodes[[record@active_leaf]]@parent_id
+      node <- record@nodes[[target]]
+      if (is.null(node) || is.null(node@input)) {
+        return(FALSE)
+      }
+      if (v2_node_not_sent(node)) {
+        if (
+          !identical(target, record@active_leaf) ||
+            !private$restriction_resolvable(target)
+        ) {
+          return(FALSE)
+        }
+      } else if (
+        active_only ||
+          !private$ordinary_error_retryable(node) ||
+          !target %in% v2_path_node_ids(record)
+      ) {
+        return(FALSE)
+      }
+      parent <- node@parent_id
       if (
         is.null(parent) ||
           !identical(record@nodes[[parent]]@checkpoint, "valid")
@@ -1324,6 +1487,23 @@ HistoryOwnerV2 <- R6::R6Class(
         },
         error = function(e) FALSE
       )
+    },
+
+    # The shape of a Retry target; the gate already ruled on restrictions.
+    retry_target = function(record, target) {
+      node <- record@nodes[[target]]
+      if (v2_node_not_sent(node)) {
+        return(identical(target, record@active_leaf))
+      }
+      identical(node@status, "error") && !is.null(node@input)
+    },
+
+    # An ordinary (sent) failed exchange is retried only when nothing
+    # restricts the conversation: no restriction, resolvable or not.
+    ordinary_error_retryable = function(node) {
+      identical(node@status, "error") &&
+        !v2_node_not_sent(node) &&
+        is.null(private$restriction)
     },
 
     # The one staged path shared by Edit and Retry: stage a new sibling under
@@ -1461,9 +1641,12 @@ HistoryOwnerV2 <- R6::R6Class(
           tryCatch(
             private$response_starter(replacement),
             error = function(e) {
-              self$on_response_error(
-                conditionMessage(e),
-                "Response could not start."
+              # A failed terminal write must not replace the starter's error.
+              tryCatch(
+                self$on_response_error(V2_ERROR_GENERIC),
+                error = function(save_error) {
+                  notify_error("Could not save conversation", save_error)
+                }
               )
               stop(e)
             }
@@ -1485,6 +1668,8 @@ HistoryOwnerV2 <- R6::R6Class(
     dispatch_restore = function(values, operation) {
       current <- function() {
         identical(private$restore_operation, operation) &&
+          !is.null(self$record) &&
+          identical(self$record@id, operation$record_id) &&
           !private$session$isClosed() &&
           identical(
             resolve_history_owner(private$session, private$chat_id),
@@ -1497,6 +1682,9 @@ HistoryOwnerV2 <- R6::R6Class(
       on.exit({
         if (current()) {
           private$restore_operation <- NULL
+          # A failed row's Retry waited for this restore (and a failed
+          # restore withdraws it), so describe the rows now it has settled.
+          private$describe_failed_rows()
         }
       })
       tryCatch(
@@ -1513,7 +1701,7 @@ HistoryOwnerV2 <- R6::R6Class(
         ),
         error = function(e) {
           if (current()) {
-            private$restriction <- "app_restore_failed"
+            private$mark_restriction("app_restore_failed")
             private$send_navigation_update()
           }
           rlang::warn("Could not restore app values (on_restore)", parent = e)
@@ -1542,7 +1730,7 @@ HistoryOwnerV2 <- R6::R6Class(
       node <- record@nodes[[node_id]]
       if (
         is.null(node) ||
-          !identical(node@status, "ok") ||
+          !(node@status %in% c("ok", "error")) ||
           !identical(node@checkpoint, "candidate")
       ) {
         return(invisible())
@@ -1563,8 +1751,11 @@ HistoryOwnerV2 <- R6::R6Class(
       record@response_count <- record@response_count + 1L
       private$persist(record)
       self$record <- record
+      # The row is settled, so describe it as such: a failed row's Retry
+      # waits on settlement.
+      private$settlement_pending <- FALSE
       private$send_metadata()
-      if (!failed) {
+      if (!failed && identical(node@status, "ok")) {
         private$retitle(record)
       }
       private$send_navigation_update()
@@ -1622,21 +1813,25 @@ HistoryOwnerV2 <- R6::R6Class(
       data <- list()
       siblings <- list()
       index <- 0L
-      can_resubmit <- private$can_resubmit()
       for (id in v2_path_node_ids(self$record)) {
         node <- self$record@nodes[[id]]
         if (!is.null(node@input)) {
           parent <- self$record@nodes[[node@parent_id]]
           not_sent <- v2_node_not_sent(node)
+          failed <- identical(node@status, "error")
           entry <- list(
             status = node@status,
             exchange_id = id,
             parent_editable = identical(parent@checkpoint, "valid"),
-            retryable = not_sent && can_resubmit,
+            retryable = failed && private$can_resubmit(id),
+            # Stored text is untrusted: project it on the way out, never
+            # rewriting the record.
             error_message = if (not_sent) {
-              "Message not sent."
-            } else if (!is.null(node@error)) {
-              node@error@message
+              V2_ERROR_NOT_SENT
+            } else if (failed) {
+              v2_project_error_message(
+                if (!is.null(node@error)) node@error@message
+              )
             }
           )
           if (not_sent) {
@@ -1677,32 +1872,30 @@ HistoryOwnerV2 <- R6::R6Class(
     capture_live_model = function(record, node_id = record@active_leaf) {
       parent_id <- record@nodes[[node_id]]@parent_id
       turns <- as.list(get_turns_recorded(private$client))
-      if (
-        identical(
-          lapply(turns, v2_canonical_turn_json),
-          lapply(v2_resolve_turns(record, node_id), v2_canonical_turn_json)
-        ) &&
-          identical(
-            private$client$get_system_prompt() %||% "",
-            v2_resolve_system_prompt(record, node_id) %||% ""
-          )
-      ) {
+      turns_unchanged <- identical(
+        lapply(turns, v2_canonical_turn_json),
+        lapply(v2_resolve_turns(record, node_id), v2_canonical_turn_json)
+      )
+      prompt_unchanged <- identical(
+        private$client$get_system_prompt() %||% "",
+        v2_resolve_system_prompt(record, node_id) %||% ""
+      )
+      if (turns_unchanged && prompt_unchanged) {
         return(record)
       }
-      entry <- if (is.null(parent_id)) {
-        new_v2_state_entry("shinychat:turns", 1L, "snapshot", turns)
-      } else {
-        v2_turns_entry_for(v2_resolve_turns(record, parent_id), turns)
+      captured <- record
+      # A prompt-only change keeps the node's existing turn state.
+      if (!turns_unchanged) {
+        # The baseline is the parent's effective context on this branch; a
+        # root, or a parent path with no recorded entry, has none.
+        baseline <- if (!is.null(parent_id)) {
+          v2_recorded_turns_baseline(record, parent_id)
+        }
+        entry <- v2_turns_entry_for(baseline, turns)
+        captured <- v2_pin_turn_dependents(captured, node_id, turns)
+        captured <- v2_set_state_entry(captured, node_id, entry)
       }
-      record <- v2_pin_turn_dependents(record, node_id, turns)
-      captured <- v2_set_state_entry(record, node_id, entry)
-      captured <- private$capture_prompt(
-        captured,
-        node_id,
-        node_id,
-        private$client
-      )
-      captured
+      private$capture_prompt(captured, node_id, node_id, private$client)
     },
 
     capture_values = function(record, node_id) {
@@ -1739,16 +1932,134 @@ HistoryOwnerV2 <- R6::R6Class(
       private$stream_identity <- NULL
     },
 
+    admitted_parent_turns = function(client) {
+      if (identical(client, private$admission_client)) {
+        private$admission_turns
+      } else {
+        length(get_turns_recorded(client))
+      }
+    },
+
+    # The terminal write shared by a completed response and a failed one:
+    # model-only capture, the checkpoint (`candidate` when app values still
+    # have to be captured at settlement, else `valid`; `invalid` when capture
+    # fails), the write and the receipts the producer owes.
+    conclude_exchange = function(
+      node_id,
+      status,
+      error,
+      client,
+      display_parent_turns,
+      slash_messages,
+      ownership
+    ) {
+      node <- self$record@nodes[[node_id]]
+      record <- v2_finish_exchange(self$record, node_id, status, error)
+      frame <- tryCatch(
+        {
+          record <- private$capture_terminal_model(
+            record,
+            node_id,
+            client,
+            display_parent_turns,
+            slash_messages = slash_messages,
+            derive_display = identical(status, "ok")
+          )
+          captured <- private$capture_prompt(
+            record,
+            node_id,
+            node@parent_id,
+            client
+          )
+          v2_detach_record(captured)
+          captured
+        },
+        error = identity
+      )
+      failed <- inherits(frame, "error")
+      if (failed) {
+        record@nodes[[node_id]]@state <- self$record@nodes[[node_id]]@state
+        record@nodes[[node_id]]@checkpoint <- "invalid"
+      } else {
+        record <- frame
+        record@nodes[[node_id]]@checkpoint <- if (
+          length(private$save_callbacks)
+        ) {
+          "candidate"
+        } else {
+          "valid"
+        }
+      }
+      if (!is.null(ownership) && !ownership$current()) {
+        return(invisible())
+      }
+      settle <- identical(record@nodes[[node_id]]@checkpoint, "candidate")
+      if (!settle) {
+        record@response_count <- record@response_count + 1L
+      }
+      self$record <- record
+      private$model_attached <- !failed && identical(client, private$client)
+      if (is.null(ownership)) {
+        private$pending_node_id <- NULL
+      } else {
+        on.exit(ownership$finish())
+      }
+      # Register after the terminal write attempt, including on failure.
+      if (settle) {
+        private$settlement_pending <- TRUE
+        on.exit(
+          {
+            record_id <- record@id
+            private$session$onFlushed(
+              function() {
+                shiny::withReactiveDomain(
+                  private$session,
+                  tryCatch(
+                    private$settle_response(node_id, record_id),
+                    error = function(e) {
+                      notify_error("Could not settle conversation", e)
+                    }
+                  )
+                )
+              },
+              once = TRUE
+            )
+            # A slash stream can finish outside an ExtendedTask and leave no
+            # reactive invalidation to request this session's next flush.
+            if (identical(private$pending_input_source, "slash")) {
+              session <- private$session$rootScope()
+              if (inherits(session, "ShinySession")) {
+                session$requestFlush()
+              }
+            }
+          },
+          add = TRUE,
+          after = FALSE
+        )
+      }
+      private$persist()
+      private$send_metadata()
+      if (!settle && !failed && identical(status, "ok")) {
+        private$retitle(record)
+      }
+      private$send_navigation_update()
+      if (failed) {
+        stop(frame)
+      }
+      invisible()
+    },
+
     capture_terminal_model = function(
       record,
       node_id,
       client,
       display_parent_turns,
-      slash_messages
+      slash_messages,
+      derive_display = TRUE
     ) {
       recorded_turns <- get_turns_recorded(client)
       parent_id <- record@nodes[[node_id]]@parent_id
-      parent_turns <- v2_resolve_turns(record, parent_id)
+      baseline <- v2_recorded_turns_baseline(record, parent_id)
       # An unsynced client replacement can start with less context than the
       # saved parent. Only a shrink relative to its own admitted context
       # contradicts the ordinary append contract.
@@ -1771,14 +2082,33 @@ HistoryOwnerV2 <- R6::R6Class(
 
       # Terminal model capture: exact-prefix delta when possible, else a
       # complete snapshot.
-      entry <- v2_turns_entry_for(parent_turns, recorded_turns)
-      if (!identical(record@nodes[[parent_id]]@checkpoint, "valid")) {
-        entry@mode <- "snapshot"
-        entry@data <- as.list(recorded_turns)
-      }
+      entry <- v2_turns_entry_for(
+        if (identical(record@nodes[[parent_id]]@checkpoint, "valid")) baseline,
+        recorded_turns
+      )
       record <- v2_set_state_entry(record, node_id, entry)
       if (!is.null(slash_messages)) {
         record@nodes[[node_id]]@messages <- slash_messages
+        return(record)
+      }
+      if (!derive_display) {
+        # A failed exchange displays only what the user sent; the live
+        # error rendering is not part of the record.
+        node <- record@nodes[[node_id]]
+        user <- list(
+          role = "user",
+          segments = node@input@segments,
+          attachments = node@input@attachments
+        )
+        if (length(user$attachments)) {
+          user <- strip_stored_attachment_content(user)
+        }
+        node@messages <- list(new_v2_captured_message(
+          "user",
+          user$segments,
+          attachments = user$attachments
+        ))
+        record@nodes[[node_id]] <- node
         return(record)
       }
 
@@ -1849,7 +2179,45 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
+    # Whether the record shown by this session may be written. It is not
+    # when the view is an isolated copy of an unresolved record: the source
+    # may belong to a producer elsewhere, so no path writes it back.
+    assert_source_writable = function() {
+      if (!private$source_writable()) {
+        rlang::abort(
+          "Cannot write an interrupted read-only conversation.",
+          class = "shinychat_error_source_isolated"
+        )
+      }
+      invisible()
+    },
+
+    # Whether `id` names a record this session must not rename or delete: the
+    # isolated active record, or a stored record whose leaf is unresolved. The
+    # stored record is only read, never rewritten.
+    source_isolated_record = function(id, raw = NULL) {
+      record <- self$record
+      if (!is.null(record) && identical(record@id, id)) {
+        return(!private$source_writable())
+      }
+      private$stored_unresolved(id, raw)
+    },
+
+    # Whether the stored record for `id` has an unresolved leaf. A missing or
+    # unparseable record is not.
+    stored_unresolved = function(id, raw = NULL) {
+      raw <- raw %||% private$store$get(self$partition, id)
+      if (is.null(raw)) {
+        return(FALSE)
+      }
+      tryCatch(
+        v2_unresolved_record(v2_record_from_list(raw)),
+        error = function(e) FALSE
+      )
+    },
+
     persist = function(record = self$record) {
+      private$assert_source_writable()
       if (is.null(record) || is.null(self$partition)) {
         return(invisible())
       }
@@ -2239,7 +2607,14 @@ v2_run_history_transition <- function(
       reason <- if (operation == "navigate") {
         "This saved version cannot be shown right now."
       } else if (!operation %in% c("edit", "resubmit")) {
-        "This conversation action is unavailable right now. Please try again."
+        # An unresolved conversation may still belong to a producer elsewhere.
+        if (identical(e$message, "read_only") && operation == "rename") {
+          "This interrupted conversation is read-only, so it cannot be renamed."
+        } else if (identical(e$message, "read_only") && operation == "delete") {
+          "This interrupted conversation is read-only, so it cannot be deleted."
+        } else {
+          "This conversation action is unavailable right now. Please try again."
+        }
       } else {
         switch(
           e$message,

@@ -964,7 +964,7 @@ test_that("the next provider distinguishes explicit prompt clear from absence", 
   }
 })
 
-test_that("an owned provider error remains visible and never certifies a checkpoint", {
+test_that("an owned provider error remains visible and records a valid checkpoint", {
   store <- LoggingStore$new()
   calls <- 0L
   client <- deterministic_chat(
@@ -983,20 +983,31 @@ test_that("an owned provider error remains visible and never certifies a checkpo
       ),
       "ERROR: An error occurred when invoking the ExtendedTask"
     )
+    # The live rendering is unchanged; the record keeps only the user input
+    # and the projected error.
     expect_true(any(grepl("provider failed", unlist(spy$messages))))
     record <- store$puts[[2]]
     expect_identical(record$nodes$n_0001$status, "error")
-    expect_identical(record$nodes$n_0001$checkpoint, "invalid")
-    expect_null(record$nodes$n_0001$state[["shinychat:turns"]])
-    expect_warning(
-      session$setInputs(chat_user_input = "unresolved source"),
-      "Could not send message"
+    expect_identical(record$nodes$n_0001$checkpoint, "valid")
+    expect_identical(
+      record$nodes$n_0001$error$message,
+      "The response stream could not be completed."
     )
-    expect_identical(calls, 1L)
-    expect_length(store$puts, 2L)
+    expect_length(record$nodes$n_0001$messages, 1L)
+    expect_false(grepl("provider failed", jsonlite::toJSON(record)))
+    # The turns the client holds are the checkpoint, so the chat continues.
+    expect_length(record$nodes$n_0001$state[["shinychat:turns"]]$data, 2L)
+    session$setInputs(chat_user_input = "next")
+    expect_warning(
+      expect_warning(
+        wait_for(session, function() length(store$puts) == 4L),
+        "ERROR: An error occurred in `chat_append_stream"
+      ),
+      "ERROR: An error occurred when invoking the ExtendedTask"
+    )
+    expect_identical(calls, 2L)
   })
 })
-
 
 test_that("an unowned UI append cannot settle an ordinary exchange", {
   release <- NULL

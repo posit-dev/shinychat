@@ -546,9 +546,19 @@ test_that("synchronous echoed slash commands capture only real client state", {
 
   submit("/broken now")
   broken <- read_record()
+  # A failed handler is an accepted exchange: it keeps its slash display,
+  # takes the terminal model capture (the live client as the handler left
+  # it) and settles to a valid checkpoint with a projected error.
   expect_identical(broken$nodes$n_0005$status, "error")
-  expect_identical(broken$nodes$n_0005$checkpoint, "invalid")
-  expect_identical(names(broken$nodes$n_0005$state), "shinychat:values")
+  expect_identical(broken$nodes$n_0005$checkpoint, "valid")
+  expect_setequal(
+    names(broken$nodes$n_0005$state),
+    c("shinychat:values", "shinychat:turns", "shinychat:system_prompt")
+  )
+  expect_identical(
+    broken$nodes$n_0005$error$message,
+    "The response could not be completed."
+  )
   expect_identical(message_text(broken, "n_0005"), "/broken now")
   expect_identical(metadata_keys(), c("0", "2", "4", "5", "7"))
   expect_true(app$get_js(
@@ -558,7 +568,7 @@ test_that("synchronous echoed slash commands capture only real client state", {
     app$get_js("document.querySelector('#chat [role=log]').children.length"),
     8L
   )
-  expect_equal(broken$response_count, 4)
+  expect_equal(broken$response_count, 5)
   expect_equal(app$get_value(export = "provider_calls"), 2)
 })
 
@@ -948,7 +958,7 @@ test_that("a packet sent immediately after websocket init cannot precede native 
   expect_identical(saved$nodes$n_0002$checkpoint, "valid")
 })
 
-test_that("disconnect neither promotes a pending node nor makes it restorable", {
+test_that("disconnect neither promotes a pending node nor makes it writable", {
   skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   events <- tempfile()
@@ -986,14 +996,25 @@ test_that("disconnect neither promotes a pending node nor makes it restorable", 
   browser <- app$get_chromote_session()
   app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
   browser$Page$reload()
+  # The reload restores the pending record as an interrupted viewer instead
+  # of aborting the session.
   app$wait_for_js(
-    "document.querySelector('#shiny-disconnected-overlay') !== null"
+    "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  expect_true(app$get_js("window.earlySent === true"))
+  app$wait_for_js("window.earlySent === true")
+  app$wait_for_js(
+    "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
+  )
+  expect_null(app$get_js(
+    "document.querySelector('#shiny-disconnected-overlay')"
+  ))
   expect_equal(
     app$get_js("earlyActions.filter(a => a.type === 'input_received').length"),
     0
   )
+  expect_true(app$get_js(
+    "earlyActions.some(a => a.type === 'history_update' && a.active_read_only === true && a.active_read_only_reason === 'interrupted')"
+  ))
   expect_identical(
     readLines(events),
     c(
@@ -1003,18 +1024,26 @@ test_that("disconnect neither promotes a pending node nor makes it restorable", 
       "provider",
       "cleaned",
       "released",
-      "boot"
+      "boot",
+      "ready"
     )
   )
   expect_identical(readLines(files[[1]]), pending)
-  expect_true(any(grepl(
-    "Cannot restore a conversation without a valid checkpoint",
+  expect_false(any(grepl(
+    "Cannot restore a conversation",
     app$get_logs()$message,
     fixed = TRUE
   )))
+  # The unfinished exchange is not shown, and the late old tail never arrives.
+  expect_false(app$get_js(
+    "document.querySelector('#chat')?.innerText.includes('unfinished') ?? false"
+  ))
   expect_false(app$get_js(
     "document.querySelector('#chat')?.innerText.includes('late old tail') ?? false"
   ))
+  # The viewer's own disconnect does not write either.
+  app$stop()
+  expect_identical(readLines(files[[1]]), pending)
 })
 
 test_that("disconnect after an unsynced swap preserves the restorable model", {
@@ -1186,8 +1215,14 @@ exercise_claimed_slash_swap <- function(mode) {
     bytes <- readLines(file)
     app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
     browser$Page$reload()
+    # The reload restores the unfinished record as an interrupted viewer, so
+    # the early input is refused rather than the session aborting.
     app$wait_for_js(
-      "document.querySelector('#shiny-disconnected-overlay') !== null"
+      "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
+    )
+    app$wait_for_js("window.earlySent === true")
+    app$wait_for_js(
+      "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
     )
     expect_identical(readLines(file), bytes)
     expect_identical(
@@ -1199,10 +1234,10 @@ exercise_claimed_slash_swap <- function(mode) {
         "provider",
         "cleaned",
         "released",
-        "boot"
+        "boot",
+        "ready"
       )
     )
-    expect_true(app$get_js("window.earlySent === true"))
     expect_length(
       app$get_js("earlyActions.filter(a => a.type === 'input_received')"),
       0L
@@ -1253,13 +1288,29 @@ exercise_claimed_slash_swap <- function(mode) {
     )
     expect_match(display, "An error occurred", fixed = TRUE)
     expect_no_match(display, "private provider failure", fixed = TRUE)
-    terminal <- jsonlite::fromJSON(file, simplifyVector = FALSE)
+    # A rejected stream is an accepted exchange: it takes the terminal
+    # capture before the queued swap and settles its values afterwards, like
+    # a completed one.
+    terminal <- wait_for_valid_history(
+      function() jsonlite::fromJSON(file, simplifyVector = FALSE),
+      "n_0001"
+    )
     expect_identical(
       app$get_value(export = "terminal_trace"),
-      list("pending candidate original", "error invalid original", "swap")
+      list(
+        "pending candidate original",
+        "error candidate original",
+        "swap",
+        "error valid replacement"
+      )
     )
     expect_identical(terminal$nodes$n_0001$status, "error")
-    expect_identical(terminal$nodes$n_0001$checkpoint, "invalid")
+    expect_identical(terminal$nodes$n_0001$checkpoint, "valid")
+    # The provider had already streamed its first chunk.
+    expect_identical(
+      terminal$nodes$n_0001$error$message,
+      "The response stream could not be completed."
+    )
     expect_true(app$get_value(export = "same_owner"))
     expect_true(app$get_value(export = "replacement_active"))
     return(invisible())

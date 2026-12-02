@@ -255,6 +255,45 @@ v2_set_state_entry <- function(record, node_id, entry) {
   record
 }
 
+# The only error text a history record keeps or sends. Provider and handler
+# messages carry arbitrary text (URLs, request ids, credentials in a
+# misbehaving client), so the write and read boundaries project every message
+# onto this allowlist (Python `project_history_error_message`).
+V2_ERROR_GENERIC <- "The response could not be completed."
+V2_ERROR_STREAM_START <- "The response stream could not be started."
+V2_ERROR_STREAM_TERMINAL <- "The response stream could not be completed."
+V2_ERROR_NOT_SENT <- "Message not sent."
+V2_ERROR_MESSAGES <- c(
+  V2_ERROR_GENERIC,
+  V2_ERROR_STREAM_START,
+  V2_ERROR_STREAM_TERMINAL,
+  V2_ERROR_NOT_SENT
+)
+V2_ERROR_MAX_CHARS <- 256L
+
+v2_normalize_error_message <- function(message) {
+  value <- if (is.character(message) && length(message) == 1L) message else ""
+  if (is.na(value) || !validUTF8(value)) {
+    value <- ""
+  }
+  # Control and format characters and line/paragraph separators become
+  # spaces; whitespace runs collapse.
+  value <- gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", " ", value, perl = TRUE)
+  value <- trimws(gsub("[\\s\\p{Z}]+", " ", value, perl = TRUE))
+  if (!nzchar(value)) {
+    value <- V2_ERROR_GENERIC
+  }
+  if (nchar(value) > V2_ERROR_MAX_CHARS) {
+    value <- paste0(substr(value, 1L, V2_ERROR_MAX_CHARS - 3L), "...")
+  }
+  value
+}
+
+v2_project_error_message <- function(message) {
+  value <- v2_normalize_error_message(message)
+  if (value %in% V2_ERROR_MESSAGES) value else V2_ERROR_GENERIC
+}
+
 v2_finish_exchange <- function(record, node_id, status, error = NULL) {
   node <- record@nodes[[node_id]]
   if (is.null(node)) {
@@ -268,7 +307,7 @@ v2_finish_exchange <- function(record, node_id, status, error = NULL) {
     NULL
   } else {
     V2ErrorEntry(
-      message = error,
+      message = v2_project_error_message(error),
       extra = v2_empty_extra()
     )
   }
@@ -350,11 +389,36 @@ v2_canonical_turn_json <- function(recorded_turn) {
   )
 }
 
+# The parent's effective recorded context, or NULL when no node on its path
+# holds a turns entry. v2_resolve_turns() returns an empty list both for that
+# and for a recorded empty context; only the latter is a usable baseline.
+v2_path_has_turns_entry <- function(record, node_id) {
+  any(vapply(
+    v2_path_node_ids(record, node_id),
+    function(id) !is.null(record@nodes[[id]]@state[["shinychat:turns"]]),
+    logical(1)
+  ))
+}
+
+v2_recorded_turns_baseline <- function(record, node_id) {
+  if (v2_path_has_turns_entry(record, node_id)) {
+    v2_resolve_turns(record, node_id)
+  }
+}
+
 # Exact-prefix delta policy: an exact prefix stores only the added suffix;
 # an unchanged context stores an empty delta; anything else (compaction,
-# truncation, rewritten earlier turns, or no usable baseline) stores a
-# complete snapshot.
+# truncation, rewritten earlier turns, or no usable baseline, signalled by a
+# NULL `parent_turns`) stores a complete snapshot.
 v2_turns_entry_for <- function(parent_turns, child_turns) {
+  if (is.null(parent_turns)) {
+    return(new_v2_state_entry(
+      kind = "shinychat:turns",
+      version = 1L,
+      mode = "snapshot",
+      data = as.list(child_turns)
+    ))
+  }
   n_parent <- length(parent_turns)
   is_prefix <- length(child_turns) >= n_parent &&
     (n_parent == 0L ||
@@ -379,30 +443,61 @@ v2_turns_entry_for <- function(parent_turns, child_turns) {
       kind = "shinychat:turns",
       version = 1L,
       mode = "snapshot",
-      data = child_turns
+      data = as.list(child_turns)
     )
   }
 }
+
+V2_TURNS_VERSION <- 1L
+
+# Record-level restrictions that keep a restored or browsed conversation
+# from being continued. The first reason set wins; a resolvable reason is
+# cleared only by a recovery that applied the model, ran `on_restore` and
+# validated the live model.
+V2_RESTRICTION_REASONS <- c(
+  "model_unavailable",
+  "app_restore_failed",
+  "interrupted"
+)
+# `interrupted` is never resolvable: it isolates a source record that another
+# producer may still own, so only New chat leaves it.
+V2_RESOLVABLE_RESTRICTIONS <- c("model_unavailable", "app_restore_failed")
 
 # Resolve the recorded turns for a node by walking root-to-node and applying
 # snapshots and deltas. Delta inheritance is the sparse rule: a missing entry
 # inherits the nearest effective ancestor.
 v2_resolve_turns <- function(record, node_id = NULL) {
   path <- v2_path_node_ids(record, node_id)
-  turns <- list()
-  for (id in path) {
-    entry <- record@nodes[[id]]@state[["shinychat:turns"]]
-    if (is.null(entry)) {
-      next
-    }
+  entries <- lapply(path, function(id) {
+    record@nodes[[id]]@state[["shinychat:turns"]]
+  })
+  entries <- Filter(Negate(is.null), entries)
+  # A malformed entry anywhere on the path fails before an unsupported
+  # version is reported, so only well-formed unsupported context is
+  # classified as unavailable.
+  for (entry in entries) {
     if (
       !identical(entry@kind, "shinychat:turns") ||
-        !identical(entry@version, 1L) ||
         !entry@mode %in% c("snapshot", "delta") ||
         !is.list(entry@data)
     ) {
       rlang::abort("Invalid shinychat:turns entry.")
     }
+  }
+  for (entry in entries) {
+    if (!identical(entry@version, V2_TURNS_VERSION)) {
+      rlang::abort(
+        paste0(
+          "Recorded model turns use unsupported version ",
+          entry@version,
+          "."
+        ),
+        class = "shinychat_error_model_context_unsupported"
+      )
+    }
+  }
+  turns <- list()
+  for (entry in entries) {
     if (identical(entry@mode, "snapshot")) {
       turns <- as.list(entry@data)
     } else {
@@ -472,13 +567,7 @@ v2_pin_turn_dependents <- function(record, node_id, new_turns) {
   key <- "shinychat:turns"
   previous <- v2_resolve_turns(record, node_id)
   canonical <- function(turns) lapply(turns, v2_canonical_turn_json)
-  changed <- any(vapply(
-    v2_path_node_ids(record, node_id),
-    function(id) {
-      !is.null(record@nodes[[id]]@state[[key]])
-    },
-    logical(1)
-  )) &&
+  changed <- v2_path_has_turns_entry(record, node_id) &&
     !identical(canonical(previous), canonical(new_turns))
 
   pin_children <- function(record, parent_id) {
@@ -1056,4 +1145,78 @@ v2_checkpoint_siblings <- function(record, id) {
     v2_checkpoint_leaf(record, child)
   })
   Filter(Negate(is.null), leaves)
+}
+
+# A checkpoint position: a valid checkpoint or a known not-sent position.
+v2_node_is_position <- function(node) {
+  identical(node@checkpoint, "valid") || v2_node_not_sent(node)
+}
+
+# An unresolved record's active leaf is neither a valid checkpoint nor a
+# known not-sent position: a Stop, a crash, a producer still running in
+# another session, or an errored leaf whose capture failed.
+v2_unresolved_record <- function(record) {
+  leaf <- record@active_leaf
+  !is.null(leaf) &&
+    !is.null(record@nodes[[leaf]]) &&
+    !v2_node_is_position(record@nodes[[leaf]])
+}
+
+# The nearest valid or not-sent ancestor of `leaf` (inclusive); the root when
+# no position exists on the path.
+v2_coherent_leaf <- function(record, leaf = record@active_leaf) {
+  repeat {
+    node <- record@nodes[[leaf]]
+    if (v2_node_is_position(node) || is.null(node@parent_id)) {
+      return(leaf)
+    }
+    leaf <- node@parent_id
+  }
+}
+
+# The in-memory view an unresolved record is shown through: valid and
+# not-sent nodes with their ancestors (structure only), `children` and
+# `selected_child` repaired, pending messages cleared, and the active leaf
+# moved to the coherent leaf. It is only ever displayed; never serialize it.
+v2_isolated_view <- function(record) {
+  leaf <- v2_coherent_leaf(record, record@active_leaf)
+  root <- v2_root_id(record)
+  keep <- root
+  for (id in names(record@nodes)) {
+    if (!v2_node_is_position(record@nodes[[id]])) {
+      next
+    }
+    cursor <- id
+    while (!is.null(cursor) && !cursor %in% keep) {
+      keep <- c(keep, cursor)
+      cursor <- record@nodes[[cursor]]@parent_id
+    }
+  }
+  record@nodes <- record@nodes[names(record@nodes) %in% keep]
+  for (id in names(record@nodes)) {
+    node <- record@nodes[[id]]
+    node@children <- node@children[node@children %in% keep]
+    if (
+      !is.null(node@selected_child) && !node@selected_child %in% node@children
+    ) {
+      stamps <- vapply(
+        node@children,
+        function(child) record@nodes[[child]]@created_at,
+        character(1)
+      )
+      # Newest child; insertion order breaks timestamp ties.
+      node@selected_child <- if (length(stamps)) {
+        node@children[[max(which(stamps == max(stamps)))]]
+      }
+    }
+    if (identical(node@status, "pending")) {
+      node@messages <- list()
+    }
+    record@nodes[[id]] <- node
+  }
+  if (!v2_node_is_position(record@nodes[[root]]) && length(keep) == 1L) {
+    record@nodes[[root]]@input <- NULL
+    record@nodes[[root]]@messages <- list()
+  }
+  v2_set_active_leaf(record, leaf)
 }

@@ -1737,8 +1737,11 @@ chat_append_stream <- function(
       ownership$set_open(FALSE)
       tryCatch(
         ownership$owner$on_response_error(
-          sanitized_error_message(reason),
-          sanitized_chat_error(reason),
+          if (ownership$streamed()) {
+            V2_ERROR_STREAM_TERMINAL
+          } else {
+            V2_ERROR_STREAM_START
+          },
           ownership = ownership
         ),
         error = function(e) notify_error("Could not save conversation", e)
@@ -1803,6 +1806,9 @@ rlang::on_load(
       }
       if (coro::is_exhausted(msg)) {
         break
+      }
+      if (!is.null(ownership)) {
+        ownership$note_chunk()
       }
 
       res$add(msg)

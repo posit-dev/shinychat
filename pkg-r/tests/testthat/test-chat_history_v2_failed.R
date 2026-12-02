@@ -565,19 +565,31 @@ test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
   expect_identical(fx$provider, provider)
 })
 
-test_that("FA4 a pending or candidate selection still fails closed", {
+test_that("FA4 a pending or candidate selection restores as an interrupted viewer", {
   fx <- fa_fixture()
   with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     raw <- only_record(fx$store, partition)
+    bytes <- fa_bytes(fx)
+    puts <- fx$store$puts
     for (checkpoint in c("candidate", "invalid")) {
       raw$nodes$n_0002$checkpoint <- checkpoint
-      expect_error(
-        owner$restore(raw$id, raw),
-        "without a valid checkpoint"
-      )
+      spy$messages <- list()
+      owner$restore(raw$id, raw)
+      wait_for(session, function() is.null(fa_private(owner)$restore_operation))
+      # The unresolved leaf is replaced by its nearest checkpoint ancestor,
+      # shown read-only; nothing is written back.
+      expect_identical(owner$record@active_leaf, "n_0001")
+      expect_identical(fa_private(owner)$restriction, "interrupted")
+      expect_identical(fa_displayed(spy), c("X", "echo: X"))
+      update <- fa_last(spy, "history_update")
+      expect_true(update$active_read_only)
+      expect_identical(update$active_read_only_reason, "interrupted")
+      expect_false(update$active_can_resubmit)
     }
+    expect_identical(fx$store$puts, puts)
+    expect_identical(fa_bytes(fx), bytes)
   })
 })
 
@@ -1015,7 +1027,7 @@ test_that("FB3 refusals are pre-staging and change nothing", {
   )
 })
 
-test_that("FB3 Retry of a healthy or ordinary-error row is refused", {
+test_that("FB3 Retry of a healthy row is refused and an ordinary error row is retryable only unrestricted", {
   fx <- fa_fixture()
   seen <- fb_notifications()
   with_v2_chat(fx$client, fx$store, correlated_input = TRUE, {
@@ -1044,6 +1056,9 @@ test_that("FB3 Retry of a healthy or ordinary-error row is refused", {
     expect_identical(fb_snapshot(fx, owner), before)
 
     # An ordinary error row (provider failure) is not a not-sent position.
+    # Leaf C makes it retryable, but only while nothing restricts the
+    # conversation (the error rows themselves are covered in
+    # test-chat_history_v2_errors.R).
     record <- v2_finish_exchange(
       owner$record,
       "n_0002",
@@ -1053,6 +1068,10 @@ test_that("FB3 Retry of a healthy or ordinary-error row is refused", {
     owner$record <- record
     expect_false(v2_node_not_sent(owner$record@nodes$n_0002))
     private$send_metadata()
+    expect_true(fa_last(spy, "update_exchange_metadata")$data[["2"]]$retryable)
+    private$mark_restriction("app_restore_failed")
+    spy$messages <- list()
+    private$send_metadata()
     expect_false(fa_last(spy, "update_exchange_metadata")$data[["2"]]$retryable)
     before <- fb_snapshot(fx, owner)
     seen$text <- character()
@@ -1060,7 +1079,7 @@ test_that("FB3 Retry of a healthy or ordinary-error row is refused", {
     suppressWarnings(fb_resubmit(session, "ordinary"))
     expect_identical(
       fa_last(spy, "history_transition_rejected")$reason,
-      "This message can no longer be resubmitted."
+      "This conversation is read-only, so this message cannot be resubmitted."
     )
     expect_length(seen$text, 1L)
     expect_identical(fb_snapshot(fx, owner), before)
@@ -1120,9 +1139,11 @@ test_that("FB3 the owner rejects with the wire reason classes", {
     expect_identical(reason(owner$resubmit(2L, "retry", "r5")), "unavailable")
     private$pending_node_id <- NULL
     private$restriction <- "model_unavailable"
-    expect_identical(reason(owner$resubmit(2L, "retry", "r6")), "read_only")
+    # `model_unavailable` resolves only for the selected not-sent leaf (A5
+    # covers its recovery); an ordinary row stays read-only.
+    expect_identical(reason(owner$resubmit(0L, "retry", "r6")), "read_only")
     expect_identical(reason(owner$edit(0L, "x", "r7")), "read_only")
-    expect_false(private$can_resubmit())
+    expect_true(private$can_resubmit())
     private$restriction <- NULL
     expect_true(private$can_resubmit())
   })
