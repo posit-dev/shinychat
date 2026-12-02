@@ -1499,13 +1499,17 @@ export function chatReducer(state: ChatState, action: AnyAction): ChatState {
     }
 
     case "history_withdrawn": {
-      // The server withdrew history (`history_update` with enabled: false),
-      // so nothing owns branch navigation any more: drop the sibling
-      // metadata the previous owner projected. The transcript stays,
-      // including `exchange` facts (not-sent and response-error notices);
-      // its Edit/Retry controls are already withheld while history is
-      // disabled. Read-only browsing is distinct: history stays enabled
-      // there and keeps its sibling navigation.
+      // The server turned history off (`history_update` with enabled:
+      // false) while the user is still looking at a transcript. Branch
+      // navigation goes away with it, so a leftover "2 / 3" switcher would
+      // point at branches nothing can switch to. `siblings` exists only to
+      // drive that switcher, so clear it.
+      //
+      // Keep `exchange`: it records what happened to a message's content
+      // (not sent, errored), which stays true and useful without history.
+      // Edit/Retry are already hidden while history is disabled, so there
+      // is nothing else to undo here. Read-only conversations keep history
+      // enabled and never reach this case.
       if (!state.messages.some((msg) => msg.siblings)) return state
       return {
         ...state,

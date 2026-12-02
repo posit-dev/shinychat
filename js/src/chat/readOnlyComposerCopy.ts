@@ -1,22 +1,65 @@
+import type { ReadOnlyReason } from "../transport/types"
 import type { ChatMessageData } from "./state"
 import type { HistorySnapshot } from "./historyStore"
 
+const READ_ONLY_COPY_BY_REASON: Record<ReadOnlyReason, string> = {
+  app_restore_failed:
+    "This conversation can be viewed but not continued. Its saved application state couldn't be restored.",
+  interrupted:
+    "This conversation was interrupted and can be viewed but not continued. Start a New chat to continue chatting.",
+  model_unavailable:
+    "This conversation can be viewed but not continued. Its saved model context couldn't be loaded.",
+}
+
+// Servers that predate `readOnlyReason` only ever made a conversation
+// read-only because its model context was unavailable.
+const LEGACY_READ_ONLY_COPY = READ_ONLY_COPY_BY_REASON.model_unavailable
+
+const NOT_SENT_COPY =
+  "This message was not sent. Retry or edit it after the application is ready, or start a New chat."
+
+type ReadOnlyCopyHistory = Pick<
+  HistorySnapshot,
+  "readOnly" | "readOnlyReason" | "canResubmit"
+>
+
 /**
- * Composer copy for a selected explicit cancelled exchange.
+ * Explanation shown in the composer while the conversation is read-only.
  *
- * A cancelled row whose saved model context is invalid is published as
- * `active_read_only` with no reason and `preparation_failed` exchange
- * metadata, which the generic read-only copy would describe as "not sent" or
- * as an unloadable model context. Neither is true of a cancelled response.
- *
- * The selected row is the last transcript row that carries exchange
- * metadata (the server publishes metadata for visible user rows only, and a
- * terminal incomplete row is always the leaf). Returns `null` for anything
- * else so the caller keeps its existing copy: not-sent errors, reasoned
- * read-only states, and non-terminal rows are deliberately out of scope.
+ * Precedence: a cancelled exchange, then a resubmittable (not-sent) state,
+ * then the server-provided `readOnlyReason`.
  */
-export function cancelledReadOnlyCopy(
-  history: Pick<HistorySnapshot, "readOnly" | "readOnlyReason" | "canResubmit">,
+export function readOnlyComposerCopy(
+  history: ReadOnlyCopyHistory,
+  messages: readonly ChatMessageData[],
+): string {
+  return (
+    cancelledExchangeCopy(history, messages) ??
+    (history.canResubmit
+      ? NOT_SENT_COPY
+      : history.readOnlyReason
+        ? READ_ONLY_COPY_BY_REASON[history.readOnlyReason]
+        : LEGACY_READ_ONLY_COPY)
+  )
+}
+
+/**
+ * Composer copy for a selected exchange that the user cancelled.
+ *
+ * A cancelled exchange whose saved model context is invalid is published as
+ * `active_read_only` with no reason and `preparation_failed` exchange
+ * metadata. The generic copy would describe it as "not sent" or as an
+ * unloadable model context; neither is true of a cancelled response.
+ *
+ * The selected exchange is the one on the last displayed message that
+ * carries `exchange` metadata (the server publishes it for visible user
+ * messages only, and a terminal incomplete exchange is always the leaf).
+ * Returns `null` for anything else so the caller keeps its existing copy:
+ * not-sent errors, reasoned read-only states, and non-terminal exchanges are
+ * deliberately out of scope.
+ */
+function cancelledExchangeCopy(
+  history: ReadOnlyCopyHistory,
   messages: readonly ChatMessageData[],
 ): string | null {
   if (!history.readOnly || history.readOnlyReason !== undefined) return null
