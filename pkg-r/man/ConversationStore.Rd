@@ -23,7 +23,11 @@ footprint for that conversation, e.g. on-disk bytes).
 \code{schema_version} compatibility is enforced by the framework's
 \code{HistoryController}, not by this class -- it calls \code{check_schema_version()}
 on every record it reads from a store and every record it is about to
-write, so a custom store doesn't need to check it itself.
+write, so a custom store doesn't need to check it itself. Records come in
+two shapes: \code{get()} may return either a v1-shaped plain list (the
+framework upgrades it on read) or a detached schema-2 plain list, while
+\code{put()} only ever receives detached schema-2 plain lists -- a store never
+needs to convert between the two schemas.
 }
 \section{Methods}{
 \subsection{Public methods}{

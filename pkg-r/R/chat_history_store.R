@@ -42,7 +42,11 @@ partition_key <- function(partition) {
 #' `schema_version` compatibility is enforced by the framework's
 #' `HistoryController`, not by this class -- it calls `check_schema_version()`
 #' on every record it reads from a store and every record it is about to
-#' write, so a custom store doesn't need to check it itself.
+#' write, so a custom store doesn't need to check it itself. Records come in
+#' two shapes: `get()` may return either a v1-shaped plain list (the
+#' framework upgrades it on read) or a detached schema-2 plain list, while
+#' `put()` only ever receives detached schema-2 plain lists -- a store never
+#' needs to convert between the two schemas.
 #' @export
 ConversationStore <- R6::R6Class(
   "ConversationStore",
@@ -500,6 +504,10 @@ FileConversationStore <- R6::R6Class(
       cdir <- safe_conv_path(private$partition_dir(partition), id)
       record_file <- file.path(cdir, "record.json")
       if (!file.exists(record_file)) {
+        # The record is gone from disk -- e.g. deleted by another process
+        # since list() warmed the cache. Drop the cached metas so the next
+        # list() reflects the delete instead of still showing it.
+        private$meta_cache[[partition_key(partition)]] <- NULL
         return(NULL)
       }
       raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
@@ -593,13 +601,21 @@ FileConversationStore <- R6::R6Class(
         turns <- lapply(turn_ids_present, function(tid) {
           turns_map[[as.character(tid)]]
         })
-        nodes[[nid]] <- list(
+        node_list <- list(
           parent = node_data$parent,
           children = node_data$children,
           turns = turns,
           ui = ui_map[[nid]],
           selected_child = node_data$selected_child
         )
+        # A turn_ids entry with no decodable line means the recorded turns
+        # are incomplete: mark the node so the v1 importer can refuse to
+        # build a silently-empty model context from it. Otherwise the
+        # field is omitted entirely (assigning NULL would keep the name).
+        if (length(turn_ids_present) < length(node_data$turn_ids)) {
+          node_list$turns_missing <- TRUE
+        }
+        nodes[[nid]] <- node_list
       }
 
       list(
@@ -632,11 +648,17 @@ FileConversationStore <- R6::R6Class(
       record_file <- file.path(cdir, "record.json")
       # Check the on-disk schema version before creating any directory or
       # touching any file -- a rejection here must leave the filesystem
-      # untouched.
+      # untouched. The one allowed mismatch is the lazy-conversion upgrade:
+      # a v2 record may overwrite the v1 record it was upgraded from on
+      # read. Every other mismatch -- in practice v1 over v2 -- stays
+      # refused.
+      overwriting_v1 <- FALSE
       if (file.exists(record_file) && !dir.exists(record_file)) {
         existing_raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
         existing_version <- check_schema_version(existing_raw$schema_version)
-        if (existing_version != schema_version) {
+        if (existing_version == 1L && schema_version == 2L) {
+          overwriting_v1 <- TRUE
+        } else if (existing_version != schema_version) {
           rlang::abort(
             "Cannot overwrite a conversation with a different schema version."
           )
@@ -652,6 +674,40 @@ FileConversationStore <- R6::R6Class(
         history_write_temp_record(json, tmp)
         if (!suppressWarnings(file.rename(tmp, record_file))) {
           rlang::abort(paste0("Failed to write conversation: ", cdir))
+        }
+        if (overwriting_v1) {
+          # record.json is already published as v2, so the v1 append-only
+          # side files are dead (get() reads only record.json). Remove them
+          # strictly after the atomic replace -- a failed write above left
+          # every v1 file untouched. A failed removal is a warning, never
+          # an error: v2 is live regardless of leftover side files.
+          for (name in c("turns.jsonl", "ui.jsonl")) {
+            old_file <- file.path(cdir, name)
+            if (!file.exists(old_file)) {
+              next
+            }
+            reason <- NULL
+            removed <- withCallingHandlers(
+              file.remove(old_file),
+              warning = function(w) {
+                reason <<- trimws(conditionMessage(w))
+                invokeRestart("muffleWarning")
+              }
+            )
+            if (!isTRUE(removed)) {
+              rlang::warn(paste0(
+                "Conversation ",
+                record$id,
+                " was upgraded to schema 2, but the old file ",
+                name,
+                " could not be removed: ",
+                reason %||% "unknown error"
+              ))
+            }
+          }
+          # The v1 write state (turn seq map and ui digests) is dead too:
+          # no future put() of this conversation can use it.
+          private$write_state[[private$ws_key(partition, record$id)]] <- NULL
         }
         private$meta_cache[[key]] <- NULL
         return(invisible(NULL))

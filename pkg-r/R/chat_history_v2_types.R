@@ -51,7 +51,8 @@ V2StoredMessage <- S7::new_class(
     version = S7::class_integer,
     role = S7::class_character,
     segments = S7::class_list,
-    attachments = S7::class_list | NULL
+    attachments = S7::class_list | NULL,
+    extra = S7::class_list
   )
 )
 
@@ -136,7 +137,8 @@ new_v2_stored_message <- function(role, segments, attachments = NULL) {
     version = STORED_UI_VERSION,
     role = role,
     segments = segments,
-    attachments = attachments
+    attachments = attachments,
+    extra = v2_empty_extra()
   )
 }
 
@@ -680,7 +682,7 @@ v2_stored_message_to_list <- function(message) {
   if (!is.null(message@attachments)) {
     out$attachments <- message@attachments
   }
-  out
+  v2_merge_extra(out, message@extra)
 }
 
 v2_captured_message_to_list <- function(message) {
@@ -792,10 +794,49 @@ v2_extract_extra <- function(data, known) {
   extra[vapply(extra, function(v) !is.null(v), logical(1))]
 }
 
+v2_invalid_record <- function(message) {
+  rlang::abort(message, class = "shinychat_error_invalid_record")
+}
+
+# The reader's type checks: a stored plain list is untrusted input, and
+# `as.character()` / `as.integer()` coercion would otherwise turn a mistyped
+# id or version into a different, plausible-looking value.
+v2_check_object <- function(data, label) {
+  if (!is.list(data)) {
+    v2_invalid_record(paste0(label, " must be an object."))
+  }
+}
+
+v2_check_string <- function(value, label, null_ok = FALSE) {
+  if (is.null(value) && null_ok) {
+    return(invisible())
+  }
+  if (!is.character(value) || length(value) != 1L || is.na(value)) {
+    v2_invalid_record(paste0(label, " must be a string."))
+  }
+}
+
+v2_check_list <- function(value, label) {
+  if (!is.null(value) && !is.list(value)) {
+    v2_invalid_record(paste0(label, " must be a list."))
+  }
+}
+
 v2_state_entry_from_list <- function(data) {
+  v2_check_object(data, "StateEntry")
   # `data` may legitimately be NULL: a null state value is the deliberate
   # exception that must survive compact serialization.
   v2_check_fields(data, c("kind", "version", "mode"), "StateEntry")
+  v2_check_string(data$kind, "StateEntry kind")
+  v2_check_string(data$mode, "StateEntry mode")
+  if (
+    !is.numeric(data$version) ||
+      length(data$version) != 1L ||
+      is.na(data$version) ||
+      data$version != trunc(data$version)
+  ) {
+    v2_invalid_record("StateEntry version must be an integer.")
+  }
   entry <- V2StateEntry(
     kind = as.character(data$kind),
     version = as.integer(data$version),
@@ -810,17 +851,30 @@ v2_state_entry_from_list <- function(data) {
 }
 
 v2_stored_message_from_list <- function(data) {
+  v2_check_object(data, "StoredMessage")
   v2_check_fields(data, c("version", "role", "segments"), "StoredMessage")
+  v2_check_string(data$role, "StoredMessage role")
+  v2_check_list(data$segments, "StoredMessage segments")
+  v2_check_list(data$attachments, "StoredMessage attachments")
   V2StoredMessage(
     version = as.integer(data$version),
     role = as.character(data$role),
     segments = as.list(data$segments),
-    attachments = data$attachments
+    attachments = data$attachments,
+    extra = v2_extract_extra(
+      data,
+      c("version", "role", "segments", "attachments")
+    )
   )
 }
 
 v2_captured_message_from_list <- function(data) {
+  v2_check_object(data, "CapturedMessage")
   v2_check_fields(data, c("role", "segments"), "CapturedMessage")
+  v2_check_string(data$role, "CapturedMessage role")
+  v2_check_list(data$segments, "CapturedMessage segments")
+  v2_check_string(data$icon, "CapturedMessage icon", null_ok = TRUE)
+  v2_check_list(data$attachments, "CapturedMessage attachments")
   V2CapturedMessage(
     role = as.character(data$role),
     segments = as.list(data$segments),
@@ -831,7 +885,9 @@ v2_captured_message_from_list <- function(data) {
 }
 
 v2_error_entry_from_list <- function(data) {
+  v2_check_object(data, "ErrorEntry")
   v2_check_fields(data, "message", "ErrorEntry")
+  v2_check_string(data$message, "ErrorEntry message")
   V2ErrorEntry(
     message = as.character(data$message),
     extra = v2_extract_extra(data, "message")
@@ -868,6 +924,31 @@ v2_node_from_list <- function(data, node_id) {
     c("created_at", "status"),
     paste0("Node ", node_id)
   )
+  label <- paste0("Node ", node_id)
+  v2_check_string(data$parent_id, paste0(label, " parent_id"), null_ok = TRUE)
+  v2_check_string(
+    data$selected_child,
+    paste0(label, " selected_child"),
+    null_ok = TRUE
+  )
+  v2_check_string(data$created_at, paste0(label, " created_at"))
+  v2_check_string(data$status, paste0(label, " status"))
+  if (
+    !is.null(data$children) &&
+      !(is.character(data$children) ||
+        (is.list(data$children) &&
+          all(vapply(data$children, rlang::is_string, logical(1)))))
+  ) {
+    v2_invalid_record(paste0(label, " children must be a list of node ids."))
+  }
+  v2_check_list(data$messages, paste0(label, " messages"))
+  if (
+    !is.null(data$state) &&
+      (!is.list(data$state) ||
+        (length(data$state) > 0 && !rlang::is_named(data$state)))
+  ) {
+    v2_invalid_record(paste0(label, " state must be an object."))
+  }
   state <- if (is.null(data$state)) {
     structure(list(), names = character())
   } else {
@@ -951,7 +1032,38 @@ v2_validate_parents <- function(nodes) {
   }
 }
 
+# The typed reader. Every way a stored plain list can be malformed surfaces
+# as `shinychat_error_invalid_record` (or, for a record from a newer writer,
+# the unsupported-version error), never as a bare S7 validation or
+# subscript error, so callers can treat "this record cannot be read" as one
+# failure class.
 v2_record_from_list <- function(data) {
+  tryCatch(
+    v2_parse_record(data),
+    # One handler: with several, a handler's re-signal would be caught by
+    # the sibling `error` handler.
+    error = function(e) {
+      if (
+        inherits(
+          e,
+          c(
+            "shinychat_error_invalid_record",
+            "shinychat_error_unsupported_schema_version"
+          )
+        )
+      ) {
+        rlang::cnd_signal(e)
+      }
+      rlang::abort(
+        "Malformed conversation record.",
+        class = "shinychat_error_invalid_record",
+        parent = e
+      )
+    }
+  )
+}
+
+v2_parse_record <- function(data) {
   if (!is.list(data) || is.null(data$schema_version)) {
     rlang::abort(
       "Conversation record must be an object with a schema_version.",
@@ -970,12 +1082,27 @@ v2_record_from_list <- function(data) {
     c("id", "title", "created_at", "updated_at", "nodes"),
     "ConversationRecord"
   )
+  for (field in c("id", "title", "created_at", "updated_at")) {
+    v2_check_string(data[[field]], paste0("ConversationRecord ", field))
+  }
+  v2_check_string(data$active_leaf, "ConversationRecord active_leaf", TRUE)
+  if (
+    !is.list(data$nodes) ||
+      (length(data$nodes) > 0 && !rlang::is_named(data$nodes))
+  ) {
+    v2_invalid_record("ConversationRecord nodes must be an object.")
+  }
   nodes <- lapply(names(data$nodes), function(id) {
     v2_node_from_list(data$nodes[[id]], id)
   })
   names(nodes) <- names(data$nodes)
   v2_validate_parents(nodes)
-  V2Record(
+  if (!is.null(data$active_leaf) && !data$active_leaf %in% names(nodes)) {
+    v2_invalid_record(
+      paste0("Active leaf ", data$active_leaf, " is not a node of the record.")
+    )
+  }
+  record <- V2Record(
     schema_version = 2L,
     id = as.character(data$id),
     title = as.character(data$title),
@@ -1006,6 +1133,9 @@ v2_record_from_list <- function(data) {
       )
     )
   )
+  # Exactly one root: a record with none or several is a corrupt tree.
+  v2_root_id(record)
+  record
 }
 
 v2_resolve_values <- function(record, node_id = record@active_leaf) {

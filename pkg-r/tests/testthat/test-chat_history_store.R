@@ -454,6 +454,170 @@ test_that("FileConversationStore: put errors when atomic rename fails", {
   )
 })
 
+test_that("FileConversationStore: put v2 over v1 upgrades the record", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+  expect_true(file.exists(file.path(cdir, "turns.jsonl")))
+  expect_true(file.exists(file.path(cdir, "ui.jsonl")))
+
+  # The lazy-conversion upgrade: a v2 record overwrites the v1 record it
+  # was upgraded from on read. The dead v1 side files must be gone.
+  v2 <- v2_detach_record(new_v2_record("Upgraded title", id = v1$id))
+  store$put(partition, v2)
+
+  raw <- jsonlite::fromJSON(
+    file.path(cdir, "record.json"),
+    simplifyVector = FALSE
+  )
+  expect_identical(check_schema_version(raw$schema_version), 2L)
+  expect_false(file.exists(file.path(cdir, "turns.jsonl")))
+  expect_false(file.exists(file.path(cdir, "ui.jsonl")))
+  expect_identical(store$get(partition, v1$id), v2)
+
+  metas <- store$list(partition)
+  expect_length(metas, 1L)
+  expect_identical(metas[[1]]$id, v1$id)
+  expect_identical(metas[[1]]$title, "Upgraded title")
+})
+
+test_that("FileConversationStore: failed v2-over-v1 publication leaves the v1 record intact", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade-fail"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+  before <- store_file_snapshot(cdir)
+  v2 <- v2_detach_record(new_v2_record("Upgraded", id = v1$id))
+
+  # Fail the final publication rename without touching any v1 file: the
+  # temp file is never created, so file.rename() has no source and fails
+  # exactly where a collision would -- the abort path under test -- while all
+  # three v1 files stay readable for the byte-equal check. (Replacing
+  # record.json with a directory, the trick the v1 test above uses, would
+  # destroy the very bytes this test must compare.) The mock is scoped to
+  # this helper so a later v1 retry put writes normally.
+  fail_publication <- function() {
+    testthat::local_mocked_bindings(
+      history_write_temp_record = function(json, path) NULL
+    )
+    store$put(partition, v2)
+  }
+  expect_error(fail_publication(), "Failed to write conversation")
+
+  expect_identical(store_file_snapshot(cdir), before)
+  expect_length(list.files(cdir, pattern = "\\.json\\.tmp$"), 0L)
+
+  # The v1 record is still live: a v1 retry put (journal append + record
+  # rewrite) works as if nothing happened.
+  retry <- store_test_record_add_node(v1)
+  expect_no_warning(store$put(partition, retry))
+  restored <- store$get(partition, v1$id)
+  expect_identical(sort(names(restored$nodes)), c("n_0001", "n_0002"))
+})
+
+test_that("FileConversationStore: v2 upgrade warns when an old v1 side file cannot be removed", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade-warning"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+
+  # turns.jsonl as a non-empty directory: file.remove() fails on it.
+  unlink(file.path(cdir, "turns.jsonl"))
+  dir.create(file.path(cdir, "turns.jsonl"))
+  cat("stuck\n", file = file.path(cdir, "turns.jsonl", "keep"))
+
+  v2 <- v2_detach_record(new_v2_record("Upgraded", id = v1$id))
+  expect_warning(
+    store$put(partition, v2),
+    "was upgraded to schema 2, but the old file turns.jsonl could not be removed"
+  )
+
+  # record.json is already published as v2, so the upgrade stands.
+  expect_identical(store$get(partition, v1$id), v2)
+  expect_false(file.exists(file.path(cdir, "ui.jsonl")))
+  expect_true(dir.exists(file.path(cdir, "turns.jsonl")))
+
+  # v2 over v2 afterwards works and does not warn: there is no v1 cleanup
+  # left to attempt, even though the stuck file is still on disk.
+  v2_again <- v2
+  v2_again$title <- "Upgraded again"
+  expect_no_warning(store$put(partition, v2_again))
+  expect_identical(store$get(partition, v1$id), v2_again)
+})
+
+test_that("FileConversationStore: put v1 over an on-disk v2 record is refused", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v2 <- v2_detach_record(new_v2_record("v2", id = "conv-downgrade"))
+  store$put(partition, v2)
+  cdir <- store_conv_dir(dir, partition, v2)
+  before <- store_file_snapshot(cdir)
+
+  v1 <- store_test_record()
+  v1$id <- "conv-downgrade"
+  expect_error(
+    store$put(partition, v1),
+    "Cannot overwrite a conversation with a different schema version\\."
+  )
+  expect_identical(store_file_snapshot(cdir), before)
+  expect_identical(store$get(partition, v2$id), v2)
+})
+
+test_that("FileConversationStore: v2 put for a new id and v2 over v2", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+
+  v2 <- v2_detach_record(new_v2_record("First", id = "conv-v2-fresh"))
+  expect_no_warning(store$put(partition, v2))
+  cdir <- store_conv_dir(dir, partition, v2)
+  expect_identical(store$get(partition, v2$id), v2)
+  expect_identical(list.files(cdir), "record.json")
+
+  v2b <- v2
+  v2b$title <- "Second"
+  expect_no_warning(store$put(partition, v2b))
+  expect_identical(store$get(partition, v2$id), v2b)
+  metas <- store$list(partition)
+  expect_length(metas, 1L)
+  expect_identical(metas[[1]]$title, "Second")
+})
+
+test_that("FileConversationStore: get() miss after an external delete refreshes list()", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  rec <- store_test_record()
+  store$put(partition, rec)
+  expect_length(store$list(partition), 1L) # warm the meta cache
+
+  # Delete the conversation behind the store's back, like another process
+  # would. The get() miss must drop the cached metas so the stale entry
+  # stops showing up in list().
+  unlink(store_conv_dir(dir, partition, rec), recursive = TRUE)
+  expect_null(store$get(partition, rec$id))
+  expect_length(store$list(partition), 0L)
+
+  # In-process delete() keeps list() correct as before.
+  rec2 <- store_test_record()
+  rec2$id <- "conv-delete"
+  store$put(partition, rec2)
+  expect_length(store$list(partition), 1L)
+  store$delete(partition, rec2$id)
+  expect_length(store$list(partition), 0L)
+})
+
 test_that("FileConversationStore: list returns newest first, stable after update", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
@@ -735,6 +899,37 @@ test_that("store fixture matrix: malformed jsonl lines warn visibly", {
     paste0("turns.jsonl:2")
   )
   expect_equal(result$nodes$n_0001$turns, rec$nodes$n_0001$turns)
+})
+
+test_that("undecodable referenced turns mark the node turns_missing", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  rec <- store_test_record()
+  store$put(partition, rec)
+
+  # A clean read omits the marker entirely.
+  clean <- store$get(partition, rec$id)
+  expect_false("turns_missing" %in% names(clean$nodes$n_0001))
+
+  # Corrupt the node's recorded turn so the line parses as JSONL but the
+  # payload fails to deserialize: the turn_id has no decodable turn.
+  cdir <- store_conv_dir(dir, partition, rec)
+  turns_file <- file.path(cdir, "turns.jsonl")
+  lines <- readLines(turns_file)
+  entry <- jsonlite::fromJSON(lines[[1]], simplifyVector = FALSE)
+  entry$data <- "not a serialized turn"
+  writeLines(
+    jsonlite::toJSON(entry, auto_unbox = TRUE),
+    turns_file
+  )
+
+  expect_warning(
+    fetched <- FileConversationStore$new(dir = dir)$get(partition, rec$id),
+    "turns.jsonl:1"
+  )
+  expect_true(fetched$nodes$n_0001$turns_missing)
+  expect_equal(fetched$nodes$n_0001$turns, list())
 })
 
 test_that("store fixture matrix: changed UI content with same count re-persists", {
