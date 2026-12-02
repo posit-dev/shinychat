@@ -10,9 +10,8 @@ from shinychat._chat_transcript import ChatTranscript, TranscriptEntry
 from shinychat._chat_types import ContentSegment, StoredMessage, StoredSegment
 
 MATRIX_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "tests"
-    / "shared"
+    Path(__file__).resolve().parent
+    / "fixtures"
     / "message-transcript-matrix.json"
 )
 MATRIX = cast(list[dict[str, Any]], json.loads(MATRIX_PATH.read_text()))
@@ -98,6 +97,12 @@ def segments_for(operation: dict[str, Any]) -> list[ContentSegment]:
 @pytest.mark.anyio
 @pytest.mark.parametrize("case", MATRIX, ids=lambda case: case["name"])
 async def test_message_transcript_matrix(case: dict[str, Any]) -> None:
+    """Run one matrix case through the transcript's send-commit model.
+
+    Python-only by design: R has no send-commit transcript, so the
+    fixture lives under pkg-py/tests/fixtures/ rather than tests/shared/
+    (R's display capture is tested in test-chat_history_v2_owner.R).
+    """
     transcript = ChatTranscript()
     exchanges: dict[str, str] = {}
     transport: list[str] = []

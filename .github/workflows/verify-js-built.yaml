@@ -5,14 +5,14 @@ on:
     branches: ["main", "rc-*"]
     paths:
       - "js/**/*"
-      - "tests/shared/history-behavior-matrix.json"
-      - "pkg-r/tests/testthat/fixtures/history-behavior-matrix.json"
+      - "tests/shared/**"
+      - "pkg-r/tests/testthat/fixtures/**"
       - .github/workflows/verify-js-built.yaml
   pull_request:
     paths:
       - "js/**/*"
-      - "tests/shared/history-behavior-matrix.json"
-      - "pkg-r/tests/testthat/fixtures/history-behavior-matrix.json"
+      - "tests/shared/**"
+      - "pkg-r/tests/testthat/fixtures/**"
       - .github/workflows/verify-js-built.yaml
 
 jobs:

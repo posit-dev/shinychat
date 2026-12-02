@@ -10483,13 +10483,15 @@ async def test_released_v1_forms_never_warn_on_read(tmp_path: Path):
         assert isinstance(record, ConversationRecordV2), case["name"]
 
 
-# --- rename/delete/switch guards (previously the shared v1 behavior matrix)
+# --- rename/delete/switch guards (shared again by the v2 behavior matrix)
 #
-# These engine-independent controller guards used to be pinned cross-language
-# by tests/shared/history-behavior-matrix.json, whose Python harness ran the
-# v1 runtime and died with it (shinychat#4b9z). R keeps consuming the fixture
-# until Phase 6 re-derives the matrix for the single v2 engine; these unit
-# pins keep the guards themselves covered in Python until then.
+# These engine-independent controller guards are pinned cross-language by
+# tests/shared/history-behavior-matrix.json (schema v2), consumed by
+# test_history_behavior_matrix.py here and by the R runner on identical
+# bytes (the v1 harness died with the v1 runtime, shinychat#4b9z, and the
+# matrix was re-derived for the single v2 engine in shinychat#ybb1).
+# These unit pins stay as fast direct pins: they exercise the guards
+# without paying for the full seeded-exchange setup the matrix needs.
 
 
 async def _recorder_with_active_record() -> tuple[
