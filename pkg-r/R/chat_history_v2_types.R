@@ -99,7 +99,7 @@ HistV2ExchangeNode <- S7::new_class(
     messages = S7::class_list,
     state = S7::new_property(
       S7::class_list,
-      default = structure(list(), names = character())
+      default = quote(structure(list(), names = character()))
     ),
     error = NULL | HistV2ErrorEntry,
     checkpoint = S7::new_property(
@@ -111,7 +111,10 @@ HistV2ExchangeNode <- S7::new_class(
       default = "candidate"
     ),
     not_sent = NULL | S7::class_logical,
-    extra = S7::new_property(S7::class_list, default = hist_v2_empty_extra())
+    extra = S7::new_property(
+      S7::class_list,
+      default = quote(hist_v2_empty_extra())
+    )
   )
 )
 
@@ -143,7 +146,10 @@ HistV2Record <- S7::new_class(
       default = quote(if (missing(nodes)) names(nodes)[[1L]])
     ),
     bookmark_state_id = NULL | S7::class_character,
-    extra = S7::new_property(S7::class_list, default = hist_v2_empty_extra())
+    extra = S7::new_property(
+      S7::class_list,
+      default = quote(hist_v2_empty_extra())
+    )
   )
 )
 
