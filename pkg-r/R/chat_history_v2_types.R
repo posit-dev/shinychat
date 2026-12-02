@@ -241,6 +241,19 @@ v2_open_exchange <- function(record, input = NULL, parent_id = NULL) {
   record
 }
 
+# Open one inputless position under the active leaf and select it. Standalone
+# UI that no accepted input explains (a complete `chat_append()` with no open
+# exchange) lives here: attribution is positional (`input = NULL`), so no
+# schema field marks it. Unlike `v2_open_exchange()`, which an ordinary
+# submission uses without recording a selection, this sets `selected_child`
+# along the whole path (Python's `open_inputless_exchange()`), so navigation
+# and bookmarks name the position the UI actually occupies.
+v2_open_inputless_exchange <- function(record) {
+  parent_id <- record@active_leaf
+  opened <- v2_open_exchange(record, input = NULL, parent_id = parent_id)
+  v2_set_active_leaf(opened, opened@active_leaf)
+}
+
 # A state entry this version recaptures is replaced whole: the old entry's
 # unknown fields described the old data.
 v2_set_state_entry <- function(record, node_id, entry) {

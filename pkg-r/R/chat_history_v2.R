@@ -510,6 +510,7 @@ HistoryOwnerV2 <- R6::R6Class(
           private$editing ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
+          !is.null(private$ui_stream) ||
           (!is.null(private$response_busy) && private$response_busy())
       ) {
         v2_reject_transition("unavailable")
@@ -741,11 +742,33 @@ HistoryOwnerV2 <- R6::R6Class(
         )
       }
       capture_error <- NULL
-      root_id <- v2_root_id(record)
-      if (identical(record@active_leaf, root_id)) {
+      # The first accepted input defines the starting frame, wherever it
+      # attaches: standalone UI shown before it can already have moved the
+      # selected leaf off the root, and an inputless position is not an
+      # accepted exchange (Python `is_first_input`). The frame lands on the
+      # position the input attaches to, so the new exchange inherits the
+      # live model/app state instead of a stale root frame.
+      start_id <- record@active_leaf
+      capture_start <- !any(vapply(
+        record@nodes,
+        function(node) !is.null(node@input),
+        logical(1)
+      )) &&
+        identical(record@nodes[[start_id]]@checkpoint, "valid")
+      # A record that standalone UI created is still titled with the
+      # placeholder; the first typed message names it like any other chat.
+      if (
+        capture_start &&
+          !created &&
+          is.null(record@title_source) &&
+          identical(record@title, V2_PLACEHOLDER_TITLE)
+      ) {
+        record@title <- v2_fallback_title(text)
+      }
+      if (capture_start) {
         frame <- tryCatch(
           {
-            captured <- private$capture_starting_state(record)
+            captured <- private$capture_starting_state(record, start_id)
             v2_detach_record(captured)
             captured
           },
@@ -755,8 +778,8 @@ HistoryOwnerV2 <- R6::R6Class(
           stop(frame)
         }
         if (inherits(frame, "error")) {
-          if (is.null(record@nodes[[root_id]]@state[["shinychat:turns"]])) {
-            record@nodes[[root_id]]@checkpoint <- "invalid"
+          if (is.null(record@nodes[[start_id]]@state[["shinychat:turns"]])) {
+            record@nodes[[start_id]]@checkpoint <- "invalid"
           }
           capture_error <- frame
         } else {
@@ -770,7 +793,7 @@ HistoryOwnerV2 <- R6::R6Class(
         attachments = attachments
       )
       record <- v2_open_exchange(record, input = input_message)
-      first <- identical(record@nodes[[record@active_leaf]]@parent_id, root_id)
+      first <- capture_start
       if (!first) {
         record <- tryCatch(
           {
@@ -790,6 +813,7 @@ HistoryOwnerV2 <- R6::R6Class(
       self$record <- record
       private$invalidate_metadata()
       private$pending_node_id <- record@active_leaf
+      private$pending_ui <- NULL
       private$revoke_stream()
       private$pending_input_source <- source
       private$admission_client <- private$client
@@ -975,6 +999,23 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       identity <- new.env(parent = emptyenv())
       private$stream_identity <- identity
+      # A slash handler that displayed messages and then claims a stream for
+      # its reply hands those messages (after the echoed command) to the
+      # claimed exchange as out-of-band UI: the stream's terminal capture
+      # derives its display from model turns and would otherwise drop them.
+      display <- private$slash_display
+      if (
+        identical(source, "slash") &&
+          !is.null(display) &&
+          display$current() &&
+          length(display$messages) > 1L
+      ) {
+        private$pending_ui <- list(
+          record_id = self$record@id,
+          node_id = node_id,
+          messages = display$messages[-1L]
+        )
+      }
       current <- function() {
         identical(private$pending_node_id, node_id) &&
           identical(private$stream_identity, identity) &&
@@ -989,7 +1030,15 @@ HistoryOwnerV2 <- R6::R6Class(
         display_parent_turns = private$admitted_parent_turns(client),
         exchange_id = node_id,
         owner = self,
-        set_open = function(open) identity$open <- open,
+        set_open = function(open) {
+          identity$open <- open
+          # Once the display stream has opened, the exchange no longer admits
+          # out-of-band UI, even after the stream ends and before its
+          # terminal capture.
+          if (open) {
+            identity$started <- TRUE
+          }
+        },
         # The first stream item separates a stream the provider rejected
         # outright (`V2_ERROR_STREAM_START`) from one that failed after
         # delivering content (`V2_ERROR_STREAM_TERMINAL`). `open` cannot:
@@ -1092,30 +1141,133 @@ HistoryOwnerV2 <- R6::R6Class(
         display$deferred <- TRUE
         return(NULL)
       }
-      msg <- emit_chat_message(
-        private$chat_id,
-        list(role = role, content = contents_shinychat_wrapped(response)),
-        chunk = FALSE,
-        icon = icon,
-        session = private$session
-      )
-      display$messages <- c(
-        display$messages,
-        list(new_v2_captured_message(
-          msg$role,
-          msg$segments,
-          icon = msg$icon
-        ))
-      )
-      value <- if (is.character(response)) {
-        paste(response, collapse = "")
-      } else {
-        list(response)
-      }
-      result <- promises::promise_resolve(value)
+      captured <- private$emit_complete_message(response, role, icon)
+      display$messages <- c(display$messages, list(captured))
+      result <- private$completed_append(response)
       # Preserve append()'s promise return without treating completed display as model work.
       attr(result, "shinychat_slash_display") <- display$identity
       result
+    },
+
+    # Capture-only entry point for a complete message the app appends to a
+    # chat whose ordinary exchange is open but whose reply has not started
+    # streaming (a side-channel notice). It displays the message and holds it
+    # in memory as the exchange's out-of-band UI; `capture_terminal_model()`
+    # places it between the accepted input and the reply. It is not an
+    # ownership receipt: it never binds a stream, reserves the display, or
+    # touches the exchange's status, checkpoint, or stored record, and
+    # `NULL` hands any other append (a stream, a promise, or no open exchange)
+    # to the ordinary `chat_append_stream()` path. The caller has already
+    # checked that no stream holds the display.
+    append_pending_ui = function(response, role, icon) {
+      if (
+        !private$accepts_pending_ui() ||
+          inherits(response, "coro_generator_instance") ||
+          promises::is.promising(response)
+      ) {
+        return(NULL)
+      }
+      # Content the live conversion rejects is left to the ordinary append,
+      # which reports it the way every other failed append is reported.
+      captured <- tryCatch(
+        private$emit_complete_message(response, role, icon),
+        error = function(e) NULL
+      )
+      if (is.null(captured)) {
+        return(NULL)
+      }
+      node_id <- private$pending_node_id
+      private$pending_ui <- list(
+        record_id = self$record@id,
+        node_id = node_id,
+        messages = c(private$pending_ui_for(node_id), list(captured))
+      )
+      private$completed_append(response)
+    },
+
+    # Capture-only entry point for a complete message appended while no
+    # exchange is open: standalone UI, or UI after a response concluded. It
+    # displays the message and records it as a real inputless position (the
+    # fresh record's root, else an inputless child of the selected leaf)
+    # without ever becoming accepted input. An assistant message captures the
+    # live model context and settles like a response; a programmatic user
+    # message is generic UI that adds no model turn and inherits state. `NULL`
+    # hands any other append (a stream, a promise, an open exchange, or a view
+    # that must not record) to the ordinary display-only path.
+    append_inputless_ui = function(response, role, icon) {
+      if (
+        !private$accepts_inputless_ui() ||
+          inherits(response, "coro_generator_instance") ||
+          promises::is.promising(response)
+      ) {
+        return(NULL)
+      }
+      captured <- tryCatch(
+        private$emit_complete_message(response, role, icon),
+        error = function(e) NULL
+      )
+      if (is.null(captured)) {
+        return(NULL)
+      }
+      # The message is already displayed; a save failure is reported, never
+      # raised into the app's append.
+      tryCatch(
+        private$record_inputless_ui(captured),
+        error = function(e) notify_error("Could not save conversation", e)
+      )
+      private$completed_append(response)
+    },
+
+    # Association for a stream appended outside any exchange's own response
+    # (an app's `chat_append()` of a generator or promise). The stream is
+    # standalone UI, associated with the position it occupies, and nothing it
+    # displays is stored until it ends: a chunk never writes the store, and
+    # the node a non-root stream opens persists only as an unresolved marker
+    # with no messages. Returns `NULL` when the append must stay display-only
+    # (a view that must not record, or the window after an exchange's reply
+    # has streamed); otherwise a handle with `update(delta)`, `note_chunk()`
+    # and an idempotent `finish(status)`. `start` is the stream's start-chunk
+    # payload. The association is not an ownership receipt and does not touch
+    # the display reservation, which `chat_append_stream()` owns.
+    #
+    # - Into an open exchange before its reply streams, the finished message is
+    #   out-of-band UI for that exchange (as `append_pending_ui()`) and never
+    #   concludes it.
+    # - With no exchange open, it occupies an inputless position: the fresh
+    #   record's root (not published while it streams, as in Python) or a
+    #   pending child of the selected leaf.
+    begin_ui_stream = function(role, start = NULL) {
+      kind <- private$ui_stream_kind()
+      if (is.null(kind)) {
+        return(NULL)
+      }
+      state <- new.env(parent = emptyenv())
+      state$kind <- kind
+      state$role <- role
+      state$icon <- start$icon
+      state$segments <- list()
+      state$deps <- list()
+      state$chunked <- FALSE
+      state$done <- FALSE
+      private$ui_stream_merge(state, start)
+      opened <- tryCatch(
+        private$open_ui_stream(state),
+        error = function(e) {
+          shiny::withReactiveDomain(
+            private$session,
+            notify_error("Could not record the streamed message", e)
+          )
+          FALSE
+        }
+      )
+      if (!opened) {
+        return(NULL)
+      }
+      list(
+        update = function(delta) private$ui_stream_merge(state, delta),
+        note_chunk = function() state$chunked <- TRUE,
+        finish = function(status) private$finish_ui_stream(state, status)
+      )
     },
 
     has_live_slash = function() {
@@ -1136,6 +1288,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
     cancel = function() {
       private$restore_operation <- NULL
+      private$ui_stream <- NULL
       private$revoke_stream()
       if (
         identical(resolve_history_owner(private$session, private$chat_id), self)
@@ -1167,6 +1320,448 @@ HistoryOwnerV2 <- R6::R6Class(
     settled_delivered = FALSE,
     lossy_import_warned = character(0),
 
+    # Out-of-band UI held for the open exchange, never part of a stored
+    # snapshot: `list(record_id, node_id, messages)`, replaced by the next
+    # admission and cleared when the exchange concludes.
+    pending_ui = NULL,
+
+    # The standalone UI stream being displayed, if any: the position it
+    # occupies and its working message (never part of a stored snapshot).
+    # Separate from `stream_identity`, which belongs to an exchange's reply.
+    ui_stream = NULL,
+
+    pending_ui_current = function() {
+      pending <- private$pending_ui
+      !is.null(pending) &&
+        !is.null(self$record) &&
+        identical(pending$record_id, self$record@id) &&
+        identical(pending$node_id, private$pending_node_id)
+    },
+
+    pending_ui_for = function(node_id) {
+      if (
+        private$pending_ui_current() &&
+          identical(private$pending_ui$node_id, node_id)
+      ) {
+        private$pending_ui$messages
+      }
+    },
+
+    # The reply has not started streaming: the exchange is open and either no
+    # stream is bound to it or the bound one has not opened the display. A
+    # stream that has opened and then finished holds the exchange only until
+    # its terminal capture, so it no longer admits UI either.
+    accepts_pending_ui = function() {
+      node_id <- private$pending_node_id
+      if (
+        self$is_replaying ||
+          is.null(node_id) ||
+          is.null(self$record) ||
+          private$session$isClosed()
+      ) {
+        return(FALSE)
+      }
+      node <- self$record@nodes[[node_id]]
+      identity <- private$stream_identity
+      !is.null(node) &&
+        identical(node@status, "pending") &&
+        (is.null(identity) || !isTRUE(identity$started))
+    },
+
+    # No exchange is open and the view may record: standalone UI is retained
+    # as an inputless position. Everything else is display-only (Python's
+    # `continuation_allowed`, stricter here because R also needs the selected
+    # leaf's model context to be a usable checkpoint). A finished `candidate`
+    # leaf still awaits settlement and is invalidated by the move; an
+    # unfinished, invalid or not-sent leaf is never a parent.
+    accepts_inputless_ui = function() {
+      if (
+        self$is_replaying ||
+          !self$ready() ||
+          !is.null(private$pending_node_id) ||
+          !private$source_writable() ||
+          !is.null(private$restriction) ||
+          !is.null(private$restore_operation) ||
+          private$editing ||
+          private$session$isClosed()
+      ) {
+        return(FALSE)
+      }
+      record <- self$record
+      if (is.null(record)) {
+        return(TRUE)
+      }
+      leaf <- record@nodes[[record@active_leaf]]
+      !identical(leaf@status, "pending") &&
+        leaf@checkpoint %in% c("valid", "candidate") &&
+        !v2_node_not_sent(leaf)
+    },
+
+    # Write one completed standalone message as a durable inputless position:
+    # open it (a new record's root, else a child of the selected leaf), retain
+    # the message, capture role-specific state, persist, then publish
+    # navigation and the bookmark for the position the UI actually occupies.
+    record_inputless_ui = function(message) {
+      opened <- private$open_inputless_position()
+      private$settle_inputless_position(
+        opened$record,
+        opened$node_id,
+        list(message),
+        message@role,
+        "ok",
+        NULL
+      )
+    },
+
+    # The inputless position the next standalone UI occupies: a new record's
+    # root, else a pending child of the selected leaf. Returns the record and
+    # the node without storing either, so a failure leaves nothing behind.
+    open_inputless_position = function() {
+      record <- self$record
+      if (is.null(record)) {
+        record <- new_v2_record(
+          title = V2_PLACEHOLDER_TITLE,
+          client_info = get_client_info(private$client)
+        )
+        node_id <- v2_root_id(record)
+      } else {
+        # A finished candidate predecessor never gets its settlement: the
+        # selected leaf moves off it, and `settle_response()` only settles a
+        # candidate.
+        previous <- record@active_leaf
+        if (identical(record@nodes[[previous]]@checkpoint, "candidate")) {
+          record@nodes[[previous]]@checkpoint <- "invalid"
+        }
+        record <- v2_open_inputless_exchange(record)
+        node_id <- record@active_leaf
+      }
+      list(record = record, node_id = node_id)
+    },
+
+    # Finish an opened inputless position with its terminal content and write
+    # it. `messages` is everything the position displays (possibly nothing, for
+    # a stream that failed before it showed anything). An assistant position
+    # captures the live model context and settles like a response, whatever
+    # its status; a user position is generic UI that owns no model turn and
+    # inherits state. A failed user position stays a usable position: nothing
+    # model-side was captured that could be wrong.
+    settle_inputless_position = function(
+      record,
+      node_id,
+      messages,
+      role,
+      status,
+      error
+    ) {
+      assistant <- identical(role, "assistant")
+      node <- record@nodes[[node_id]]
+      node@messages <- c(node@messages, messages)
+      record@nodes[[node_id]] <- node
+      record <- v2_finish_exchange(record, node_id, status, error)
+      record@nodes[[node_id]]@checkpoint <- "valid"
+      record@updated_at <- utcnow_iso()
+
+      capture_error <- NULL
+      settle <- FALSE
+      if (assistant) {
+        frame <- tryCatch(
+          {
+            captured <- private$capture_inputless_model(record, node_id)
+            v2_detach_record(captured)
+            captured
+          },
+          error = identity
+        )
+        if (inherits(frame, "error")) {
+          # The display is retained, but nothing restorable was captured.
+          capture_error <- frame
+          record@nodes[[node_id]]@checkpoint <- "invalid"
+        } else {
+          record <- frame
+          settle <- length(private$save_callbacks) > 0L
+          if (settle) {
+            record@nodes[[node_id]]@checkpoint <- "candidate"
+          }
+        }
+        if (!settle) {
+          record@response_count <- record@response_count + 1L
+        }
+      }
+      self$record <- record
+      if (assistant) {
+        private$model_attached <- is.null(capture_error)
+      }
+      if (settle) {
+        private$schedule_settlement(node_id, record@id, request_flush = TRUE)
+      }
+      tryCatch(
+        private$send_metadata(),
+        error = function(e) {
+          rlang::warn("Could not describe the appended message", parent = e)
+        }
+      )
+      private$persist()
+      tryCatch(
+        private$send_navigation_update(),
+        error = function(e) {
+          rlang::warn("Could not announce the appended message", parent = e)
+        }
+      )
+      if (identical(record@nodes[[node_id]]@checkpoint, "valid")) {
+        private$mint_bookmark()
+      }
+      if (!is.null(capture_error)) {
+        notify_error(
+          "Could not capture conversation state for the appended message",
+          capture_error
+        )
+      }
+      invisible()
+    },
+
+    # Where a stream that no exchange owns would be captured: into the open
+    # exchange before its reply streams, or as an inputless position. `NULL`
+    # keeps it display-only. A slash handler's own appends are shown, not
+    # captured, here.
+    ui_stream_kind = function() {
+      if (!is.null(private$slash_display)) {
+        return(NULL)
+      }
+      if (private$accepts_pending_ui()) {
+        return("pending")
+      }
+      if (private$accepts_inputless_ui()) {
+        return("inputless")
+      }
+      NULL
+    },
+
+    # Associate `state` with its position. An inputless stream opens its node
+    # now: a non-root child is persisted as an unresolved marker (a pending
+    # node never carries messages), a fresh root is only held in memory and
+    # blocks input until it concludes. A failed marker write is reported and
+    # the stream goes on; the terminal write retries it.
+    open_ui_stream = function(state) {
+      if (identical(state$kind, "pending")) {
+        state$record_id <- self$record@id
+        state$node_id <- private$pending_node_id
+        private$ui_stream <- state
+        return(TRUE)
+      }
+      opened <- private$open_inputless_position()
+      record <- opened$record
+      node_id <- opened$node_id
+      # An empty root is a valid starting checkpoint; one a stream is
+      # occupying is not a place to continue from.
+      record@nodes[[node_id]]@checkpoint <- "candidate"
+      persist_marker <- !is.null(self$record)
+      self$record <- record
+      state$record_id <- record@id
+      state$node_id <- node_id
+      private$ui_stream <- state
+      if (persist_marker) {
+        tryCatch(
+          private$persist(),
+          error = function(e) {
+            shiny::withReactiveDomain(
+              private$session,
+              notify_error("Could not save conversation", e)
+            )
+          }
+        )
+      }
+      TRUE
+    },
+
+    # Fold one chunk into the stream's working message, in memory only. String
+    # chunks of one content type join; blocks stand alone. An empty string (the
+    # start shell) adds nothing.
+    ui_stream_merge = function(state, delta) {
+      if (is.null(delta)) {
+        return(invisible())
+      }
+      for (seg in delta$segments) {
+        if ("type" %in% names(seg)) {
+          state$segments <- c(state$segments, list(seg))
+          next
+        }
+        if (!nzchar(seg$content)) {
+          next
+        }
+        n <- length(state$segments)
+        last <- if (n > 0L) state$segments[[n]]
+        if (
+          !is.null(last) &&
+            !"type" %in% names(last) &&
+            identical(last$content_type, seg$content_type)
+        ) {
+          state$segments[[n]]$content <- paste0(last$content, seg$content)
+        } else {
+          state$segments <- c(
+            state$segments,
+            list(list(content = seg$content, content_type = seg$content_type))
+          )
+        }
+      }
+      state$deps <- unique(c(state$deps, delta$deps))
+      invisible()
+    },
+
+    # The working message as stored, or `NULL` when the stream displayed
+    # nothing that could be restored.
+    ui_stream_message = function(state) {
+      shown <- vapply(
+        state$segments,
+        function(seg) "type" %in% names(seg) || nzchar(seg$content),
+        logical(1)
+      )
+      if (!any(shown)) {
+        return(NULL)
+      }
+      new_v2_captured_message(
+        state$role,
+        segments_with_html_deps(state$segments, state$deps),
+        icon = state$icon
+      )
+    },
+
+    # Whether `state` may still write: it is the same record's same position,
+    # in the owner that is current, and the view may record. A stale
+    # association (record replaced, session closed, replay, source isolation)
+    # writes nothing.
+    ui_stream_current = function(state) {
+      record <- self$record
+      if (
+        is.null(record) ||
+          !identical(record@id, state$record_id) ||
+          self$is_replaying ||
+          private$session$isClosed() ||
+          !private$source_writable() ||
+          !identical(
+            resolve_history_owner(private$session, private$chat_id),
+            self
+          )
+      ) {
+        return(FALSE)
+      }
+      node <- record@nodes[[state$node_id]]
+      if (is.null(node) || !identical(node@status, "pending")) {
+        return(FALSE)
+      }
+      if (identical(state$kind, "pending")) {
+        identical(private$pending_node_id, state$node_id)
+      } else {
+        identical(record@active_leaf, state$node_id) &&
+          is.null(private$pending_node_id)
+      }
+    },
+
+    # The one terminal step of a UI stream: it always releases the
+    # association, and a failed save is reported, never raised into the
+    # stream. A stream that ended while its position was not current leaves
+    # what it displayed uncaptured.
+    finish_ui_stream = function(state, status) {
+      if (state$done) {
+        return(invisible())
+      }
+      state$done <- TRUE
+      on.exit(
+        if (identical(private$ui_stream, state)) {
+          private$ui_stream <- NULL
+        }
+      )
+      if (!private$ui_stream_current(state)) {
+        return(invisible())
+      }
+      message <- private$ui_stream_message(state)
+      error <- if (identical(status, "error")) {
+        if (state$chunked) V2_ERROR_STREAM_TERMINAL else V2_ERROR_STREAM_START
+      }
+      tryCatch(
+        if (identical(state$kind, "pending")) {
+          if (!is.null(message)) {
+            private$pending_ui <- list(
+              record_id = state$record_id,
+              node_id = state$node_id,
+              messages = c(
+                private$pending_ui_for(state$node_id),
+                list(message)
+              )
+            )
+          }
+        } else {
+          private$settle_inputless_position(
+            self$record,
+            state$node_id,
+            if (!is.null(message)) list(message) else list(),
+            state$role,
+            if (identical(status, "ok")) "ok" else "error",
+            error
+          )
+        },
+        error = function(e) {
+          shiny::withReactiveDomain(
+            private$session,
+            notify_error("Could not save conversation", e)
+          )
+        }
+      )
+      invisible()
+    },
+
+    # Model-only capture for an inputless assistant position: the live
+    # context against the parent's recorded one (an exact-prefix delta, empty
+    # when the UI added no turns; a snapshot at the root or after an invalid
+    # parent) and the live system prompt.
+    capture_inputless_model = function(record, node_id) {
+      parent_id <- record@nodes[[node_id]]@parent_id
+      turns <- as.list(get_turns_recorded(private$client))
+      baseline <- if (
+        !is.null(parent_id) &&
+          identical(record@nodes[[parent_id]]@checkpoint, "valid")
+      ) {
+        v2_recorded_turns_baseline(record, parent_id)
+      }
+      record <- v2_set_state_entry(
+        record,
+        node_id,
+        v2_turns_entry_for(baseline, turns)
+      )
+      private$capture_prompt(
+        record,
+        node_id,
+        parent_id %||% node_id,
+        private$client
+      )
+    },
+
+    # Display one complete message and return its stored form, with the HTML
+    # dependencies it collected on the first string segment.
+    emit_complete_message = function(response, role, icon) {
+      msg <- emit_chat_message(
+        private$chat_id,
+        list(role = role, content = contents_shinychat_wrapped(response)),
+        chunk = FALSE,
+        icon = icon,
+        session = private$session
+      )
+      new_v2_captured_message(
+        msg$role,
+        segments_with_html_deps(msg$segments, attr(msg, "html_deps")),
+        icon = msg$icon
+      )
+    },
+
+    completed_append = function(response) {
+      promises::promise_resolve(
+        if (is.character(response)) {
+          paste(response, collapse = "")
+        } else {
+          list(response)
+        }
+      )
+    },
+
     check_lifecycle = function() {
       if (
         self$is_replaying ||
@@ -1174,6 +1769,7 @@ HistoryOwnerV2 <- R6::R6Class(
           private$settlement_pending ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
+          !is.null(private$ui_stream) ||
           (!is.null(private$response_busy) && private$response_busy())
       ) {
         v2_reject_transition("unavailable")
@@ -1438,6 +2034,7 @@ HistoryOwnerV2 <- R6::R6Class(
       private$persist(record)
       self$record <- record
       private$pending_node_id <- node_id
+      private$pending_ui <- NULL
       private$revoke_stream()
       private$pending_input_source <- "input"
       private$admission_client <- private$client
@@ -1665,6 +2262,7 @@ HistoryOwnerV2 <- R6::R6Class(
           private$editing ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
+          !is.null(private$ui_stream) ||
           private$response_busy()
       ) {
         v2_reject_transition("unavailable")
@@ -1757,6 +2355,7 @@ HistoryOwnerV2 <- R6::R6Class(
           private$editing ||
           !is.null(private$restore_operation) ||
           !is.null(private$pending_node_id) ||
+          !is.null(private$ui_stream) ||
           (!is.null(private$response_busy) &&
             shiny::isolate(private$response_busy()))
       ) {
@@ -2028,6 +2627,32 @@ HistoryOwnerV2 <- R6::R6Class(
 
     editing = FALSE,
     settlement_pending = FALSE,
+
+    # Queue the reactive app-values settlement of a finished candidate node.
+    schedule_settlement = function(node_id, record_id, request_flush = FALSE) {
+      private$settlement_pending <- TRUE
+      private$session$onFlushed(
+        function() {
+          shiny::withReactiveDomain(
+            private$session,
+            tryCatch(
+              private$settle_response(node_id, record_id),
+              error = function(e) {
+                notify_error("Could not settle conversation", e)
+              }
+            )
+          )
+        },
+        once = TRUE
+      )
+      if (request_flush) {
+        session <- private$session$rootScope()
+        if (inherits(session, "ShinySession")) {
+          session$requestFlush()
+        }
+      }
+      invisible()
+    },
 
     settle_response = function(node_id, record_id) {
       on.exit(private$settlement_pending <- FALSE)
@@ -2371,7 +2996,8 @@ HistoryOwnerV2 <- R6::R6Class(
             client,
             display_parent_turns,
             slash_messages = slash_messages,
-            derive_display = identical(status, "ok")
+            derive_display = identical(status, "ok"),
+            ui_messages = private$pending_ui_for(node_id)
           )
           captured <- private$capture_prompt(
             record,
@@ -2406,6 +3032,7 @@ HistoryOwnerV2 <- R6::R6Class(
         record@response_count <- record@response_count + 1L
       }
       self$record <- record
+      private$pending_ui <- NULL
       private$model_attached <- !failed && identical(client, private$client)
       if (is.null(ownership)) {
         private$pending_node_id <- NULL
@@ -2414,33 +3041,14 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       # Register after the terminal write attempt, including on failure.
       if (settle) {
-        private$settlement_pending <- TRUE
         on.exit(
-          {
-            record_id <- record@id
-            private$session$onFlushed(
-              function() {
-                shiny::withReactiveDomain(
-                  private$session,
-                  tryCatch(
-                    private$settle_response(node_id, record_id),
-                    error = function(e) {
-                      notify_error("Could not settle conversation", e)
-                    }
-                  )
-                )
-              },
-              once = TRUE
-            )
-            # A slash stream can finish outside an ExtendedTask and leave no
-            # reactive invalidation to request this session's next flush.
-            if (identical(private$pending_input_source, "slash")) {
-              session <- private$session$rootScope()
-              if (inherits(session, "ShinySession")) {
-                session$requestFlush()
-              }
-            }
-          },
+          # A slash stream can finish outside an ExtendedTask and leave no
+          # reactive invalidation to request this session's next flush.
+          private$schedule_settlement(
+            node_id,
+            record@id,
+            request_flush = identical(private$pending_input_source, "slash")
+          ),
           add = TRUE,
           after = FALSE
         )
@@ -2491,7 +3099,8 @@ HistoryOwnerV2 <- R6::R6Class(
       client,
       display_parent_turns,
       slash_messages,
-      derive_display = TRUE
+      derive_display = TRUE,
+      ui_messages = NULL
     ) {
       recorded_turns <- get_turns_recorded(client)
       parent_id <- record@nodes[[node_id]]@parent_id
@@ -2523,8 +3132,14 @@ HistoryOwnerV2 <- R6::R6Class(
         recorded_turns
       )
       record <- v2_set_state_entry(record, node_id, entry)
+      # Out-of-band UI sits between the accepted input, which every display
+      # starts with, and the response. It is in-memory composition: the
+      # stored node holds ordinary messages only.
+      with_ui <- function(messages, after) {
+        append(messages, ui_messages, after = after)
+      }
       if (!is.null(slash_messages)) {
-        record@nodes[[node_id]]@messages <- slash_messages
+        record@nodes[[node_id]]@messages <- with_ui(slash_messages, 1L)
         return(record)
       }
       if (!derive_display) {
@@ -2539,11 +3154,14 @@ HistoryOwnerV2 <- R6::R6Class(
         if (length(user$attachments)) {
           user <- strip_stored_attachment_content(user)
         }
-        node@messages <- list(new_v2_captured_message(
-          "user",
-          user$segments,
-          attachments = user$attachments
-        ))
+        node@messages <- with_ui(
+          list(new_v2_captured_message(
+            "user",
+            user$segments,
+            attachments = user$attachments
+          )),
+          1L
+        )
         record@nodes[[node_id]] <- node
         return(record)
       }
@@ -2569,22 +3187,27 @@ HistoryOwnerV2 <- R6::R6Class(
       captured <- lapply(stored_messages, function(message) {
         new_v2_captured_message(
           role = message$role,
-          segments = message$segments,
+          segments = segments_with_html_deps(
+            message$segments,
+            message$htmlDeps
+          ),
           attachments = message$attachments
         )
       })
-      node@messages <- c(node@messages, captured)
+      node@messages <- c(
+        node@messages,
+        with_ui(captured, if (is.na(user)) 0L else user)
+      )
       record@nodes[[node_id]] <- node
       record
     },
 
-    capture_starting_state = function(record) {
-      root_id <- v2_root_id(record)
+    capture_starting_state = function(record, node_id = v2_root_id(record)) {
       turns <- as.list(get_turns_recorded(private$client))
-      record <- v2_pin_turn_dependents(record, root_id, turns)
+      record <- v2_pin_turn_dependents(record, node_id, turns)
       record <- v2_set_state_entry(
         record,
-        root_id,
+        node_id,
         new_v2_state_entry(
           kind = "shinychat:turns",
           version = 1L,
@@ -2592,8 +3215,8 @@ HistoryOwnerV2 <- R6::R6Class(
           data = turns
         )
       )
-      record <- private$capture_prompt(record, root_id, root_id, private$client)
-      private$capture_values(record, root_id)
+      record <- private$capture_prompt(record, node_id, node_id, private$client)
+      private$capture_values(record, node_id)
     },
 
     capture_prompt = function(record, node_id, source_id, client) {
@@ -2815,10 +3438,13 @@ v2_input_text <- function(user_input) {
   text
 }
 
+# The title of a conversation no accepted input has named yet.
+V2_PLACEHOLDER_TITLE <- "New chat"
+
 v2_fallback_title <- function(text) {
   text <- trimws(text)
   if (!nzchar(text)) {
-    return("New chat")
+    return(V2_PLACEHOLDER_TITLE)
   }
   if (nchar(text) <= MAX_FALLBACK_LEN) {
     return(text)

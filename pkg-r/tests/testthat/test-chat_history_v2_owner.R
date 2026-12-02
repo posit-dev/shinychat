@@ -1307,28 +1307,464 @@ test_that("an owned provider error remains visible and records a valid checkpoin
   })
 })
 
-test_that("an unowned UI append cannot settle an ordinary exchange", {
+# Messages an exchange node displays, as `role: text` strings, in order.
+node_display <- function(node) {
+  vapply(
+    node$messages,
+    function(message) {
+      paste0(message$role, ": ", message$segments[[1]]$content)
+    },
+    character(1)
+  )
+}
+
+# A deterministic client whose `stream_async()` appends the given complete
+# messages through `chat_append()` before its reply stream opens, as an app
+# does for a side-channel notice. `ctx$session` is set by the test body.
+oob_chat <- function(ctx, notices, role = "assistant", ...) {
+  deterministic_chat(
+    before_stream = function(contents) {
+      for (notice in notices) {
+        sync(chat_append("chat", notice, role = role, session = ctx$session))
+      }
+    },
+    ...
+  )
+}
+
+test_that("an out-of-band notice is captured without settling the exchange", {
   release <- NULL
   tail <- promises::promise(function(resolve, reject) release <<- resolve)
-  client <- deterministic_chat(tail_for = function(seq) tail)
+  ctx <- new.env()
+  client <- oob_chat(ctx, "side-channel notice", tail_for = function(seq) tail)
   store <- LoggingStore$new()
   with_v2_chat(client, store, {
+    ctx$session <- session
+    owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "question")
     wait_for(session, function() {
       any(grepl("echo: question", unlist(spy$messages)))
     })
-    chat_append("chat", "UI-only message", session = session)
-    wait_for(session, function() {
-      any(grepl("UI-only message", unlist(spy$messages)))
-    })
+    # The notice reached the wire before the reply opened.
+    shown <- unlist(lapply(spy$messages, function(m) {
+      m$message$action$message$segments
+    }))
+    expect_true("side-channel notice" %in% shown)
+    expect_lt(
+      which(grepl("side-channel notice", unlist(spy$messages)))[[1]],
+      which(grepl("echo: question", unlist(spy$messages)))[[1]]
+    )
+
+    # Capturing it left the exchange pending, wrote nothing, and kept the
+    # notice out of the durable record: the admission put is the only write.
+    node <- owner$record@nodes[["n_0001"]]
+    expect_identical(node@status, "pending")
+    expect_identical(node@checkpoint, "candidate")
+    expect_identical(owner$record@response_count, 0L)
     expect_length(store$puts, 1L)
-    expect_identical(store$puts[[1]]$nodes$n_0001$status, "pending")
+    expect_length(store$puts[[1]]$nodes$n_0001$messages, 0L)
+    expect_false(grepl(
+      "side-channel notice",
+      jsonlite::toJSON(store$puts[[1]])
+    ))
+
+    # A complete append while the owned reply streams is refused by the
+    # display reservation: it neither reaches the wire nor the exchange.
+    shown <- length(spy$messages)
+    rejected <- NULL
+    expect_warning(
+      {
+        rejected <- chat_append("chat", "mid-stream", session = session)
+        res <- tryCatch(sync(rejected), error = identity)
+      },
+      "was rejected"
+    )
+    expect_s3_class(res, "shinychat_stream_active")
+    expect_length(spy$messages, shown)
+    expect_length(store$puts, 1L)
+    expect_identical(owner$record@nodes[["n_0001"]]@status, "pending")
+    # The capture entry point itself declines once the reply has opened the
+    # display, and never takes a stream or a promise.
+    expect_null(owner$append_pending_ui("direct", "assistant", NULL))
+    expect_null(owner$append_pending_ui(
+      promises::promise_resolve("p"),
+      "assistant",
+      NULL
+    ))
+    expect_length(spy$messages, shown)
+
     release("")
     wait_for(session, function() length(store$puts) == 2L)
+    # The receipt stayed authoritative: one terminal write, one response, the
+    # exchange the input opened, and no sibling position for the notice.
+    record <- store$puts[[2]]
+    expect_identical(record$response_count, 1L)
+    expect_named(record$nodes, c("n_0000", "n_0001"))
+    expect_identical(record$nodes$n_0001$status, "ok")
     expect_identical(
-      store$puts[[2]]$nodes$n_0001$messages[[2]]$segments[[1]]$content,
-      "echo: question"
+      record$nodes$n_0001$input$segments[[1]]$content,
+      "question"
     )
+    expect_identical(
+      node_display(record$nodes$n_0001),
+      c(
+        "user: question",
+        "assistant: side-channel notice",
+        "assistant: echo: question"
+      )
+    )
+    expect_false(any(grepl("mid-stream", unlist(spy$messages))))
+    # After settlement the same append is admitted again.
+    expect_equal(sync(chat_append("chat", "after", session = session)), "after")
+    expect_true(any(grepl("after", unlist(spy$messages))))
+  })
+})
+
+test_that("several out-of-band notices keep their commit order between input and reply", {
+  ctx <- new.env()
+  client <- oob_chat(ctx, c("notice one", "notice two", "notice three"))
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    ctx$session <- session
+    submit_chat_input(session, "question")
+    wait_for(session, function() length(store$puts) == 2L)
+    expect_identical(
+      node_display(store$puts[[2]]$nodes$n_0001),
+      c(
+        "user: question",
+        "assistant: notice one",
+        "assistant: notice two",
+        "assistant: notice three",
+        "assistant: echo: question"
+      )
+    )
+    # The next exchange keeps its own notices and leaves the first intact.
+    submit_chat_input(session, "again")
+    wait_for(session, function() length(store$puts) == 4L)
+    expect_identical(
+      node_display(store$puts[[4]]$nodes$n_0002),
+      c(
+        "user: again",
+        "assistant: notice one",
+        "assistant: notice two",
+        "assistant: notice three",
+        "assistant: echo: again"
+      )
+    )
+    expect_identical(
+      node_display(store$puts[[4]]$nodes$n_0001)[[2]],
+      "assistant: notice one"
+    )
+    expect_length(store$puts[[4]]$nodes$n_0001$messages, 5L)
+  })
+})
+
+test_that("out-of-band UI restores in order from a fresh file reader", {
+  ctx <- new.env()
+  client <- oob_chat(ctx, c("notice one", "notice two"))
+  dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir)
+  id <- NULL
+  with_v2_chat(client, store, {
+    ctx$session <- session
+    submit_chat_input(session, "question")
+    wait_for(session, function() {
+      identical(
+        resolve_history_owner(session, "chat")$record@response_count,
+        1L
+      )
+    })
+    id <<- resolve_history_owner(session, "chat")$record@id
+  })
+  restored <- NULL
+  with_v2_chat(
+    deterministic_chat(),
+    FileConversationStore$new(dir),
+    restore_id = id,
+    {
+      session$flushReact()
+      restored <<- Filter(
+        function(action) identical(action$type, "message"),
+        wire_actions(spy)
+      )
+    }
+  )
+  texts <- vapply(
+    restored,
+    function(action) action$message$segments[[1]]$content,
+    character(1)
+  )
+  expect_identical(
+    texts,
+    c("question", "notice one", "notice two", "echo: question")
+  )
+})
+
+test_that("a user-role UI append is a captured message, never the accepted input", {
+  ctx <- new.env()
+  client <- oob_chat(ctx, "programmatic user text", role = "user")
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    ctx$session <- session
+    submit_chat_input(session, "typed question")
+    wait_for(session, function() length(store$puts) == 2L)
+    node <- store$puts[[2]]$nodes$n_0001
+    expect_identical(node$input$segments[[1]]$content, "typed question")
+    expect_identical(
+      node_display(node),
+      c(
+        "user: typed question",
+        "user: programmatic user text",
+        "assistant: echo: typed question"
+      )
+    )
+    # The model never saw the UI-only user text.
+    turns <- client$get_turns()
+    expect_length(turns, 2L)
+    expect_false(grepl("programmatic user text", jsonlite::toJSON(node$state)))
+  })
+})
+
+test_that("provider failure keeps the out-of-band UI and omits the derived reply", {
+  for (phase in c("start", "terminal")) {
+    ctx <- new.env()
+    client <- oob_chat(
+      ctx,
+      c("notice one", "notice two"),
+      reply_for = function(prompt, seq) {
+        if (identical(phase, "start")) {
+          stop("provider refused")
+        }
+        "partial reply"
+      },
+      tail_for = function(seq) stop("provider failed")
+    )
+    store <- LoggingStore$new()
+    with_v2_chat(client, store, {
+      ctx$session <- session
+      submit_chat_input(session, "hello")
+      suppressWarnings(
+        wait_for(session, function() length(store$puts) == 2L)
+      )
+      node <- store$puts[[2]]$nodes$n_0001
+      expect_identical(node$status, "error")
+      expect_identical(
+        node_display(node),
+        c("user: hello", "assistant: notice one", "assistant: notice two")
+      )
+      expect_false(grepl("provider (refused|failed)", jsonlite::toJSON(node)))
+    })
+  }
+})
+
+test_that("a slash handler's display is captured once and stays in handler order", {
+  store <- LoggingStore$new()
+  with_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    chat$slash_command("notice", "Notice", function() {
+      chat$append("first slash line")
+      chat$append("second slash line")
+    })
+    session$flushReact()
+    session$setInputs(
+      chat_slash_command = list(
+        command = "notice",
+        userText = "",
+        echo = TRUE,
+        client_message_id = "one"
+      )
+    )
+    wait_for(session, function() length(store$puts) == 2L)
+    node <- store$puts[[2]]$nodes$n_0001
+    expect_identical(
+      node_display(node),
+      c(
+        "user: /notice",
+        "assistant: first slash line",
+        "assistant: second slash line"
+      )
+    )
+    # Nothing waits to be composed into a later exchange.
+    expect_null(owner$.__enclos_env__$private$pending_ui)
+  })
+})
+
+test_that("a slash notice shown before a claimed stream is kept once, ahead of the reply", {
+  client <- deterministic_chat()
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    chat$slash_command("claimed", "Claimed stream", function() {
+      chat$append("slash notice")
+      chat$append(client$stream_async("real stream"))
+      invisible(NULL)
+    })
+    session$flushReact()
+    session$setInputs(
+      chat_slash_command = list(
+        command = "claimed",
+        userText = "",
+        echo = TRUE,
+        client_message_id = "one"
+      )
+    )
+    wait_for(session, function() length(store$puts) == 2L)
+    expect_identical(
+      node_display(store$puts[[2]]$nodes$n_0001),
+      c(
+        "user: real stream",
+        "assistant: slash notice",
+        "assistant: echo: real stream"
+      )
+    )
+    expect_identical(store$puts[[2]]$response_count, 1L)
+    expect_null(owner$.__enclos_env__$private$pending_ui)
+  })
+})
+
+test_that("input during a captured app stream is refused at admission", {
+  resolve <- NULL
+  gate <- promises::promise(function(res, rej) resolve <<- res)
+  client <- deterministic_chat(tail_for = function(seq) "tail")
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    # The app streams its own message; history holds it as an unfinished
+    # position, so the chat cannot continue from it yet.
+    app <- chat_append("chat", gate, session = session)
+    expect_warning(
+      contents <- submit_chat_input(session, "question"),
+      "Could not send message"
+    )
+    expect_null(contents)
+    expect_length(store$puts, 0L)
+    expect_false(any(grepl("echo: question", unlist(spy$messages))))
+
+    resolve("app done")
+    expect_equal(sync(app), "app done")
+    submit_chat_input(session, "again")
+    wait_for(session, function() {
+      any(grepl("echo: again", unlist(spy$messages)))
+    })
+  })
+})
+
+test_that("an owned stream refused by an active app stream settles its exchange", {
+  resolve <- NULL
+  gate <- promises::promise(function(res, rej) resolve <<- res)
+  ctx <- new.env()
+  app <- NULL
+  client <- deterministic_chat(
+    tail_for = function(seq) "tail",
+    # The app's own stream opens inside the exchange, before the reply
+    # streams, and is still running when the reply tries to open the display.
+    before_stream = function(contents) {
+      if (is.null(app)) {
+        app <<- chat_append("chat", gate, session = ctx$session)
+      }
+    }
+  )
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    ctx$session <- session
+    owner <- resolve_history_owner(session, "chat")
+    expect_warning(
+      expect_warning(
+        {
+          submit_chat_input(session, "question")
+          wait_for(session, function() {
+            !identical(shiny::isolate(chat$status()), "streaming")
+          })
+        },
+        "was rejected"
+      ),
+      "ExtendedTask"
+    )
+    expect_false(any(grepl("echo: question", unlist(spy$messages))))
+    # The refused exchange is closed as a failed start, not left pending.
+    expect_identical(
+      store$puts[[length(store$puts)]]$nodes$n_0001$status,
+      "error"
+    )
+
+    # The app stream outlived the exchange it was captured into: it ends
+    # without writing into it and releases everything.
+    puts <- length(store$puts)
+    resolve("app done")
+    expect_equal(sync(app), "app done")
+    expect_length(store$puts, puts)
+    expect_null(owner$.__enclos_env__$private$ui_stream)
+    submit_chat_input(session, "again")
+    wait_for(session, function() {
+      any(grepl("echo: again", unlist(spy$messages)))
+    })
+  })
+})
+
+test_that("a slash display append is rejected while an app stream is active", {
+  release <- NULL
+  gate <- promises::promise(function(resolve, reject) release <<- resolve)
+  client <- deterministic_chat(tail_for = function(seq) "tail")
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    refused <- NULL
+    chat$slash_command("notice", "Notice", function() {
+      chat$append(gate)
+      refused <<- tryCatch(
+        sync(chat_append("chat", "slash notice", session = session)),
+        error = identity
+      )
+      invisible(NULL)
+    })
+    expect_warning(
+      session$setInputs(
+        chat_slash_command = list(
+          command = "notice",
+          userText = "",
+          echo = TRUE,
+          client_message_id = "one"
+        )
+      ),
+      "was rejected"
+    )
+    expect_s3_class(refused, "shinychat_stream_active")
+    expect_false(any(grepl("slash notice", unlist(spy$messages))))
+    release("done")
+    later::run_now()
+    session$flushReact()
+  })
+})
+
+test_that("a claimed slash stream holds admission until it settles", {
+  release <- NULL
+  pending <- promises::promise(function(resolve, reject) release <<- resolve)
+  client <- deterministic_chat(tail_for = function(seq) pending)
+  store <- LoggingStore$new()
+  with_v2_chat(client, store, {
+    refused <- NULL
+    chat$slash_command("claimed", "Claimed stream", function() {
+      chat$append(client$stream_async("real stream"))
+      refused <<- tryCatch(
+        sync(chat_append("chat", "mid-stream", session = session)),
+        error = identity
+      )
+      invisible(NULL)
+    })
+    expect_warning(
+      session$setInputs(
+        chat_slash_command = list(
+          command = "claimed",
+          userText = "",
+          echo = TRUE,
+          client_message_id = "one"
+        )
+      ),
+      "was rejected"
+    )
+    expect_s3_class(refused, "shinychat_stream_active")
+    expect_false(any(grepl("mid-stream", unlist(spy$messages))))
+    release("done")
+    wait_for(session, function() length(store$puts) == 2L)
+    expect_equal(sync(chat_append("chat", "after", session = session)), "after")
   })
 })
 

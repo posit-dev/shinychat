@@ -1715,3 +1715,86 @@ test_that("idle slash can swap immediately and capture display with the live cli
     )
   )
 })
+
+test_that("a fresh browser session registers the HTML dependencies of replayed display", {
+  skip_if_shinytest2_unavailable()
+  history_dir <- withr::local_tempdir()
+  withr::local_envvar(
+    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
+      "helper-deterministic-chat.R"
+    ))
+  )
+  app_dir <- test_path("apps/history-v2-html-deps")
+  app <- shinytest2::AppDriver$new(app_dir)
+  withr::defer(app$stop())
+  app$wait_for_js(
+    "document.querySelector('#chat [role=textbox]')?.isContentEditable"
+  )
+  submit <- function(text) {
+    app$run_js(sprintf(
+      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, %s);",
+      jsonlite::toJSON(text, auto_unbox = TRUE)
+    ))
+    for (event in c("keyDown", "keyUp")) {
+      app$get_chromote_session()$Input$dispatchKeyEvent(
+        type = event,
+        code = "Enter",
+        key = "Enter",
+        windowsVirtualKeyCode = 13
+      )
+    }
+  }
+  files <- function() {
+    list.files(
+      history_dir,
+      "^record\\.json$",
+      recursive = TRUE,
+      full.names = TRUE
+    )
+  }
+  read_record <- function() {
+    jsonlite::fromJSON(files()[[1]], simplifyVector = FALSE)
+  }
+  settled <- function(node_id) {
+    deadline <- Sys.time() + 15
+    while (
+      !length(files()) ||
+        is.null(read_record()$nodes[[node_id]]) ||
+        !identical(read_record()$nodes[[node_id]]$checkpoint, "valid")
+    ) {
+      if (Sys.time() > deadline) {
+        stop("Checkpoint did not settle: ", node_id)
+      }
+      Sys.sleep(0.1)
+    }
+    read_record()
+  }
+
+  # Model-derived display: the live stream shows plain text, so only the
+  # captured tool card knows about its icon's dependency.
+  submit("go")
+  app$wait_for_js(
+    "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === 'tool answer'"
+  )
+  settled("n_0001")
+  expect_false(app$get_js("window.hdModelDep === true"))
+
+  # Slash display: the live append registers its dependency on arrival.
+  submit("/widget now")
+  app$wait_for_js("window.hdSlashDep === true")
+  record <- settled("n_0002")
+  expect_length(files(), 1L)
+
+  # Reload the page into the stored conversation: a new document and Shiny
+  # session in the same server process (the dependencies' resource URLs are
+  # registered once per process), which starts without either dependency.
+  open_conversation(app, record$id)
+  app$wait_for_js(
+    "document.querySelector('#chat [role=log]')?.innerText.includes('tool answer')"
+  )
+  app$wait_for_js("window.hdModelDep === true && window.hdSlashDep === true")
+  expect_true(app$get_js(
+    "window.hdModelDep === true && window.hdSlashDep === true"
+  ))
+})

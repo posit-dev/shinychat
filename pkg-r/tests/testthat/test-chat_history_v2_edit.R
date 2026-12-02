@@ -782,18 +782,24 @@ test_that("root admission does not acknowledge an unpreservable turn delta", {
   client <- deterministic_chat("prompt")
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    owner$on_user_input("original")
-    session$setInputs(chat_user_input = "original")
-    wait_for(session, function() owner$record@response_count == 1L)
-    healthy <- owner$record
-    record <- healthy
-    root <- v2_root_id(record)
+    # The first accepted input captures the starting frame on the position
+    # it attaches to, which pins the standalone UI positions saved below it.
+    # A position whose saved delta cannot be replayed cannot be pinned, so
+    # admission refuses.
+    sync(chat_append("chat", "root note", session = session))
+    client$add_turn(
+      ellmer::Turn("user", list(ellmer::ContentText("app question"))),
+      ellmer::Turn("assistant", list(ellmer::ContentText("app answer"))),
+      log_tokens = FALSE
+    )
+    sync(chat_append("chat", "child note", session = session))
     record <- v2_set_state_entry(
-      record,
-      record@active_leaf,
+      owner$record,
+      "n_0001",
       new_v2_state_entry("shinychat:turns", 1L, "delta", list(list(bad = TRUE)))
     )
-    record@active_leaf <- root
+    # The input attaches to the root, whose child holds the bad delta.
+    record@active_leaf <- "n_0000"
     owner$record <- record
     writes <- length(store$puts)
     accepted <- FALSE
@@ -806,7 +812,6 @@ test_that("root admission does not acknowledge an unpreservable turn delta", {
     expect_false(accepted)
     expect_length(store$puts, writes)
     expect_identical(owner$record, record)
-    owner$record <- healthy
   })
 })
 

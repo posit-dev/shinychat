@@ -18,14 +18,16 @@ DeterministicChat <- R6::R6Class(
     reply_for = NULL,
     reply_seq = 0L,
     tail_for = NULL,
-    terminal_turns = FALSE
+    terminal_turns = FALSE,
+    before_stream = NULL
   ),
   public = list(
     initialize = function(
       system_prompt = NULL,
       reply_for = function(prompt, seq) paste0("echo: ", prompt),
       tail_for = NULL,
-      terminal_turns = FALSE
+      terminal_turns = FALSE,
+      before_stream = NULL
     ) {
       provider <- ellmer::Provider(
         name = "deterministic",
@@ -41,6 +43,7 @@ DeterministicChat <- R6::R6Class(
       private$reply_for <- reply_for
       private$tail_for <- tail_for
       private$terminal_turns <- terminal_turns
+      private$before_stream <- before_stream
     },
     stream_async = function(
       ...,
@@ -50,6 +53,12 @@ DeterministicChat <- R6::R6Class(
       controller = NULL
     ) {
       contents <- list2(...)
+      # An app's side effect inside `stream_async()`, before the reply
+      # stream is returned and so before it opens the display (Python's
+      # `history_out_of_band` regression app appends its notice here).
+      if (!is.null(private$before_stream)) {
+        private$before_stream(contents)
+      }
       # Native input parsing (strings -> ContentText, etc.). Internal but
       # the exact function every real `ellmer::Chat` call path uses.
       turn <- ellmer:::user_turn(!!!contents)
@@ -82,12 +91,69 @@ deterministic_chat <- function(
   system_prompt = NULL,
   reply_for = function(prompt, seq) paste0("echo: ", prompt),
   tail_for = NULL,
-  terminal_turns = FALSE
+  terminal_turns = FALSE,
+  before_stream = NULL
 ) {
   DeterministicChat$new(
     system_prompt = system_prompt,
     reply_for = reply_for,
     tail_for = tail_for,
-    terminal_turns = terminal_turns
+    terminal_turns = terminal_turns,
+    before_stream = before_stream
   )
+}
+
+# A deterministic client whose every exchange also records one tool call
+# (user input, tool request, tool result, final assistant text). The turns are
+# real ellmer turns, so the display derived from them at capture carries the
+# registered tool's rendered icon and any HTML dependencies it brings.
+DeterministicToolChat <- R6::R6Class(
+  "DeterministicToolChat",
+  inherit = DeterministicChat,
+  public = list(
+    stream_async = function(
+      ...,
+      type = NULL,
+      tool_mode = c("concurrent", "sequential"),
+      stream = c("text", "content"),
+      controller = NULL
+    ) {
+      turn <- ellmer:::user_turn(...)
+      tool <- self$get_tools()[["lookup"]]
+      request <- ellmer::ContentToolRequest(
+        "call_1",
+        "lookup",
+        list(),
+        tool = tool
+      )
+      result <- ellmer::ContentToolResult(value = "found", request = request)
+      coro::generator(function() {
+        self$add_turn(
+          turn,
+          ellmer::Turn("assistant", list(request)),
+          log_tokens = FALSE
+        )
+        self$add_turn(
+          ellmer::Turn("user", list(result)),
+          ellmer::Turn("assistant", list(ellmer::ContentText("tool answer"))),
+          log_tokens = FALSE
+        )
+        yield("tool answer")
+      })()
+    }
+  )
+)
+
+# The registered tool's icon pulls in `icon_dependency`.
+deterministic_tool_chat <- function(icon_dependency) {
+  client <- DeterministicToolChat$new(system_prompt = "Be terse.")
+  client$register_tool(ellmer::tool(
+    function() "found",
+    name = "lookup",
+    description = "Look something up",
+    annotations = list(
+      icon = htmltools::tags$i(class = "lookup-icon", icon_dependency)
+    )
+  ))
+  client
 }

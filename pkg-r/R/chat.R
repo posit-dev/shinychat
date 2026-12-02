@@ -778,6 +778,75 @@ resolve_aside_favicon <- function() {
 #' observer, shinychat will log the error message and show a message that the
 #' error occurred in the chat UI.
 #'
+#' # One active stream at a time
+#'
+#' A chat shows one foreground message stream at a time, whether it is a
+#' response from [chat_server()] or one you append yourself. While a stream is
+#' active, `chat_append()` is rejected, including a complete message such as a
+#' notice or a tool result, and so is starting a second stream. A stream is
+#' active from the moment `chat_append()` is called until the promise it
+#' returns settles (resolves, rejects, or the response is stopped). The rejected
+#' call returns a promise that rejects with a `"shinychat_stream_active"` error
+#' and logs a warning. It sends nothing to the chat, runs no history or bookmark
+#' update, and is never queued, so wait for the active stream's promise to
+#' settle and then call `chat_append()` again. Complete messages
+#' appended one after another, outside a stream, are all accepted.
+#'
+#' Content that arrives as part of the active stream, such as tool requests
+#' and results that ellmer streams with `stream = "content"`, is unaffected.
+#' [chat_append_message()], used for replay and progress text, is not guarded.
+#' Greetings set with [chat_set_greeting()] and [markdown_stream()] are
+#' separate outputs and do not take part.
+#'
+#' # History
+#'
+#' When [chat_server()] history is on, a complete message appended after the
+#' user's message was admitted and before the response starts streaming, such
+#' as a notice appended from inside `stream_async()` or from an observer, is
+#' saved with that exchange, between the user's message and the response. It
+#' does not open a new conversation position, change the exchange's outcome, or
+#' appear in saved history until the exchange's response concludes. If the
+#' response fails, the notice is kept and the response is not. A message with
+#' `role = "user"` is saved as displayed content, never as the exchange's
+#' accepted input.
+#'
+#' A complete message appended with no exchange open, such as a standalone
+#' notice before anything was sent or a message after a response concluded, is
+#' saved as its own conversation position that has no user input. In a new
+#' conversation the first such message is the conversation's starting
+#' position, and later ones follow the selected position, so they restore in
+#' order after a reload. An assistant message captures the model's context
+#' and, when you registered `on_save`, settles app values like a response; a
+#' `role = "user"` message is displayed content that adds nothing to the
+#' model's context and never becomes accepted input, so it has no Edit or
+#' Retry. A concluded exchange is never reopened. While history cannot record
+#' (before it has loaded, while a conversation is restoring or read-only, or
+#' when the selected position has no usable model checkpoint), the message is
+#' displayed but not saved.
+#'
+#' A stream you append (a generator, promise, or promise generator) follows the
+#' same rules once it ends, never while it runs: nothing of it is saved
+#' part-way, so a reload during the stream restores no partial message. A
+#' stream started after the user's message was admitted and before the response
+#' starts is saved with that exchange, in order, and does not conclude it,
+#' provided it has ended before the response starts. With [chat_server()], a
+#' stream still running when the response starts makes the response fail ("The
+#' response stream could not be started"), and that stream's content is shown
+#' but not saved; await the stream's promise before the response starts. A
+#' stream started with no
+#' exchange open is saved as its own position, with the same role rules as a
+#' complete message. If it fails, the content it had shown that can be saved is
+#' kept, along with a safe error explanation. A failed `role = "user"` stream
+#' stays a position the conversation can continue from. While such a stream
+#' runs, the message box cannot send, because the position it occupies is not
+#' yet a place to continue from. A stream that never ends (for example, one
+#' interrupted by a disconnect) inside an existing conversation leaves an
+#' interrupted position that restores with no partial content; one that would
+#' have started a new conversation saves nothing.
+#'
+#' Content appended while history cannot record is displayed as usual but is
+#' not saved.
+#'
 #' # Asides
 #'
 #' An aside is a small pill that appears at the end of the paragraph or list
@@ -923,7 +992,9 @@ resolve_aside_favicon <- function() {
 #'   error. This promise resolves when the message has been successfully sent to
 #'   the client; note that it does not guarantee that the message was actually
 #'   received or rendered by the client. The promise rejects if an error occurs
-#'   while processing the response (see the "Error handling" section).
+#'   while processing the response (see the "Error handling" section), or if
+#'   another stream is already active (see the "One active stream at a time"
+#'   section).
 #'
 #' @examplesIf interactive()
 #' library(shiny)
@@ -975,8 +1046,19 @@ chat_append <- function(
   role <- match.arg(role)
 
   owner <- resolve_history_owner(session, id)
-  if (inherits(owner, "HistoryOwnerV2")) {
+  # An active stream refuses a complete append, so it must not take either
+  # direct path to the wire. The slash display and an open exchange's
+  # out-of-band UI each display the message and capture it for the exchange.
+  if (
+    inherits(owner, "HistoryOwnerV2") && !display_stream_active(id, session)
+  ) {
     display <- owner$append_slash_display(response, role, icon)
+    if (is.null(display)) {
+      display <- owner$append_pending_ui(response, role, icon)
+    }
+    if (is.null(display)) {
+      display <- owner$append_inputless_ui(response, role, icon)
+    }
     if (!is.null(display)) {
       return(display)
     }
@@ -1450,6 +1532,35 @@ chat_append_message <- function(
   invisible(NULL)
 }
 
+# A dynamically scoped listener for the display payloads `emit_chat_message()`
+# sends for the chunks of a stream. `chat_append_stream_impl()` installs one
+# around each of its `chat_append_message()` calls so a history owner can
+# accumulate the message a UI stream displays, without changing what that
+# exported function returns.
+emit_sink <- new.env(parent = emptyenv())
+emit_sink$fn <- NULL
+
+with_emit_sink <- function(fn, code) {
+  previous <- emit_sink$fn
+  emit_sink$fn <- fn
+  on.exit(emit_sink$fn <- previous)
+  force(code)
+}
+
+# Hand one chunk's stored-form segments and the dependencies they collected
+# to the installed listener.
+note_emitted_chunk <- function(role, segments, deps, icon) {
+  if (!is.null(emit_sink$fn)) {
+    emit_sink$fn(list(
+      role = role,
+      segments = segments,
+      deps = deps,
+      icon = icon
+    ))
+  }
+  invisible()
+}
+
 emit_chat_message <- function(
   id,
   msg,
@@ -1578,10 +1689,11 @@ emit_chat_message <- function(
         html_deps = all_block_deps,
         session = session
       )
+      attr(message_payload, "html_deps") <- all_block_deps
       return(invisible(message_payload))
     }
 
-    invisible(NULL)
+    note_emitted_chunk(msg[["role"]], wire_segments, all_block_deps, icon_str)
     return(invisible(NULL))
   }
 
@@ -1661,9 +1773,16 @@ emit_chat_message <- function(
       html_deps = html_deps,
       session = session
     )
+    attr(message_payload, "html_deps") <- html_deps
     return(invisible(message_payload))
   }
 
+  note_emitted_chunk(
+    msg[["role"]],
+    list(list(content = msg_content, content_type = content_type)),
+    html_deps,
+    icon_str
+  )
   invisible(NULL)
 }
 
@@ -1689,12 +1808,126 @@ restore_history_message <- function(chat_id, message, session) {
     message_payload$attachments <- message$attachments
   }
   action <- list(type = "message", message = message_payload)
+  # A captured message keeps its dependencies on its first string segment.
   send_chat_action(
     chat_id,
     action = action,
-    html_deps = message$htmlDeps,
+    html_deps = segments_html_deps(message$segments),
     session = session
   )
+}
+
+DISPLAY_STREAM_KEY <- ".display-stream"
+
+# Reserve the foreground display stream of chat `id` for one
+# `chat_append_stream()` call, synchronously and before anything is sent.
+#
+# At most one stream owns a chat's display at a time, whether it is a
+# `chat_server()` response or an app's own `chat_append()` /
+# `chat_append_stream()`. A complete append is a one-chunk stream, so this
+# one rule also refuses `chat_append()` while a stream is active. Python's
+# `ChatTranscript._reserve_complete_append()` and `_reserve_stream_start()`
+# implement the same admission. Nothing queues: a refusal is an error.
+#
+# The reservation is a token held in the namespaced session state. Only the
+# holder's `release()` clears it, and only if the token is still the current
+# one, so a late or repeated release can never free a newer stream. A stream
+# whose history ownership is no longer current has already been ended on the
+# display (cancel, new conversation, teardown) and is not a competitor, even
+# while its producer is still suspended; the next stream replaces it.
+#
+# This is separate from `HistoryOwnerV2$bind_stream()`'s receipt, which
+# decides which exchange a response belongs to. Without a `session` there is
+# no state to hold the token, so nothing is serialized.
+reserve_display_stream <- function(id, session, ownership = NULL) {
+  key <- paste0(id, DISPLAY_STREAM_KEY)
+  if (display_stream_active(id, session)) {
+    cli::cli_abort(
+      c(
+        "Cannot append to chat {.val {session$ns(id)}} while a message stream is active.",
+        i = "Wait for the active stream's promise to settle, then try again."
+      ),
+      class = "shinychat_stream_active",
+      call = NULL
+    )
+  }
+
+  token <- new.env(parent = emptyenv())
+  set_session_chat_bookmark_info(
+    session,
+    key,
+    list(token = token, ownership = ownership)
+  )
+  list(
+    release = function() {
+      current <- get_session_chat_bookmark_info(session, key)
+      if (identical(current$token, token)) {
+        set_session_chat_bookmark_info(session, key, NULL)
+      }
+      invisible()
+    }
+  )
+}
+
+# Whether a stream that has not been abandoned holds the chat's display.
+display_stream_active <- function(id, session) {
+  active <- get_session_chat_bookmark_info(
+    session,
+    paste0(id, DISPLAY_STREAM_KEY)
+  )
+  ownership <- active$ownership
+  !is.null(active) && (is.null(ownership) || isTRUE(ownership$current()))
+}
+
+# How a stream that no exchange owns tells its history owner what it
+# displays. A stream bound to an exchange (`ownership`) is that exchange's
+# response and reports through it. Any other stream, an app's own
+# `chat_append()` of a generator or promise, is standalone UI: the owner may
+# associate it with the position it occupies (see
+# `HistoryOwnerV2$begin_ui_stream()`) and capture it once it ends. This is
+# separate from both the ownership receipt and the display reservation. `NULL`
+# when there is nothing to report to.
+ui_stream_starter <- function(id, role, session, ownership) {
+  if (!is.null(ownership)) {
+    return(NULL)
+  }
+  owner <- resolve_history_owner(session, id)
+  if (!inherits(owner, "HistoryOwnerV2")) {
+    return(NULL)
+  }
+  function(start) owner$begin_ui_stream(role, start)
+}
+
+# Close a stream's exchange as failed through its history owner. A save
+# failure is reported to the user, not raised.
+settle_failed_ownership <- function(ownership, error) {
+  ownership$set_open(FALSE)
+  tryCatch(
+    ownership$owner$on_response_error(error, ownership = ownership),
+    error = function(e) notify_error("Could not save conversation", e)
+  )
+}
+
+# A refused admission rejects the caller's promise, like any other
+# `chat_append_stream()` failure, but reports it without writing an error
+# message into the chat: that message would end the active stream's bubble.
+report_refused_append <- function(id, result, session) {
+  # Rethrow as a silent error so the caller can handle the rejection, but it
+  # won't bring down the app.
+  result <- promises::catch(result, function(reason) {
+    class(reason) <- c("shiny.silent.error", class(reason))
+    cnd_signal(reason)
+  })
+  promises::catch(result, function(reason) {
+    rlang::warn(
+      sprintf(
+        "`chat_append_stream(id=\"%s\")` was rejected.",
+        session$ns(id)
+      ),
+      parent = reason
+    )
+  })
+  result
 }
 
 chat_append_stream <- function(
@@ -1705,16 +1938,46 @@ chat_append_stream <- function(
   session = getDefaultReactiveDomain(),
   ownership = NULL
 ) {
-  # `chat_append_stream_impl()` is a coroutine, so everything ahead of its
-  # first `await` runs eagerly. A stream that fails before it yields anything
-  # therefore throws synchronously rather than rejecting, and would skip the
-  # handling below entirely. `ellmer::Chat$stream_async()` returns a
-  # synchronous generator that performs the request on its first advance, so
-  # this is the shape of every turn a provider rejects outright.
+  # A refusal must not touch the wire, the bookmark or history, so it returns
+  # before any of them is wired up. Admission and the coroutine share one
+  # error boundary: `chat_append_stream_impl()` is a coroutine, so everything
+  # ahead of its first `await` runs eagerly. A stream that fails before it
+  # yields anything therefore throws synchronously rather than rejecting, and
+  # would skip the handling below entirely. `ellmer::Chat$stream_async()`
+  # returns a synchronous generator that performs the request on its first
+  # advance, so this is the shape of every turn a provider rejects outright.
+  reservation <- NULL
   result <- tryCatch(
-    chat_append_stream_impl(id, stream, role, icon, session, ownership),
-    error = function(cnd) promises::promise_reject(cnd)
+    {
+      reservation <- reserve_display_stream(id, session, ownership)
+      chat_append_stream_impl(
+        id,
+        stream,
+        role,
+        icon,
+        session,
+        ownership,
+        release = reservation$release,
+        begin_ui = ui_stream_starter(id, role, session, ownership)
+      )
+    },
+    error = function(cnd) {
+      # The coroutine releases its own reservation; this covers a failure
+      # between reserving and entering it.
+      if (!is.null(reservation)) {
+        reservation$release()
+      }
+      promises::promise_reject(cnd)
+    }
   )
+  if (is.null(reservation)) {
+    # The caller may already have bound this stream to an exchange. Settle it
+    # as a failed start, or the exchange stays pending and refuses all input.
+    if (!is.null(ownership) && ownership$current()) {
+      settle_failed_ownership(ownership, V2_ERROR_STREAM_START)
+    }
+    return(report_refused_append(id, result, session))
+  }
   if (is.null(ownership)) {
     result <- chat_update_bookmark(id, result, session = session)
   }
@@ -1747,17 +2010,13 @@ chat_append_stream <- function(
       session = session
     )
     if (!is.null(ownership)) {
-      ownership$set_open(FALSE)
-      tryCatch(
-        ownership$owner$on_response_error(
-          if (ownership$streamed()) {
-            V2_ERROR_STREAM_TERMINAL
-          } else {
-            V2_ERROR_STREAM_START
-          },
-          ownership = ownership
-        ),
-        error = function(e) notify_error("Could not save conversation", e)
+      settle_failed_ownership(
+        ownership,
+        if (ownership$streamed()) {
+          V2_ERROR_STREAM_TERMINAL
+        } else {
+          V2_ERROR_STREAM_START
+        }
       )
     }
     rlang::warn(
@@ -1787,61 +2046,102 @@ rlang::on_load(
     role = "assistant",
     icon = NULL,
     session = shiny::getDefaultReactiveDomain(),
-    ownership = NULL
+    ownership = NULL,
+    release = function() NULL,
+    begin_ui = NULL
   ) {
+    # The history owner's view of a standalone UI stream, once it has opened.
+    ui <- NULL
     chat_append_ <- function(content, chunk = TRUE, ...) {
       if (!is.null(ownership) && !ownership$current()) {
         return(invisible())
       }
-      chat_append_message(
-        id,
-        msg = list(role = role, content = content),
-        operation = "append",
-        chunk = chunk,
-        session = session,
-        ...
+      delta <- NULL
+      with_emit_sink(
+        function(emitted) delta <<- emitted,
+        chat_append_message(
+          id,
+          msg = list(role = role, content = content),
+          operation = "append",
+          chunk = chunk,
+          session = session,
+          ...
+        )
       )
-    }
-
-    chat_append_("", chunk = "start", icon = icon)
-    if (!is.null(ownership) && ownership$current()) {
-      ownership$set_open(TRUE)
-    }
-
-    res <- fastmap::fastqueue(200)
-
-    for (msg in stream) {
-      if (promises::is.promising(msg)) {
-        msg <- await(msg)
+      if (!is.null(ui) && !is.null(delta)) {
+        ui$update(delta)
       }
-      if (!is.null(ownership) && !ownership$current()) {
-        return(NULL)
-      }
-      if (coro::is_exhausted(msg)) {
-        break
-      }
-      if (!is.null(ownership)) {
-        ownership$note_chunk()
-      }
-
-      res$add(msg)
-
-      msg <- contents_shinychat_wrapped(msg)
-
-      chat_append_(msg)
+      invisible(delta)
     }
 
-    chat_append_("", chunk = "end")
-    if (!is.null(ownership)) {
-      ownership$set_open(FALSE)
-    }
+    # The display stream ends when its last chunk is sent or the stream is
+    # abandoned, so every exit calls `release()` before it leaves the
+    # coroutine: an error, a stale-ownership return, and the normal end.
+    # (`coro` has no `finally`, and settling through a promise handler would
+    # hold the reservation past a stream that completed synchronously.)
+    # `release()` is token-checked and idempotent.
+    tryCatch(
+      {
+        start <- chat_append_("", chunk = "start", icon = icon)
+        if (!is.null(ownership) && ownership$current()) {
+          ownership$set_open(TRUE)
+        }
+        if (!is.null(begin_ui)) {
+          ui <- begin_ui(start)
+        }
 
-    res <- res$as_list()
-    if (every(res, is.character)) {
-      paste(unlist(res), collapse = "")
-    } else {
-      res
-    }
+        res <- fastmap::fastqueue(200)
+
+        for (msg in stream) {
+          if (promises::is.promising(msg)) {
+            msg <- await(msg)
+          }
+          if (!is.null(ownership) && !ownership$current()) {
+            release()
+            return(NULL)
+          }
+          if (coro::is_exhausted(msg)) {
+            break
+          }
+          if (!is.null(ownership)) {
+            ownership$note_chunk()
+          }
+          if (!is.null(ui)) {
+            ui$note_chunk()
+          }
+
+          res$add(msg)
+
+          msg <- contents_shinychat_wrapped(msg)
+
+          chat_append_(msg)
+        }
+
+        chat_append_("", chunk = "end")
+        if (!is.null(ownership)) {
+          ownership$set_open(FALSE)
+        }
+        if (!is.null(ui)) {
+          ui$finish("ok")
+        }
+        release()
+
+        res <- res$as_list()
+        if (every(res, is.character)) {
+          paste(unlist(res), collapse = "")
+        } else {
+          res
+        }
+      },
+      error = function(cnd) {
+        # A failed stream still ends its UI association exactly once.
+        if (!is.null(ui)) {
+          ui$finish("error")
+        }
+        release()
+        stop(cnd)
+      }
+    )
   })
 )
 

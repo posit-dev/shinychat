@@ -48,7 +48,9 @@ Returns a promise that resolves to the contents of the stream, or an
 error. This promise resolves when the message has been successfully sent to
 the client; note that it does not guarantee that the message was actually
 received or rendered by the client. The promise rejects if an error occurs
-while processing the response (see the "Error handling" section).
+while processing the response (see the "Error handling" section), or if
+another stream is already active (see the "One active stream at a time"
+section).
 }
 \description{
 The \code{chat_append} function appends a message to an existing \code{\link[=chat_ui]{chat_ui()}}. The
@@ -70,6 +72,75 @@ an error occurs while producing the message (e.g., an iteration in
 the error. If the \code{chat_append} call is the last expression in a Shiny
 observer, shinychat will log the error message and show a message that the
 error occurred in the chat UI.
+}
+
+\section{One active stream at a time}{
+A chat shows one foreground message stream at a time, whether it is a
+response from \code{\link[=chat_server]{chat_server()}} or one you append yourself. While a stream is
+active, \code{chat_append()} is rejected, including a complete message such as a
+notice or a tool result, and so is starting a second stream. A stream is
+active from the moment \code{chat_append()} is called until the promise it
+returns settles (resolves, rejects, or the response is stopped). The rejected
+call returns a promise that rejects with a \code{"shinychat_stream_active"} error
+and logs a warning. It sends nothing to the chat, runs no history or bookmark
+update, and is never queued, so wait for the active stream's promise to
+settle and then call \code{chat_append()} again. Complete messages
+appended one after another, outside a stream, are all accepted.
+
+Content that arrives as part of the active stream, such as tool requests
+and results that ellmer streams with \code{stream = "content"}, is unaffected.
+\code{\link[=chat_append_message]{chat_append_message()}}, used for replay and progress text, is not guarded.
+Greetings set with \code{\link[=chat_set_greeting]{chat_set_greeting()}} and \code{\link[=markdown_stream]{markdown_stream()}} are
+separate outputs and do not take part.
+}
+
+\section{History}{
+When \code{\link[=chat_server]{chat_server()}} history is on, a complete message appended after the
+user's message was admitted and before the response starts streaming, such
+as a notice appended from inside \code{stream_async()} or from an observer, is
+saved with that exchange, between the user's message and the response. It
+does not open a new conversation position, change the exchange's outcome, or
+appear in saved history until the exchange's response concludes. If the
+response fails, the notice is kept and the response is not. A message with
+\code{role = "user"} is saved as displayed content, never as the exchange's
+accepted input.
+
+A complete message appended with no exchange open, such as a standalone
+notice before anything was sent or a message after a response concluded, is
+saved as its own conversation position that has no user input. In a new
+conversation the first such message is the conversation's starting
+position, and later ones follow the selected position, so they restore in
+order after a reload. An assistant message captures the model's context
+and, when you registered \code{on_save}, settles app values like a response; a
+\code{role = "user"} message is displayed content that adds nothing to the
+model's context and never becomes accepted input, so it has no Edit or
+Retry. A concluded exchange is never reopened. While history cannot record
+(before it has loaded, while a conversation is restoring or read-only, or
+when the selected position has no usable model checkpoint), the message is
+displayed but not saved.
+
+A stream you append (a generator, promise, or promise generator) follows the
+same rules once it ends, never while it runs: nothing of it is saved
+part-way, so a reload during the stream restores no partial message. A
+stream started after the user's message was admitted and before the response
+starts is saved with that exchange, in order, and does not conclude it,
+provided it has ended before the response starts. With \code{\link[=chat_server]{chat_server()}}, a
+stream still running when the response starts makes the response fail ("The
+response stream could not be started"), and that stream's content is shown
+but not saved; await the stream's promise before the response starts. A
+stream started with no
+exchange open is saved as its own position, with the same role rules as a
+complete message. If it fails, the content it had shown that can be saved is
+kept, along with a safe error explanation. A failed \code{role = "user"} stream
+stays a position the conversation can continue from. While such a stream
+runs, the message box cannot send, because the position it occupies is not
+yet a place to continue from. A stream that never ends (for example, one
+interrupted by a disconnect) inside an existing conversation leaves an
+interrupted position that restores with no partial content; one that would
+have started a new conversation saves nothing.
+
+Content appended while history cannot record is displayed as usual but is
+not saved.
 }
 
 \section{Asides}{

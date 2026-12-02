@@ -365,6 +365,264 @@ test_that("chat_append_stream() handles errors in the stream", {
   })
 })
 
+# A stream that holds its display open until `finish()` is called, or fails
+# with `fail()`. Mirrors a provider stream suspended on a network read.
+held_stream <- function() {
+  resolve <- NULL
+  reject <- NULL
+  gate <- promises::promise(function(res, rej) {
+    resolve <<- res
+    reject <<- rej
+  })
+  stream <- coro::async_generator(function() {
+    await(gate)
+    yield("held")
+  })
+  list(
+    stream = stream(),
+    finish = function() resolve(NULL),
+    fail = function() reject(simpleError("boom"))
+  )
+}
+
+# Records every message `chat_append_message()` would send, and whether the
+# history/bookmark hooks `chat_append_stream()` threads a stream through ran.
+local_append_spy <- function(env = parent.frame()) {
+  spy <- new.env(parent = emptyenv())
+  spy$messages <- list()
+  spy$bookmark <- 0L
+  spy$history <- 0L
+  local_mocked_bindings(
+    chat_append_message = function(id, msg, chunk = TRUE, ...) {
+      spy$messages[[length(spy$messages) + 1L]] <- list(
+        id = id,
+        content = msg$content,
+        chunk = chunk
+      )
+      invisible()
+    },
+    chat_update_bookmark = function(id, stream_promise, ...) {
+      spy$bookmark <- spy$bookmark + 1L
+      stream_promise
+    },
+    chat_history_on_response = function(id, stream_promise, ...) {
+      spy$history <- spy$history + 1L
+      stream_promise
+    },
+    .env = env
+  )
+  spy
+}
+
+# Settle `p`, returning its rejection (the second element) or value.
+settle <- function(p) {
+  tryCatch(sync(p), error = identity)
+}
+
+test_that("a second stream is rejected while one is active, then admitted", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    session <- shiny::getDefaultReactiveDomain()
+    first <- held_stream()
+    p1 <- chat_append_stream("chat", first$stream)
+    expect_length(spy$messages, 1L)
+    expect_equal(spy$messages[[1]]$chunk, "start")
+    expect_equal(c(spy$bookmark, spy$history), c(1L, 1L))
+
+    second <- held_stream()
+    p2 <- chat_append_stream("chat", second$stream)
+    expect_warning(res <- settle(p2), "was rejected")
+    expect_s3_class(res, "shinychat_stream_active")
+    expect_s3_class(res, "shiny.silent.error")
+    expect_promise(p2, "rejected")
+    # Nothing reached the wire, the bookmark, or history for the refusal.
+    expect_length(spy$messages, 1L)
+    expect_equal(c(spy$bookmark, spy$history), c(1L, 1L))
+
+    first$finish()
+    expect_equal(sync(p1), "held")
+
+    third <- held_stream()
+    p3 <- chat_append_stream("chat", third$stream)
+    expect_length(spy$messages, 4L) # start, chunk, end of the first; then start
+    expect_equal(spy$messages[[4]]$chunk, "start")
+    third$finish()
+    expect_equal(sync(p3), "held")
+  })
+})
+
+test_that("chat_append() is rejected during an active stream and succeeds after", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    held <- held_stream()
+    p <- chat_append_stream("chat", held$stream)
+    n <- length(spy$messages)
+
+    rejected <- chat_append("chat", "side-channel notice")
+    expect_warning(res <- settle(rejected), "was rejected")
+    expect_s3_class(res, "shinychat_stream_active")
+    expect_length(spy$messages, n)
+
+    held$finish()
+    sync(p)
+    n <- length(spy$messages)
+
+    expect_equal(sync(chat_append("chat", "later notice")), "later notice")
+    expect_equal(
+      vapply(spy$messages[-seq_len(n)], function(m) as.character(m$chunk), ""),
+      c("start", "TRUE", "end")
+    )
+  })
+})
+
+test_that("back-to-back complete appends are admitted in one flush", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    p1 <- chat_append("chat", "one")
+    p2 <- chat_append("chat", "two")
+    expect_equal(sync(p1), "one")
+    expect_equal(sync(p2), "two")
+    expect_length(spy$messages, 6L)
+  })
+})
+
+test_that("the reservation is released after every terminal path", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    expect_released <- function() {
+      held <- held_stream()
+      p <- chat_append_stream("chat", held$stream)
+      # A refused append proves the reservation is held; settling the probe
+      # proves it is free again.
+      expect_warning(
+        expect_s3_class(
+          settle(chat_append("chat", "x")),
+          "shinychat_stream_active"
+        ),
+        "was rejected"
+      )
+      held$finish()
+      sync(p)
+      expect_equal(sync(chat_append("chat", "ok")), "ok")
+    }
+    expect_released()
+
+    # Fails before the coroutine reaches its first `await`.
+    sync_fail <- coro::generator(function() {
+      stop("boom")
+      yield(1)
+    })
+    withr::local_options(shiny.sanitize.errors = TRUE)
+    expect_warning(
+      res <- settle(chat_append_stream("chat", sync_fail())),
+      "chat_append_stream"
+    )
+    expect_s3_class(res, "shiny.silent.error")
+    expect_equal(
+      sync(chat_append("chat", "after pre-yield")),
+      "after pre-yield"
+    )
+
+    # Fails after the stream is open.
+    held <- held_stream()
+    p <- chat_append_stream("chat", held$stream)
+    held$fail()
+    expect_warning(res <- settle(p), "chat_append_stream")
+    expect_equal(conditionMessage(res), "boom")
+    expect_equal(sync(chat_append("chat", "after error")), "after error")
+  })
+})
+
+test_that("a stream whose ownership is revoked releases without display", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    current <- TRUE
+    ownership <- list(
+      owner = NULL,
+      current = function() current,
+      set_open = function(open) NULL,
+      note_chunk = function() NULL,
+      streamed = function() FALSE
+    )
+    held <- held_stream()
+    p <- chat_append_stream("chat", held$stream, ownership = ownership)
+
+    # Revoked while suspended: the display stream is over, so the next stream
+    # is admitted at once, without waiting for the old producer to settle.
+    current <- FALSE
+    n <- length(spy$messages)
+    next_stream <- held_stream()
+    p_next <- chat_append_stream("chat", next_stream$stream)
+    expect_equal(spy$messages[[n + 1L]]$chunk, "start")
+
+    # The stale producer settles later. It sends nothing, and releasing its
+    # own (superseded) token must not free the stream that replaced it.
+    n <- length(spy$messages)
+    held$finish()
+    sync(p)
+    expect_length(spy$messages, n)
+    expect_warning(
+      expect_s3_class(
+        settle(chat_append("chat", "x")),
+        "shinychat_stream_active"
+      ),
+      "was rejected"
+    )
+
+    next_stream$finish()
+    sync(p_next)
+    expect_equal(sync(chat_append("chat", "ok")), "ok")
+  })
+})
+
+test_that("a stale ownership that never settles does not strand the reservation", {
+  spy <- local_append_spy()
+  shiny::withReactiveDomain(shiny::MockShinySession$new(), {
+    current <- TRUE
+    ownership <- list(
+      owner = NULL,
+      current = function() current,
+      set_open = function(open) NULL,
+      note_chunk = function() NULL,
+      streamed = function() FALSE
+    )
+    # A synchronous stream whose first read observes the revocation and
+    # returns early, before the final chunk.
+    stream <- coro::generator(function() {
+      current <<- FALSE
+      yield("late")
+    })
+    p <- chat_append_stream("chat", stream(), ownership = ownership)
+    expect_null(sync(p))
+    expect_equal(sync(chat_append("chat", "ok")), "ok")
+  })
+})
+
+test_that("the reservation is keyed by the module-namespaced chat id", {
+  spy <- local_append_spy()
+  session <- shiny::MockShinySession$new()
+  a <- session$makeScope("a")
+  b <- session$makeScope("b")
+  held <- held_stream()
+  p <- chat_append_stream("chat", held$stream, session = a)
+
+  # Same id in another module, and the root, are separate chats.
+  expect_equal(sync(chat_append("chat", "b", session = b)), "b")
+  expect_equal(sync(chat_append("chat", "root", session = session)), "root")
+  expect_equal(sync(chat_append("other", "a-other", session = a)), "a-other")
+
+  expect_warning(
+    expect_s3_class(
+      settle(chat_append("chat", "x", session = a)),
+      "shinychat_stream_active"
+    ),
+    "active"
+  )
+  held$finish()
+  sync(p)
+  expect_equal(sync(chat_append("chat", "ok", session = a)), "ok")
+})
+
 test_that("chat_server handles string user_input values", {
   local_mocked_bindings(
     chat_restore = function(...) function() invisible(NULL),

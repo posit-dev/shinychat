@@ -272,6 +272,44 @@ build_stored_message_from_content <- function(
   message
 }
 
+# The shared record keeps a message's server-serialized HTML dependencies on
+# its first string segment as `html_deps` (Python's `StoredSegment.html_deps`),
+# so a fresh browser session can register them on replay. `deps` are the
+# serialized dependencies a message collected while it was built or emitted.
+# A message with no string segment gets an empty markdown one to carry them,
+# as the wire always carries at least one string segment.
+segments_with_html_deps <- function(segments, deps) {
+  deps <- unique(deps)
+  if (length(deps) == 0) {
+    return(segments)
+  }
+  is_string <- vapply(
+    segments,
+    function(seg) !"type" %in% names(seg),
+    logical(1)
+  )
+  if (!any(is_string)) {
+    segments <- c(list(list(content = "", content_type = "markdown")), segments)
+    is_string <- c(TRUE, is_string)
+  }
+  first <- which(is_string)[[1]]
+  segments[[first]]$html_deps <- deps
+  segments
+}
+
+# Every dependency the string segments of a stored message carry, in order.
+# `NULL` when there are none, so the replay envelope omits `html_deps`.
+segments_html_deps <- function(segments) {
+  deps <- list()
+  for (seg in segments) {
+    if (!"type" %in% names(seg)) {
+      deps <- c(deps, seg$html_deps)
+    }
+  }
+  deps <- unique(deps)
+  if (length(deps) > 0) deps
+}
+
 # Normalize content into a list of parts (strings and shinychat_block objects).
 content_to_parts <- function(content) {
   if (is.character(content) && !inherits(content, "shinychat_block")) {
