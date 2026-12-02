@@ -106,7 +106,7 @@ run_turn_rewrite_case <- function(case) {
   conversation_id <- NULL
   response_count <- 0L
 
-  with_v2_chat(client, store, restore_mode = "browser", {
+  with_hist_v2_chat(client, store, restore_mode = "browser", {
     owner <- resolve_history_owner(session, "chat")
     # Browser mode defers the initial decision to the browser's remembered
     # conversation id. A browser with no remembered conversation reports
@@ -166,7 +166,7 @@ run_turn_rewrite_case <- function(case) {
         turns = expected$turns,
         response_count = as.integer(expected$response_count),
         display = expected$display,
-        stored_record = v2_detach_record(owner$record),
+        stored_record = hist_v2_detach_record(owner$record),
         second_exchange_turns_mode = "snapshot"
       )
     )

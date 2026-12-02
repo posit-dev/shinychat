@@ -767,6 +767,70 @@ test_that("chat_enable_history() requires chat_server() and soft-deprecates", {
   expect_match(conditionMessage(deprecations[[1]]), "chat_enable_history")
 })
 
+test_that("a failed chat_server() attachment does not start a response", {
+  store <- LoggingStore$new()
+  store$fail_list <- TRUE
+  calls <- 0L
+  client <- deterministic_chat(before_stream = function(...) {
+    calls <<- calls + 1L
+  })
+  shiny::testServer(function(input, output, session) {}, {
+    expect_error(
+      chat_server(
+        "chat",
+        client,
+        history = history_options(
+          store = store,
+          scope = "test",
+          restore_mode = "none"
+        ),
+        session = session
+      ),
+      "injected list failure"
+    )
+    session$setInputs(chat_user_input = "unsolicited input")
+    expect_identical(calls, 0L)
+  })
+})
+
+test_that("chat_enable_history() can edit after attaching past the first flush", {
+  withr::local_options(lifecycle_verbosity = "quiet")
+  client <- deterministic_chat()
+  shiny::testServer(
+    function(input, output, session) {
+      chat_server("chat", client, history = FALSE, session = session)
+    },
+    {
+      session$flushReact()
+      chat_enable_history(
+        "chat",
+        client,
+        options = history_options(
+          store = "memory",
+          scope = "test",
+          restore_mode = "none",
+          title = NULL
+        ),
+        session = session
+      )
+      owner <- resolve_history_owner(session, "chat")
+      submit_chat_input(session, "original")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "edited",
+          requestId = "edit",
+          exchange_id = owner$record@active_leaf
+        )
+      )
+      wait_for(session, function() identical(owner$record@response_count, 2L))
+      expect_identical(client$last_turn()@contents[[1]]@text, "echo: edited")
+    }
+  )
+})
+
 test_that("Supplying restore_ui warns", {
   skip_if_not_installed("ellmer")
 
@@ -804,7 +868,7 @@ test_that("Supplying restore_ui warns", {
 #
 # Ports of the retired test-chat_history.R / test-chat-history-hooks.R
 # behaviors that have no covering v2 test yet. Each runs through the real
-# public entry points: with_v2_chat() registers the v2 owner via
+# public entry points: with_hist_v2_chat() registers the v2 owner via
 # chat_server(history = history_options(...)), input goes through
 # submit_chat_input(), and rename drives the wire input.
 
@@ -845,7 +909,7 @@ test_that("rename between the first and second response blocks auto-titling", {
     "Live prompt",
     reply_for = function(prompt, seq) "reply"
   )
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     title = "auto",
@@ -895,7 +959,7 @@ test_that("a saved titled conversation restores across sessions without retitlin
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
   id <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -915,7 +979,7 @@ test_that("a saved titled conversation restores across sessions without retitlin
   # same files: the saved, titled conversation restores with its persisted
   # title, and the next response does not retitle it.
   calls <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     FileConversationStore$new(dir = dir),
     restore_id = id,
@@ -959,10 +1023,10 @@ test_that("replay emits message actions with structured blocks inline in segment
     list("Let me check.", req_block, res_block, "It's sunny and 75F!")
   )
 
-  record <- new_v2_record("Tool chat", id = "c_blocks")
-  record <- v2_open_exchange(
+  record <- new_hist_v2_record("Tool chat", id = "c_blocks")
+  record <- hist_v2_open_exchange(
     record,
-    input = new_v2_stored_message(
+    input = new_hist_v2_stored_message(
       "user",
       list(list(
         content = "what's the weather?",
@@ -977,22 +1041,22 @@ test_that("replay emits message actions with structured blocks inline in segment
   # The R-native shape: the captured messages lead with the input row as
   # an identity copy.
   node@messages <- list(
-    new_v2_captured_message(
+    new_hist_v2_captured_message(
       "user",
       list(list(
         content = "what's the weather?",
         content_type = "markdown"
       ))
     ),
-    new_v2_captured_message("assistant", stored$segments)
+    new_hist_v2_captured_message("assistant", stored$segments)
   )
   record@nodes[[leaf]] <- node
   record@response_count <- 1L
   partition <- conversation_partition("chat", "u1")
   store <- InMemoryConversationStore$new()
-  store$put(partition, v2_detach_record(record))
+  store$put(partition, hist_v2_detach_record(record))
 
-  with_v2_chat(deterministic_chat(), store, restore_id = "c_blocks", {
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_blocks", {
     expect_identical(
       resolve_history_owner(session, "chat")$record@id,
       "c_blocks"
@@ -1025,7 +1089,7 @@ test_that("on_restore does not fire on new_chat", {
   store <- LoggingStore$new()
   restored <- NULL
   saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -1057,7 +1121,7 @@ test_that("save propagates store write errors", {
   skip_if_not_installed("ellmer")
 
   store <- FailingPutStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -1085,7 +1149,7 @@ test_that("an edit and sibling navigation retain the conversation id", {
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "original question")
     wait_for(session, function() identical(owner$record@response_count, 1L))
@@ -1122,7 +1186,7 @@ test_that("an inactive rename keeps the active title; switching adopts the targe
   skip_if_not_installed("ellmer")
 
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "first question")
     wait_for(session, function() identical(owner$record@response_count, 1L))

@@ -35,7 +35,7 @@ pe_client <- function(fx, terminal_turns = FALSE) {
       fx$inputs[[length(fx$inputs) + 1L]] <- prompt
       fx$contexts[[length(fx$contexts) + 1L]] <- lapply(
         get_turns_recorded(fx$client),
-        v2_canonical_turn_json
+        hist_v2_canonical_turn_json
       )
       if (identical(fx$fault, "start")) {
         stop("provider rejected ", fx$marker)
@@ -139,7 +139,7 @@ pe_session <- function(
 ) {
   code <- rlang::enquo(code)
   restore <- rlang::arg_match(restore)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = on_save,
@@ -187,13 +187,13 @@ pe_raw <- function(fx) {
 
 pe_resolved <- function(fx, id) {
   lapply(
-    v2_resolve_turns(v2_record_from_list(pe_raw(fx)), id),
-    v2_canonical_turn_json
+    hist_v2_resolve_turns(hist_v2_record_from_list(pe_raw(fx)), id),
+    hist_v2_canonical_turn_json
   )
 }
 
 pe_live <- function(client) {
-  lapply(get_turns_recorded(client), v2_canonical_turn_json)
+  lapply(get_turns_recorded(client), hist_v2_canonical_turn_json)
 }
 
 pe_actions <- function(spy, type) {
@@ -211,7 +211,7 @@ pe_meta <- function(spy, index) {
 # no exchange_id).
 pe_meta_node <- function(record, index) {
   at <- 0L
-  for (node_id in v2_path_node_ids(record)) {
+  for (node_id in hist_v2_path_node_ids(record)) {
     node <- record@nodes[[node_id]]
     if (!is.null(node@input) && identical(at, index)) {
       return(node_id)
@@ -280,6 +280,7 @@ pe_snapshot <- function(fx, owner) {
     record = owner$record,
     turns = pe_live(fx$client),
     prompt = fx$client$get_system_prompt(),
+    isolated = pe_private(owner)$isolated,
     restriction = pe_private(owner)$restriction,
     provider = fx$provider
   )
@@ -303,7 +304,7 @@ pe_write_failed <- function(fx, fault = "mid", callback = FALSE, ...) {
 
 pe_reject_text <- list(
   target = "This message can no longer be resubmitted.",
-  busy = "This message cannot be resubmitted right now. Please try again.",
+  unavailable = "This message cannot be resubmitted right now. Please try again.",
   parent = paste(
     "This message cannot be resubmitted because its previous",
     "state checkpoint is unavailable."
@@ -315,16 +316,16 @@ pe_reject_text <- list(
 
 test_that("the projection admits only the fixed strings", {
   expect_identical(
-    v2_project_error_message(V2_ERROR_STREAM_START),
-    V2_ERROR_STREAM_START
+    hist_v2_project_error_message(HIST_V2_ERROR_STREAM_START),
+    HIST_V2_ERROR_STREAM_START
   )
   expect_identical(
-    v2_project_error_message(V2_ERROR_STREAM_TERMINAL),
-    V2_ERROR_STREAM_TERMINAL
+    hist_v2_project_error_message(HIST_V2_ERROR_STREAM_TERMINAL),
+    HIST_V2_ERROR_STREAM_TERMINAL
   )
   expect_identical(
-    v2_project_error_message("  The response   could not be completed.\n"),
-    V2_ERROR_GENERIC
+    hist_v2_project_error_message("  The response   could not be completed.\n"),
+    HIST_V2_ERROR_GENERIC
   )
   for (raw in list(
     "Request to https://api.invalid?key=sk-123 failed",
@@ -336,32 +337,35 @@ test_that("the projection admits only the fixed strings", {
     "bad \xff bytes",
     strrep("long ", 200L)
   )) {
-    expect_identical(v2_project_error_message(raw), V2_ERROR_GENERIC)
+    expect_identical(hist_v2_project_error_message(raw), HIST_V2_ERROR_GENERIC)
   }
 
-  record <- new_v2_record("t")
-  record <- v2_open_exchange(
+  record <- new_hist_v2_record("t")
+  record <- hist_v2_open_exchange(
     record,
-    new_v2_stored_message(
+    new_hist_v2_stored_message(
       "user",
       list(list(content = "q", content_type = "markdown"))
     ),
-    v2_root_id(record)
+    hist_v2_root_id(record)
   )
-  finished <- v2_finish_exchange(record, "n_0001", "error", "raw sk-123")
-  expect_identical(finished@nodes$n_0001@error@message, V2_ERROR_GENERIC)
-  finished <- v2_finish_exchange(
+  finished <- hist_v2_finish_exchange(record, "n_0001", "error", "raw sk-123")
+  expect_identical(finished@nodes$n_0001@error@message, HIST_V2_ERROR_GENERIC)
+  finished <- hist_v2_finish_exchange(
     record,
     "n_0001",
     "error",
-    V2_ERROR_STREAM_START
+    HIST_V2_ERROR_STREAM_START
   )
-  expect_identical(finished@nodes$n_0001@error@message, V2_ERROR_STREAM_START)
+  expect_identical(
+    finished@nodes$n_0001@error@message,
+    HIST_V2_ERROR_STREAM_START
+  )
 })
 
 test_that("A pre-stream rejection is a valid error checkpoint with the user input only", {
   fx <- pe_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     parent <- pe_raw(fx)$nodes$n_0001
@@ -378,7 +382,7 @@ test_that("A pre-stream rejection is a valid error checkpoint with the user inpu
     node <- raw$nodes$n_0002
     expect_identical(node$status, "error")
     expect_identical(node$checkpoint, "valid")
-    expect_identical(node$error$message, V2_ERROR_STREAM_START)
+    expect_identical(node$error$message, HIST_V2_ERROR_STREAM_START)
     expect_identical(raw$active_leaf, "n_0002")
     expect_identical(raw$response_count, 2L)
     # The display is the user's input and nothing else.
@@ -397,7 +401,7 @@ test_that("A pre-stream rejection is a valid error checkpoint with the user inpu
     expect_identical(meta$status, "error")
     expect_true(meta$retryable)
     expect_true(meta$parent_editable)
-    expect_identical(meta$error_message, V2_ERROR_STREAM_START)
+    expect_identical(meta$error_message, HIST_V2_ERROR_STREAM_START)
     expect_identical(pe_meta_node(owner$record, 2L), "n_0002")
 
     # The raw exception reaches neither the file nor any wire action other
@@ -418,7 +422,7 @@ for (terminal_turns in c(FALSE, TRUE)) {
     ),
     {
       fx <- pe_fixture(terminal_turns)
-      with_v2_chat(fx$client, fx$store, {
+      with_hist_v2_chat(fx$client, fx$store, {
         owner <- resolve_history_owner(session, "chat")
         pe_send(fx, owner, session, "X", 1L)
         spy$messages <- list()
@@ -427,7 +431,7 @@ for (terminal_turns in c(FALSE, TRUE)) {
         node <- pe_raw(fx)$nodes$n_0002
         expect_identical(node$status, "error")
         expect_identical(node$checkpoint, "valid")
-        expect_identical(node$error$message, V2_ERROR_STREAM_TERMINAL)
+        expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
         expect_length(node$messages, 1L)
         expect_identical(node$messages[[1]]$role, "user")
 
@@ -442,7 +446,7 @@ for (terminal_turns in c(FALSE, TRUE)) {
         }
         expect_identical(
           pe_meta(spy, 2)$error_message,
-          V2_ERROR_STREAM_TERMINAL
+          HIST_V2_ERROR_STREAM_TERMINAL
         )
         expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
         expect_identical(pe_wire_leak(spy, fx$marker), character())
@@ -457,7 +461,7 @@ for (terminal_turns in c(FALSE, TRUE)) {
 # guarantee lives in the failed-edit tests (`fail_staged()`).
 test_that("Characterization: a mid-stream failure sends chunk_end, metadata, then history_update", {
   fx <- pe_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     spy$messages <- list()
@@ -472,11 +476,8 @@ test_that("Characterization: a mid-stream failure sends chunk_end, metadata, the
     # `input_received` acknowledges admission; the stream's end message --
     # the `chunk` carrying the sanitized error, closed by `chunk_end` --
     # ends the client's loading state (Python ends it with
-    # `remove_loading`; both clear the pending state); then the settled
-    # metadata, then the navigation update. The idle describe may append
-    # one more metadata refresh once the producer reports idle (its Retry
-    # affordance, `set_response_starter()`); it never precedes the settled
-    # pair.
+    # `remove_loading`; both clear the pending state); then the terminal
+    # metadata and navigation update. Retry is offered without an idle refresh.
     ordered <- c(
       "input_received",
       "chunk_end",
@@ -485,13 +486,13 @@ test_that("Characterization: a mid-stream failure sends chunk_end, metadata, the
     )
     types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
     filtered <- types[types %in% ordered]
-    expect_identical(head(filtered, 4L), ordered)
-    expect_true(all(filtered[-seq_len(4L)] == "update_exchange_metadata"))
+    expect_identical(filtered, ordered)
     settled <- pe_actions(spy, "update_exchange_metadata")[[1]]
     expect_identical(settled$data[["2"]]$status, "error")
+    expect_true(settled$data[["2"]]$retryable)
     expect_identical(
       settled$data[["2"]]$error_message,
-      V2_ERROR_STREAM_TERMINAL
+      HIST_V2_ERROR_STREAM_TERMINAL
     )
   })
 })
@@ -521,7 +522,7 @@ test_that("A failed terminal write still settles the row and never announces it"
     }
     paste0("echo: ", prompt[[1]])
   })
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "X")
     wait_for(session, function() identical(owner$record@response_count, 1L))
@@ -566,7 +567,7 @@ test_that("A failed terminal write still settles the row and never announces it"
 
 test_that("An error node is a candidate until settlement and then valid with values", {
   fx <- pe_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = pe_save_callback(fx),
@@ -596,7 +597,7 @@ test_that("An error node is a candidate until settlement and then valid with val
       )
       node <- pe_raw(fx)$nodes$n_0002
       expect_identical(node$state[["shinychat:values"]]$data, list(label = "b"))
-      expect_identical(node$error$message, V2_ERROR_STREAM_TERMINAL)
+      expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
       expect_identical(owner$record@response_count, 2L)
       expect_identical(pe_resolved(fx, "n_0002"), pe_live(fx$client))
     }
@@ -606,10 +607,10 @@ test_that("An error node is a candidate until settlement and then valid with val
 pe_assert_interrupted_reload <- function(fx, id, ancestor = "n_0001") {
   before <- pe_bytes(fx)
   puts <- fx$store$puts
-  stored <- v2_record_from_list(pe_raw(fx))
+  stored <- hist_v2_record_from_list(pe_raw(fx))
   expect_identical(stored@nodes$n_0002@status, "error")
   expect_identical(stored@nodes$n_0002@checkpoint, "invalid")
-  expect_true(v2_unresolved_record(stored))
+  expect_true(hist_v2_record_requires_isolation(stored))
   pe_reset_client(fx)
   pe_session(
     fx,
@@ -621,7 +622,7 @@ pe_assert_interrupted_reload <- function(fx, id, ancestor = "n_0001") {
         "interrupted"
       )
       expect_false(pe_last(spy, "history_update")$active_can_resubmit)
-      expect_identical(pe_private(owner)$restriction, "interrupted")
+      expect_true(pe_private(owner)$isolated)
       expect_identical(pe_displayed(spy), c("X", "echo: X"))
       expect_error(owner$on_user_input("more"), "interrupted conversation")
       owner$save()
@@ -672,11 +673,15 @@ test_that("A capture failure leaves the error node invalid and reloads as an int
     expect_identical(owner$record@nodes$n_0002@status, "error")
     expect_identical(owner$record@nodes$n_0002@checkpoint, "invalid")
     expect_false(pe_private(owner)$model_attached)
+    expect_true(pe_meta(spy, 2)$retryable)
     id <<- owner$record@id
   })
   raw <- pe_raw(fx)
   expect_identical(raw$nodes$n_0002$checkpoint, "invalid")
-  expect_identical(raw$nodes$n_0002$error$message, V2_ERROR_STREAM_TERMINAL)
+  expect_identical(
+    raw$nodes$n_0002$error$message,
+    HIST_V2_ERROR_STREAM_TERMINAL
+  )
   expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
   pe_assert_interrupted_reload(fx, id)
 })
@@ -684,7 +689,7 @@ test_that("A capture failure leaves the error node invalid and reloads as an int
 for (fault in c("start", "mid")) {
   test_that(paste("The chat continues after a", fault, "error"), {
     fx <- pe_fixture()
-    with_v2_chat(fx$client, fx$store, {
+    with_hist_v2_chat(fx$client, fx$store, {
       owner <- resolve_history_owner(session, "chat")
       pe_send(fx, owner, session, "X", 1L)
       pe_send(fx, owner, session, "B", 2L, fault = fault)
@@ -711,9 +716,9 @@ for (fault in c("start", "mid")) {
       expect_identical(
         raw$nodes$n_0002$error$message,
         if (fault == "start") {
-          V2_ERROR_STREAM_START
+          HIST_V2_ERROR_STREAM_START
         } else {
-          V2_ERROR_STREAM_TERMINAL
+          HIST_V2_ERROR_STREAM_TERMINAL
         }
       )
     })
@@ -753,7 +758,7 @@ test_that("Reload shows the error footer and Retry makes a sibling, repeatedly",
     meta <- pe_meta(spy, 2)
     expect_identical(meta$status, "error")
     expect_true(meta$retryable)
-    expect_identical(meta$error_message, V2_ERROR_STREAM_START)
+    expect_identical(meta$error_message, HIST_V2_ERROR_STREAM_START)
     expect_identical(fx$provider, 0L)
 
     # Retry 1 succeeds.
@@ -810,7 +815,7 @@ test_that("Reload shows the error footer and Retry makes a sibling, repeatedly",
       pe_resubmit(session, "r2")
       wait_for(session, function() {
         identical(owner$record@active_leaf, "n_0004") &&
-          is.null(pe_private(owner)$pending_node_id)
+          is.null(pe_private(owner)$phases$responding)
       })
     })
     expect_identical(owner$record@nodes$n_0004@status, "error")
@@ -837,14 +842,14 @@ test_that("Reload shows the error footer and Retry makes a sibling, repeatedly",
     expect_identical(pe_raw(fx)$nodes$n_0002, error_node)
     expect_identical(
       pe_raw(fx)$nodes$n_0004$error$message,
-      V2_ERROR_STREAM_START
+      HIST_V2_ERROR_STREAM_START
     )
   })
 })
 
 test_that("Retry of an error row with a later successful follow-up keeps the descendants", {
   fx <- pe_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "mid")
@@ -904,26 +909,27 @@ pe_not_retryable <- function(owner, spy, index = 2L) {
   private$send_navigation_update()
   expect_false(pe_meta(spy, index)$retryable)
   expect_false(pe_last(spy, "history_update")$active_can_resubmit)
-  expect_false(private$can_resubmit())
-  expect_false(private$can_resubmit("n_0002"))
 }
 
-test_that("Retry of an error row is refused under every restriction", {
+test_that("Retry of an error row is refused under restriction or isolation", {
   fx <- pe_fixture()
   seen <- pe_notifications()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "mid")
     private <- pe_private(owner)
-    expect_true(private$can_resubmit("n_0002"))
+    expect_true(pe_meta(spy, 2)$retryable)
     for (reason in c(
       "model_unavailable",
       "app_restore_failed",
       "interrupted"
     )) {
+      private$isolated <- identical(reason, "interrupted")
       private$restriction <- NULL
-      private$mark_restriction(reason)
+      if (!private$isolated) {
+        private$mark_restriction(reason)
+      }
       pe_not_retryable(owner, spy)
       pe_refused(
         fx,
@@ -943,17 +949,17 @@ test_that("Retry of an error row is refused under every restriction", {
         "read_only"
       )
     }
+    private$isolated <- FALSE
     private$restriction <- NULL
     private$send_metadata()
     expect_true(pe_meta(spy, 2)$retryable)
-    expect_true(private$can_resubmit("n_0002"))
   })
 })
 
 test_that("Regenerate, request ids, a busy producer and an invalid parent are refused", {
   fx <- pe_fixture()
   seen <- pe_notifications()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     pe_send(fx, owner, session, "X", 1L)
     pe_send(fx, owner, session, "B", 2L, fault = "start")
@@ -997,14 +1003,12 @@ test_that("Regenerate, request ids, a busy producer and an invalid parent are re
     expect_length(seen$text, 0L)
     expect_identical(pe_snapshot(fx, owner), before)
 
-    # A busy producer.
+    # Producer state does not change the offer, but blocks the click.
     private$response_busy <- function() TRUE
-    expect_false(private$can_resubmit())
-    expect_false(private$can_resubmit("n_0002"))
     spy$messages <- list()
     private$send_metadata()
-    expect_false(pe_meta(spy, 2)$retryable)
-    refused(function() pe_resubmit(session, "busy"), pe_reject_text$busy)
+    expect_true(pe_meta(spy, 2)$retryable)
+    refused(function() pe_resubmit(session, "busy"), pe_reject_text$unavailable)
     expect_identical(
       tryCatch(
         owner$resubmit(2L, "retry", "direct-busy"),
@@ -1032,13 +1036,43 @@ test_that("Regenerate, request ids, a busy producer and an invalid parent are re
     )
     record@nodes$n_0001@checkpoint <- "valid"
     owner$record <- record
-    expect_true(private$can_resubmit("n_0002"))
     expect_identical(
       tryCatch(
         owner$resubmit(2L, "regenerate", "direct-regen"),
         shinychat_history_rejected = function(e) e$message
       ),
       "target"
+    )
+  })
+})
+
+test_that("An unreplayable parent leaves Retry offered but refuses the click", {
+  fx <- pe_fixture()
+  seen <- pe_notifications()
+  with_hist_v2_chat(fx$client, fx$store, {
+    owner <- resolve_history_owner(session, "chat")
+    pe_send(fx, owner, session, "X", 1L)
+    pe_send(fx, owner, session, "B", 2L, fault = "start")
+
+    # The checkpoint is still marked valid, but its recorded turn cannot
+    # be replayed by this client. Only a Retry request should check that.
+    record <- owner$record
+    entry <- record@nodes$n_0001@state[["shinychat:turns"]]
+    entry@data[[1L]]$class <- "ellmer::NoSuchTurn"
+    record@nodes$n_0001@state[["shinychat:turns"]] <- entry
+    owner$record <- record
+
+    spy$messages <- list()
+    pe_private(owner)$send_metadata()
+    expect_true(pe_meta(spy, 2)$retryable)
+    pe_refused(
+      fx,
+      owner,
+      session,
+      spy,
+      seen,
+      function() pe_resubmit(session, "unreplayable-parent"),
+      pe_reject_text$unavailable
     )
   })
 })
@@ -1066,7 +1100,7 @@ test_that("An error row in an interrupted viewer is not retryable and nothing wr
   pe_session(fx, id = id, restore = "switch", {
     # The coherent ancestor is the error row itself.
     expect_identical(owner$record@active_leaf, "n_0002")
-    expect_identical(pe_private(owner)$restriction, "interrupted")
+    expect_true(pe_private(owner)$isolated)
     expect_identical(pe_meta(spy, 2)$status, "error")
     pe_not_retryable(owner, spy)
     pe_refused(
@@ -1137,7 +1171,7 @@ test_that("A stored raw error message is projected on the wire and never rewritt
     meta <- pe_meta(spy, 2)
     expect_identical(meta$status, "error")
     expect_true(meta$retryable)
-    expect_identical(meta$error_message, V2_ERROR_GENERIC)
+    expect_identical(meta$error_message, HIST_V2_ERROR_GENERIC)
     expect_identical(pe_wire_leak(spy, "sk-SECRET-123"), character())
     # The record in memory still holds what was stored: reads never rewrite.
     expect_identical(owner$record@nodes$n_0002@error@message, secret)
@@ -1146,7 +1180,7 @@ test_that("A stored raw error message is projected on the wire and never rewritt
     # A second send of the metadata stays generic too.
     spy$messages <- list()
     pe_private(owner)$send_metadata()
-    expect_identical(pe_meta(spy, 2)$error_message, V2_ERROR_GENERIC)
+    expect_identical(pe_meta(spy, 2)$error_message, HIST_V2_ERROR_GENERIC)
   })
 })
 
@@ -1169,7 +1203,7 @@ for (callback in c(FALSE, TRUE)) {
     ),
     {
       fx <- pe_fixture()
-      with_v2_chat(
+      with_hist_v2_chat(
         fx$client,
         fx$store,
         on_save = if (callback) pe_save_callback(fx),
@@ -1208,7 +1242,7 @@ for (callback in c(FALSE, TRUE)) {
           node <- pe_raw(fx)$nodes$n_0002
           expect_identical(node$status, "error")
           expect_identical(node$checkpoint, "valid")
-          expect_identical(node$error$message, V2_ERROR_GENERIC)
+          expect_identical(node$error$message, HIST_V2_ERROR_GENERIC)
           # The slash display is retained: the command and what the handler
           # showed before it failed.
           expect_identical(
@@ -1224,7 +1258,7 @@ for (callback in c(FALSE, TRUE)) {
             "handler note"
           )
           expect_identical(pe_resolved(fx, "n_0002"), pe_live(fx$client))
-          expect_identical(pe_meta(spy, 2)$error_message, V2_ERROR_GENERIC)
+          expect_identical(pe_meta(spy, 2)$error_message, HIST_V2_ERROR_GENERIC)
           expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
           expect_identical(pe_wire_leak(spy, fx$marker), character())
           if (callback) {
@@ -1242,11 +1276,15 @@ for (callback in c(FALSE, TRUE)) {
 test_that("a failed metadata send does not skip the terminal write", {
   store <- FileConversationStore$new(dir = withr::local_tempdir())
   client <- deterministic_chat("old")
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    private <- owner$.__enclos_env__$private
-    unlockBinding("send_metadata", private)
-    private$send_metadata <- function() stop("metadata send failed")
+    send <- session$sendCustomMessage
+    session$sendCustomMessage <- function(type, message) {
+      if (identical(message$action$type, "update_exchange_metadata")) {
+        stop("metadata send failed")
+      }
+      send(type, message)
+    }
     expect_warning(
       {
         owner$on_user_input("X")

@@ -5,12 +5,12 @@
 #
 # Each seed conversation is one settled exchange (the native admission of
 # user message "hello", then the settled response "echo: hello",
-# automatic titling off -- `with_v2_chat()`'s default `title = NULL`),
+# automatic titling off -- `with_hist_v2_chat()`'s default `title = NULL`),
 # `$active`/`$first` are the seeded ids, `$missing` is the literal id
 # "does-not-exist", and every op goes through the public input handlers
-# the browser drives (`v2_run_history_transition()`), so no op may be
+# the browser drives (`hist_v2_run_history_transition()`), so no op may be
 # refused or fail. Refusals and errors both warn
-# (`v2_run_history_transition()` calls rlang::warn on rejection and
+# (`hist_v2_run_history_transition()` calls rlang::warn on rejection and
 # notify_error() on error), but only ops whose payload carries a
 # requestId (delete, new) also reach the transition wire -- the same
 # shapes the real browser sends -- so the runner checks both the wire
@@ -20,7 +20,7 @@
 # v2: node-first edits create siblings, covered natively by
 # test-chat_history_v2_edit.R (Python: test_history_node_first*.py).
 # The navigate-without-siblings case is dropped: with no destination, R
-# refuses (`v2_reject_transition("target")`), while Python returns
+# refuses (`hist_v2_reject_transition("target")`), while Python returns
 # silently for a settled exchange and raises for an unsettled one, so
 # the case cannot be shared; navigation is covered natively.
 #
@@ -87,7 +87,7 @@ behavior_resolve_id <- function(placeholder, ids) {
 
 check_behavior_case <- function(case, before_op = NULL) {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_mode = "browser",
@@ -144,7 +144,7 @@ check_behavior_case <- function(case, before_op = NULL) {
       # The active record's detached JSON form, captured before the op
       # for the `active_unchanged` guard.
       active_before <- if ("active_unchanged" %in% names(expected)) {
-        v2_detach_record(owner$record)
+        hist_v2_detach_record(owner$record)
       }
 
       operation <- case$operation
@@ -208,7 +208,7 @@ check_behavior_case <- function(case, before_op = NULL) {
         } else if (identical(key, "active_unchanged")) {
           actual[[key]] <- identical(
             active_before,
-            v2_detach_record(owner$record)
+            hist_v2_detach_record(owner$record)
           )
           expected_actual[[key]] <- expected[[key]]
         } else if (identical(key, "active_matches_stored")) {
@@ -218,15 +218,15 @@ check_behavior_case <- function(case, before_op = NULL) {
             "no active conversation to compare with its stored copy"
           )
           actual[[key]] <- identical(
-            v2_detach_record(owner$record),
+            hist_v2_detach_record(owner$record),
             store$get(owner$partition, active_now)
           )
           expected_actual[[key]] <- expected[[key]]
         } else if (identical(key, "active_title")) {
-          actual[[key]] <- v2_detach_record(owner$record)$title
+          actual[[key]] <- hist_v2_detach_record(owner$record)$title
           expected_actual[[key]] <- expected[[key]]
         } else if (identical(key, "active_title_source")) {
-          actual[[key]] <- v2_detach_record(owner$record)$title_source
+          actual[[key]] <- hist_v2_detach_record(owner$record)$title_source
           expected_actual[[key]] <- expected[[key]]
         } else if (identical(key, "stored_ids")) {
           actual[[key]] <- sort(vapply(

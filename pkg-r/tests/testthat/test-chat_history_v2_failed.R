@@ -4,15 +4,15 @@
 # Python: test_history_node_first.py
 # test_terminal_incomplete_predicate_requires_status_input_checkpoint_not_sent
 # holds the same matrix over `node_is_terminal_incomplete`.
-test_that("v2_node_not_sent() requires all four not-sent facts", {
+test_that("hist_v2_node_not_sent() requires all four not-sent facts", {
   node <- function(status, checkpoint, not_sent, has_input) {
-    node <- new_v2_exchange_node(
+    node <- HistV2ExchangeNode(
       parent_id = "n_0001",
       status = status,
       checkpoint = checkpoint
     )
     if (isTRUE(has_input)) {
-      node@input <- new_v2_stored_message(
+      node@input <- new_hist_v2_stored_message(
         "user",
         list(list(content = "B", content_type = "markdown"))
       )
@@ -21,19 +21,19 @@ test_that("v2_node_not_sent() requires all four not-sent facts", {
     node
   }
   # Only the full conjunction classifies a known stopped attempt.
-  expect_true(v2_node_not_sent(node("error", "invalid", TRUE, TRUE)))
+  expect_true(hist_v2_node_not_sent(node("error", "invalid", TRUE, TRUE)))
   # Each single missing fact does not: a bare terminal status, or an
   # invalid checkpoint without the not-sent marker, never classifies.
-  expect_false(v2_node_not_sent(node("error", "invalid", NULL, TRUE)))
-  expect_false(v2_node_not_sent(node("error", "invalid", FALSE, TRUE)))
-  expect_false(v2_node_not_sent(node("error", "invalid", TRUE, FALSE)))
-  expect_false(v2_node_not_sent(node("error", "valid", TRUE, TRUE)))
-  expect_false(v2_node_not_sent(node("error", "candidate", TRUE, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("error", "invalid", NULL, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("error", "invalid", FALSE, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("error", "invalid", TRUE, FALSE)))
+  expect_false(hist_v2_node_not_sent(node("error", "valid", TRUE, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("error", "candidate", TRUE, TRUE)))
   # Only a failed status is terminal; a live pending producer is not.
-  expect_false(v2_node_not_sent(node("pending", "invalid", TRUE, TRUE)))
-  expect_false(v2_node_not_sent(node("ok", "invalid", TRUE, TRUE)))
-  expect_false(v2_node_not_sent(node("cancelled", "invalid", TRUE, TRUE)))
-  # Python also covers a missing checkpoint; a V2ExchangeNode always
+  expect_false(hist_v2_node_not_sent(node("pending", "invalid", TRUE, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("ok", "invalid", TRUE, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("cancelled", "invalid", TRUE, TRUE)))
+  # Python also covers a missing checkpoint; a HistV2ExchangeNode always
   # carries a character checkpoint (derived on load), so the
   # NULL-checkpoint case cannot be constructed in R.
 })
@@ -209,12 +209,12 @@ fa_strip_selection <- function(raw) {
 }
 
 fa_turns <- function(client) {
-  lapply(get_turns_recorded(client), v2_canonical_turn_json)
+  lapply(get_turns_recorded(client), hist_v2_canonical_turn_json)
 }
 
 test_that("FA1 a narrow fault leaves a not-sent selection and no restriction", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -278,7 +278,7 @@ test_that("FA1 a narrow fault leaves a not-sent selection and no restriction", {
 
 test_that("FA1 a failure before the first put also leaves no restriction", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -292,7 +292,7 @@ test_that("FA1 a failure before the first put also leaves no restriction", {
 
 test_that("FA2 browsing a not-sent sibling is display-only and never locks the healthy branch", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -303,7 +303,10 @@ test_that("FA2 browsing a not-sent sibling is display-only and never locks the h
       fx$mode <- "narrow"
       expect_warning(fa_edit(session), "Could not edit the saved message")
       failed <- only_record(fx$store, partition)
-      b_values <- v2_resolve_values(v2_record_from_list(failed), "n_0002")
+      b_values <- hist_v2_resolve_values(
+        hist_v2_record_from_list(failed),
+        "n_0002"
+      )
       baseline <- fx$provider
       calls <- fx$restore_calls
 
@@ -320,7 +323,10 @@ test_that("FA2 browsing a not-sent sibling is display-only and never locks the h
       expect_identical(fa_displayed(spy), c("X", "echo: X", "B", "echo: B"))
       expect_identical(
         fa_turns(fx$client),
-        lapply(v2_resolve_turns(owner$record, "n_0002"), v2_canonical_turn_json)
+        lapply(
+          hist_v2_resolve_turns(owner$record, "n_0002"),
+          hist_v2_canonical_turn_json
+        )
       )
       expect_identical(fx$client$get_system_prompt(), "old")
       expect_false(fa_last(spy, "history_update")$active_read_only)
@@ -341,7 +347,10 @@ test_that("FA2 browsing a not-sent sibling is display-only and never locks the h
       expect_null(fa_private(owner)$restriction)
       after <- only_record(fx$store, partition)
       expect_identical(
-        v2_resolve_system_prompt(v2_record_from_list(after), "n_0002"),
+        hist_v2_resolve_system_prompt(
+          hist_v2_record_from_list(after),
+          "n_0002"
+        ),
         "B edit"
       )
       expect_length(after$nodes$n_0003$state, 0L)
@@ -371,7 +380,7 @@ test_that("FA3 a parent-callback failure is a resolvable restriction", {
     },
     .package = "shiny"
   )
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -429,7 +438,10 @@ test_that("FA3 a parent-callback failure is a resolvable restriction", {
       expect_identical(fx$client$get_system_prompt(), "old")
       expect_identical(
         fa_turns(fx$client),
-        lapply(v2_resolve_turns(owner$record, "n_0002"), v2_canonical_turn_json)
+        lapply(
+          hist_v2_resolve_turns(owner$record, "n_0002"),
+          hist_v2_canonical_turn_json
+        )
       )
       update <- fa_last(spy, "history_update")
       expect_false(update$active_read_only)
@@ -444,7 +456,7 @@ test_that("FA3 a parent-callback failure is a resolvable restriction", {
 
 test_that("FA3 a broken callback keeps the restriction when a valid target fails again", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -459,7 +471,7 @@ test_that("FA3 a broken callback keeps the restriction when a valid target fails
 
 test_that("leaving a display-only not-sent visit applies the whole target prompt", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -482,7 +494,7 @@ test_that("leaving a display-only not-sent visit applies the whole target prompt
     expect_true(fa_private(owner)$selected_not_sent())
     expect_identical(fx$client$get_system_prompt(), "P3")
     expect_identical(
-      v2_resolve_system_prompt(owner$record, "n_0004"),
+      hist_v2_resolve_system_prompt(owner$record, "n_0004"),
       "P3"
     )
     # B' resolves to the same prompt as B, so a delta would keep P3.
@@ -490,15 +502,15 @@ test_that("leaving a display-only not-sent visit applies the whole target prompt
     expect_identical(owner$record@active_leaf, "n_0002")
     expect_identical(fx$client$get_system_prompt(), "old")
     expect_true(owner$navigate(2L, "next", "away"))
-    saved <- v2_record_from_list(only_record(fx$store, partition))
-    expect_identical(v2_resolve_system_prompt(saved, "n_0002"), "old")
-    expect_identical(v2_resolve_system_prompt(saved, "n_0004"), "P3")
+    saved <- hist_v2_record_from_list(only_record(fx$store, partition))
+    expect_identical(hist_v2_resolve_system_prompt(saved, "n_0002"), "old")
+    expect_identical(hist_v2_resolve_system_prompt(saved, "n_0004"), "P3")
   })
 })
 
 test_that("a failed put during a display-only visit changes nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -530,7 +542,7 @@ test_that("a failed put during a display-only visit changes nothing", {
 
 test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -550,12 +562,25 @@ test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
     reply_for = function(prompt, seq) stop("provider must not run")
   )
   restored <- 0L
-  with_v2_chat(fresh, fx$store, {
+  boot <- shiny::MockShinySession$new()
+  boot$restoreContext <- list(
+    active = TRUE,
+    values = list(
+      chat_history_exchange_pointer = list(
+        conversation_id = record$id,
+        node_id = record$active_leaf
+      )
+    )
+  )
+  with_hist_v2_chat(fresh, fx$store, session = boot, {
     owner <- resolve_history_owner(session, "chat")
+    metadata <- fa_actions(spy, "update_exchange_metadata")
+    expect_true(metadata[[1L]]$data[["2"]]$retryable)
     chat$history$on_restore(function(values) restored <<- restored + 1L)
-    owner$restore(record$id)
     session$flushReact()
-    wait_for(session, function() is.null(fa_private(owner)$restore_operation))
+    wait_for(session, function() {
+      is.null(fa_private(owner)$phases$restoring_values)
+    })
     expect_identical(restored, 0L)
     expect_identical(fa_displayed(spy), c("X", "echo: X", "B prime"))
     attempted <- Filter(
@@ -601,7 +626,7 @@ test_that("FA4 a not-sent selection reloads read-only and writes nothing", {
 
 test_that("FA4 a pending or candidate selection restores as an interrupted viewer", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     raw <- only_record(fx$store, partition)
@@ -610,12 +635,14 @@ test_that("FA4 a pending or candidate selection restores as an interrupted viewe
     for (checkpoint in c("candidate", "invalid")) {
       raw$nodes$n_0002$checkpoint <- checkpoint
       spy$messages <- list()
-      owner$restore(raw$id, raw)
-      wait_for(session, function() is.null(fa_private(owner)$restore_operation))
+      owner$restore(raw$id, hist_v2_record_from_list(raw))
+      wait_for(session, function() {
+        is.null(fa_private(owner)$phases$restoring_values)
+      })
       # The unresolved leaf is replaced by its nearest checkpoint ancestor,
       # shown read-only; nothing is written back.
       expect_identical(owner$record@active_leaf, "n_0001")
-      expect_identical(fa_private(owner)$restriction, "interrupted")
+      expect_true(fa_private(owner)$isolated)
       expect_identical(fa_displayed(spy), c("X", "echo: X"))
       update <- fa_last(spy, "history_update")
       expect_true(update$active_read_only)
@@ -636,7 +663,7 @@ test_that("FA5 a failed terminal put notifies once with the fixed text", {
     },
     .package = "shiny"
   )
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -696,7 +723,7 @@ test_that("FA5 a failed terminal put and list still settle and unlock the client
     showNotification = function(ui, ...) invisible(),
     .package = "shiny"
   )
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -736,7 +763,7 @@ test_that("FA5 a durable terminal put does not notify about storage", {
     },
     .package = "shiny"
   )
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     fa_add_callback(fx, owner)
@@ -801,7 +828,7 @@ fb_snapshot <- function(fx, owner) {
 
 test_that("FB1 Retry restores the parent and admits a new sibling exactly once", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -894,7 +921,7 @@ test_that("FB1 Retry restores the parent and admits a new sibling exactly once",
 
 test_that("FB1 Retry also recovers from a narrow model fault", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     expect_null(fa_private(owner)$restriction)
@@ -919,7 +946,7 @@ test_that("FB1 Retry also recovers from a narrow model fault", {
 
 test_that("FB2 a repeat failure creates a failed sibling and leaves B' alone", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -940,7 +967,7 @@ test_that("FB2 a repeat failure creates a failed sibling and leaves B' alone", {
       expect_identical(fx$provider, baseline)
       expect_identical(fa_private(owner)$restriction, "app_restore_failed")
       expect_identical(owner$record@active_leaf, "n_0005")
-      expect_true(v2_node_not_sent(owner$record@nodes$n_0005))
+      expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0005))
       expect_identical(
         owner$record@nodes$n_0001@children,
         c("n_0002", "n_0004", "n_0005")
@@ -996,7 +1023,7 @@ test_that("FB2 a repeat failure creates a failed sibling and leaves B' alone", {
 
 test_that("FB2 a repeat narrow failure keeps the restriction clear and Retry still works", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     baseline <- fx$provider
@@ -1022,7 +1049,7 @@ test_that("FB2 a first failure of the clearing step keeps the restriction", {
   # succeed: a callback that succeeds but leaves the prompt unreadable must
   # not clear it.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw")
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -1040,7 +1067,7 @@ test_that("FB2 a first failure of the clearing step keeps the restriction", {
 test_that("FB3 refusals are pre-staging and change nothing", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -1116,7 +1143,7 @@ test_that("FB3 refusals are pre-staging and change nothing", {
 test_that("FB3 Retry of a healthy row is refused and an ordinary error row is retryable only unrestricted", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     fx$mode <- "none"
@@ -1145,14 +1172,14 @@ test_that("FB3 Retry of a healthy row is refused and an ordinary error row is re
     # It is retryable, but only while nothing restricts the
     # conversation (the error rows themselves are covered in
     # test-chat_history_v2_errors.R).
-    record <- v2_finish_exchange(
+    record <- hist_v2_finish_exchange(
       owner$record,
       "n_0002",
       "error",
       "provider boom"
     )
     owner$record <- record
-    expect_false(v2_node_not_sent(owner$record@nodes$n_0002))
+    expect_false(hist_v2_node_not_sent(owner$record@nodes$n_0002))
     private$send_metadata()
     expect_true(fa_last(spy, "update_exchange_metadata")$data[["2"]]$retryable)
     private$mark_restriction("app_restore_failed")
@@ -1175,7 +1202,7 @@ test_that("FB3 Retry of a healthy row is refused and an ordinary error row is re
 test_that("FB3 a duplicate request ID causes no second mutation or notification", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     seen$text <- character()
@@ -1210,7 +1237,7 @@ test_that("FB3 a duplicate request ID causes no second mutation or notification"
 test_that("FB3 the owner rejects with the wire reason classes", {
   # Direct owner call: the reject classes are the wire contract.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
     reason <- function(code) {
@@ -1221,9 +1248,9 @@ test_that("FB3 the owner rejects with the wire reason classes", {
     expect_identical(reason(owner$resubmit("two", "retry", "r3")), "target")
     expect_identical(reason(owner$resubmit(7L, "retry", "r4")), "target")
     private <- fa_private(owner)
-    private$pending_node_id <- "n_0001"
+    private$phases$responding <- "n_0001"
     expect_identical(reason(owner$resubmit(2L, "retry", "r5")), "unavailable")
-    private$pending_node_id <- NULL
+    private$phases$responding <- NULL
     private$restriction <- "model_unavailable"
     # `model_unavailable` resolves only for the selected not-sent leaf (A5
     # covers its recovery); an ordinary row stays read-only.
@@ -1238,7 +1265,7 @@ test_that("FB3 the owner rejects with the wire reason classes", {
 test_that("FB4 follow-up input and explicit save at a not-sent leaf change nothing", {
   fx <- fa_fixture()
   seen <- fb_notifications()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -1259,14 +1286,14 @@ test_that("FB4 follow-up input and explicit save at a not-sent leaf change nothi
       owner$save_on_disconnect()
       expect_identical(fb_snapshot(fx, owner), before)
       expect_identical(owner$record@nodes$n_0004@checkpoint, "invalid")
-      expect_true(v2_node_not_sent(owner$record@nodes$n_0004))
+      expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0004))
     }
   )
 })
 
 test_that("FB1 Edit of an earlier row from a not-sent selection skips outgoing capture", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -1292,7 +1319,7 @@ test_that("FB1 Edit of an earlier row from a not-sent selection skips outgoing c
 
 test_that("FB1 a not-sent selection restored at boot offers Retry once the starter exists", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow")
   })
@@ -1307,7 +1334,7 @@ test_that("FB1 a not-sent selection restored at boot offers Retry once the start
       paste0("echo: ", prompt[[1]])
     }
   )
-  with_v2_chat(
+  with_hist_v2_chat(
     fresh,
     fx$store,
     restore_id = record$id,
@@ -1335,16 +1362,16 @@ test_that("FB1 a not-sent selection restored at boot offers Retry once the start
 
 test_that("FB1 a successful Retry that changes the parent leaves the failed sibling alone", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "narrow", descendant = FALSE)
     failed <- only_record(fx$store, partition)
     healthy <- list(
       turns = lapply(
-        v2_resolve_turns(owner$record, "n_0002"),
-        v2_canonical_turn_json
+        hist_v2_resolve_turns(owner$record, "n_0002"),
+        hist_v2_canonical_turn_json
       ),
-      prompt = v2_resolve_system_prompt(owner$record, "n_0002")
+      prompt = hist_v2_resolve_system_prompt(owner$record, "n_0002")
     )
     expect_identical(healthy$prompt, "old")
 
@@ -1360,9 +1387,15 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
     expect_identical(after$nodes$n_0003, failed$nodes$n_0003)
     expect_length(after$nodes$n_0003$state, 0L)
     # The original healthy sibling still resolves to its own context.
-    expect_identical(v2_resolve_system_prompt(owner$record, "n_0002"), "old")
     expect_identical(
-      lapply(v2_resolve_turns(owner$record, "n_0002"), v2_canonical_turn_json),
+      hist_v2_resolve_system_prompt(owner$record, "n_0002"),
+      "old"
+    )
+    expect_identical(
+      lapply(
+        hist_v2_resolve_turns(owner$record, "n_0002"),
+        hist_v2_canonical_turn_json
+      ),
       healthy$turns
     )
 
@@ -1370,15 +1403,18 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
     expect_true(owner$navigate(2L, "prev", "to-failed"))
     expect_identical(owner$record@active_leaf, "n_0003")
     expect_identical(
-      v2_resolve_system_prompt(owner$record, "n_0003"),
+      hist_v2_resolve_system_prompt(owner$record, "n_0003"),
       "changed"
     )
     parent_turns <- lapply(
-      v2_resolve_turns(owner$record, "n_0001"),
-      v2_canonical_turn_json
+      hist_v2_resolve_turns(owner$record, "n_0001"),
+      hist_v2_canonical_turn_json
     )
     expect_identical(
-      lapply(v2_resolve_turns(owner$record, "n_0003"), v2_canonical_turn_json),
+      lapply(
+        hist_v2_resolve_turns(owner$record, "n_0003"),
+        hist_v2_canonical_turn_json
+      ),
       parent_turns
     )
     # ... and so does a reload of the saved file at that node.
@@ -1395,7 +1431,7 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
 
 test_that("an explicit save during a failing navigation callback persists nothing", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fa_build(owner, session)
     # A healthy edit leaves two valid siblings; B' is selected, unrestricted.
@@ -1429,7 +1465,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Retry recovers", 
   # The first read of the live turns used to happen only at admission, after
   # the restriction had already been cleared.
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
@@ -1444,7 +1480,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Retry recovers", 
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
     expect_identical(fx$provider, baseline)
     expect_identical(owner$record@active_leaf, "n_0004")
-    expect_true(v2_node_not_sent(owner$record@nodes$n_0004))
+    expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0004))
     after <- only_record(fx$store, partition)
     expect_identical(after$nodes$n_0003, failed$nodes$n_0003)
     expect_identical(after$nodes$n_0002, failed$nodes$n_0002)
@@ -1465,7 +1501,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Retry recovers", 
 
 test_that("FB2 a turns-only failure keeps the restriction when Edit recovers", {
   fx <- fa_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     fb_failed(fx, owner, session, "throw", descendant = FALSE)
     failed <- only_record(fx$store, partition)
@@ -1479,7 +1515,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Edit recovers", {
     expect_identical(fa_private(owner)$restriction, "app_restore_failed")
     expect_identical(fx$provider, baseline)
     expect_identical(owner$record@active_leaf, "n_0004")
-    expect_true(v2_node_not_sent(owner$record@nodes$n_0004))
+    expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0004))
     expect_identical(
       only_record(fx$store, partition)$nodes$n_0003,
       failed$nodes$n_0003
@@ -1489,7 +1525,7 @@ test_that("FB2 a turns-only failure keeps the restriction when Edit recovers", {
 
 test_that("a not-sent restore invalidates the queued restore it replaces", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(conversation = fx$conversation),
@@ -1513,11 +1549,11 @@ test_that("a not-sent restore invalidates the queued restore it replaces", {
       # whose selected leaf is not-sent.
       spy$messages <- list()
       owner$restore(valid_id)
-      expect_false(is.null(fa_private(owner)$restore_operation))
+      expect_false(is.null(fa_private(owner)$phases$restoring_values))
       owner$restore(failed_id)
       expect_identical(owner$record@id, failed_id)
       expect_true(fa_private(owner)$selected_not_sent())
-      expect_null(fa_private(owner)$restore_operation)
+      expect_null(fa_private(owner)$phases$restoring_values)
       expect_true(fa_private(owner)$can_resubmit())
       expect_true(
         fa_last(spy, "update_exchange_metadata")$data[["2"]]$retryable
@@ -1526,7 +1562,7 @@ test_that("a not-sent restore invalidates the queued restore it replaces", {
       session$flushReact()
       expect_identical(fx$restore_calls, calls)
       expect_null(fx$values)
-      expect_null(fa_private(owner)$restore_operation)
+      expect_null(fa_private(owner)$phases$restoring_values)
       expect_true(fa_private(owner)$can_resubmit())
       expect_true(fa_last(spy, "history_update")$active_can_resubmit)
       expect_true(
@@ -1545,7 +1581,7 @@ test_that("a not-sent restore invalidates the queued restore it replaces", {
 # test_recovery_retry_after_unavailable_detour_restores_parent.
 test_that("FA3 an unavailable detour under app_restore_failed stays display-only and recoverable", {
   fx <- fa_fixture()
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) list(setting = "saved"),
@@ -1561,7 +1597,7 @@ test_that("FA3 an unavailable detour under app_restore_failed stays display-only
       fx$mode <- "none"
       record <- owner$record
       entry <- record@nodes$n_0002@state[["shinychat:turns"]]
-      record@nodes$n_0002@state[["shinychat:turns"]] <- new_v2_state_entry(
+      record@nodes$n_0002@state[["shinychat:turns"]] <- new_hist_v2_state_entry(
         "shinychat:turns",
         2L,
         entry@mode,

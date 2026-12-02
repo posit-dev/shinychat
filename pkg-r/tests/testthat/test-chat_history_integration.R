@@ -112,7 +112,7 @@ test_that("history-off chat_server() sends one disabled history_update at startu
   )
 })
 
-test_that("history-off chat_server() sends no disabled history_update when an owner is already registered", {
+test_that("a string scope announces enabled history once at startup", {
   skip_if_not_installed("ellmer")
 
   client <- mock_chat_client()
@@ -127,25 +127,22 @@ test_that("history-off chat_server() sends no disabled history_update when an ow
           message = message
         )
       }
-      # The proof-harness pattern: a manually booted v2
-      # owner registered before chat_server(). "History disabled" would be
-      # false there, so chat_server() must stay silent.
-      boot_history_owner_v2(
+      chat_server(
         "chat",
         client,
-        FileConversationStore$new(dir = withr::local_tempdir()),
-        scope = "u1"
+        history = history_options(
+          store = "memory",
+          scope = "u1",
+          restore_mode = "none"
+        ),
+        session = session
       )
-      chat_server("chat", client, history = FALSE, session = session)
     },
     {
       history_updates <- Filter(
         function(x) identical(x$message$action$type, "history_update"),
         spy$messages
       )
-      # The manual boot's own initial decision announces its (empty)
-      # partition once; chat_server(history = FALSE) adds nothing on top
-      # of it.
       expect_length(history_updates, 1)
       expect_true(history_updates[[1]]$message$action$enabled)
       expect_identical(history_updates[[1]]$message$action$active_id, NULL)
@@ -752,6 +749,39 @@ test_that("deprecated bookmark_on_response warns", {
       }
     ),
     "deprecated"
+  )
+})
+
+test_that("set_client rebinds legacy bookmarks without restoring the UI again", {
+  withr::local_options(lifecycle_verbosity = "quiet")
+  client <- deterministic_chat()
+  replacement <- deterministic_chat()
+  bindings <- list()
+  cancelled <- 0L
+  local_mocked_bindings(
+    chat_restore = function(id, client, ..., restore_ui = TRUE) {
+      bindings[[length(bindings) + 1L]] <<- list(client, restore_ui)
+      function() cancelled <<- cancelled + 1L
+    }
+  )
+  shiny::testServer(
+    function(input, output, session) {
+      chat <- chat_server(
+        "chat",
+        client,
+        history = FALSE,
+        bookmark_on_input = TRUE,
+        session = session
+      )
+    },
+    {
+      chat$set_client(replacement, sync = FALSE)
+      expect_identical(
+        bindings,
+        list(list(client, TRUE), list(replacement, FALSE))
+      )
+      expect_identical(cancelled, 1L)
+    }
   )
 })
 

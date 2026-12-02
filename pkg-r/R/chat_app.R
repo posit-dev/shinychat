@@ -551,40 +551,32 @@ chat_server <- function(
     }
   )
 
-  # Marks this chat as registered by `chat_server()`: manual
-  # `chat_enable_history()` wiring is only accepted after it. Set before the
-  # history boot.
-  set_session_chat_bookmark_info(session, chat_server_key(id), TRUE)
+  last_turn <- shiny::reactiveVal(NULL, label = "last_turn")
+  last_input <- shiny::reactiveVal(NULL, label = "last_input")
+  pending_swap <- shiny::reactiveVal(NULL, label = "pending_swap")
+  ctrl <- ellmer::stream_controller()
 
-  # `history` and `chat_restore()` are mutually exclusive:
-  # history_options(restore_mode = "bookmark") is the modern,
-  # per-conversation replacement for chat_restore()'s whole-session Shiny
-  # bookmark. chat_restore() is kept only for apps built before history
-  # existed, or that don't need multi-conversation history at all.
-  config <- if (isTRUE(history)) history_options() else history
-  cancel_history <- if (!isFALSE(history)) {
-    enable_history(id, client, config, session = session)
-  } else if (bm_on_input || bm_on_response) {
-    chat_restore(
+  cancel_bookmarks <- NULL
+  bind_legacy_bookmarks <- function(restore_ui) {
+    if (!is.null(cancel_bookmarks)) {
+      cancel_bookmarks()
+    }
+    cancel_bookmarks <<- chat_restore(
       id,
       client,
       bookmark_on_input = bm_on_input,
       bookmark_on_response = bm_on_response,
+      restore_ui = restore_ui,
       session = session
     )
-  } else {
-    NULL
   }
 
-  if (isFALSE(history) && is.null(resolve_history_owner(session, id))) {
-    # Python's `_init_chat`: with history off there is no history controller
-    # to send the first `history_update`, so send it here, before any greeting,
-    # to release the composer held by the UI's
-    # `data-shinychat-history-transition-protocol` mark.
-    # Skip it when a history owner is already registered for this chat: the
-    # direct-boot test harness boots a v2 owner manually before
-    # `chat_server()`, and "history disabled" would be false there. No public
-    # app boots this way any more.
+  if (isFALSE(history)) {
+    # Only the deprecated bookmark flags use the legacy Shiny restore path.
+    if (bm_on_input || bm_on_response) {
+      bind_legacy_bookmarks(restore_ui = TRUE)
+    }
+    # With no owner to announce history, release the composer before greeting.
     send_chat_action(
       id,
       list(
@@ -597,11 +589,6 @@ chat_server <- function(
     )
   }
 
-  last_turn <- shiny::reactiveVal(NULL, label = "last_turn")
-  last_input <- shiny::reactiveVal(NULL, label = "last_input")
-  pending_swap <- shiny::reactiveVal(NULL, label = "pending_swap")
-  ctrl <- ellmer::stream_controller()
-
   swap_client <- function(new_client, sync) {
     if (sync) {
       new_client$set_turns(client$get_turns())
@@ -610,29 +597,14 @@ chat_server <- function(
     }
     client <<- new_client
 
-    # Also true for a history-off chat whose v2 owner was booted manually
-    # (only the direct-boot test harness does this now).
     owner <- resolve_history_owner(session, id)
     if (inherits(owner, "HistoryOwnerV2")) {
       owner$replace_client(new_client, sync)
       return(invisible())
     }
 
-    if (!is.null(cancel_history)) {
-      cancel_history()
-    }
-
-    cancel_history <<- if (bm_on_input || bm_on_response) {
-      chat_restore(
-        id,
-        client,
-        bookmark_on_input = bm_on_input,
-        bookmark_on_response = bm_on_response,
-        restore_ui = FALSE,
-        session = session
-      )
-    } else {
-      NULL
+    if (!is.null(cancel_bookmarks)) {
+      bind_legacy_bookmarks(restore_ui = FALSE)
     }
     invisible()
   }
@@ -686,19 +658,56 @@ chat_server <- function(
     )
   }
 
-  session$onFlushed(
-    function() {
-      owner <- resolve_history_owner(session, id)
-      if (inherits(owner, "HistoryOwnerV2")) {
-        owner$set_response_starter(
-          start_response,
-          function() append_stream_task$status() == "running",
-          function(content) last_input(content)
-        )
+  set_greeting_mod <- function(greeting) {
+    greeting_stream_task$invoke(id, greeting, session)
+  }
+
+  resolve_greeting_mod <- function() {
+    if (is.function(greeting)) {
+      greeting_fmls <- names(formals(greeting))
+      args <- list()
+      if ("client" %in% greeting_fmls) {
+        greeter <- client$clone()
+        greeter$set_turns(list())
+        args$client <- greeter
       }
-    },
-    once = TRUE
+      greeting_stream_task$invoke(id, do.call(greeting, args), session)
+    } else {
+      set_greeting_mod(greeting)
+    }
+  }
+
+  # Keep the server's response callbacks available for chat_enable_history(),
+  # which registers an owner after chat_server() returns.
+  response_hooks <- list(
+    start = start_response,
+    busy = function() append_stream_task$status() == "running",
+    commit = function(content) last_input(content)
   )
+
+  # A failed attachment must not leave live chat input observers.
+  if (!isFALSE(history)) {
+    # History decides whether to greet after the initial restore decision
+    # and after each New chat, independently of `_greeting_requested`.
+    settled_hook <- if (!is.null(greeting)) {
+      function(restored) {
+        if (!restored) {
+          resolve_greeting_mod()
+        }
+      }
+    }
+    config <- if (isTRUE(history)) history_options() else history
+    enable_history(
+      id,
+      client,
+      config,
+      session = session,
+      settled_hook = settled_hook,
+      response_hooks = response_hooks
+    )
+  }
+
+  set_session_chat_bookmark_info(session, chat_server_key(id), response_hooks)
 
   shiny::observeEvent(
     session$input[[paste0(id, "_user_input")]],
@@ -769,56 +778,14 @@ chat_server <- function(
     chat_append(id, response, role = role, icon = icon, session = session)
   }
 
-  set_greeting_mod <- function(greeting) {
-    greeting_stream_task$invoke(id, greeting, session)
-  }
-
-  resolve_greeting_mod <- function() {
+  if (isFALSE(history)) {
     if (is.function(greeting)) {
-      greeting_fmls <- names(formals(greeting))
-      args <- list()
-      if ("client" %in% greeting_fmls) {
-        greeter <- client$clone()
-        greeter$set_turns(list())
-        args$client <- greeter
-      }
-      greeting_stream_task$invoke(id, do.call(greeting, args), session)
-    } else {
-      set_greeting_mod(greeting)
-    }
-  }
-
-  if (!is.null(greeting)) {
-    owner <- resolve_history_owner(session, id)
-    if (!isFALSE(history)) {
-      # Defer to history's own restore decision instead of racing the
-      # client's independent `_greeting_requested` request: the hook runs
-      # after the initial decision and after every later new chat. History
-      # chats register no `_greeting_requested` observer.
-      owner$set_settled_hook(function(restored) {
-        if (!restored) {
-          resolve_greeting_mod()
-        }
-      })
-    } else if (inherits(owner, "HistoryOwnerV2")) {
-      # A history-off chat with a manually booted owner. Only the direct-boot
-      # test harness reaches this now; no public app boots this way.
-      if (is.null(owner$record) && !length(client$get_turns())) {
-        shiny::observeEvent(
-          session$input[[paste0(id, "_greeting_requested")]],
-          resolve_greeting_mod(),
-          once = TRUE
-        )
-      }
-    } else if (is.function(greeting)) {
       shiny::observeEvent(
         session$input[[paste0(id, "_greeting_requested")]],
-        label = "on_greeting_requested",
-        {
-          resolve_greeting_mod()
-        }
+        resolve_greeting_mod(),
+        label = "on_greeting_requested"
       )
-    } else {
+    } else if (!is.null(greeting)) {
       resolve_greeting_mod()
     }
   }
@@ -1013,7 +980,7 @@ chat_server <- function(
     client_history <- arg_match(client_history)
 
     # Any registered history owner refuses the clear, not only a
-    # chat_server(history on) boot: the soft-deprecated
+    # chat_server(history on) attachment: the soft-deprecated
     # chat_server(history = FALSE) + chat_enable_history() combination
     # registers an owner too, and clear() there would wipe the client
     # under the owner's live record. A history-off chat with no owner

@@ -494,7 +494,7 @@ test_that("FileConversationStore: put v2 over v1 upgrades the record", {
 
   # The lazy-conversion upgrade: a v2 record overwrites the v1 record it
   # was upgraded from on read. The dead v1 side files must be gone.
-  v2 <- v2_detach_record(new_v2_record("Upgraded title", id = v1$id))
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded title", id = v1$id))
   store$put(partition, v2)
 
   raw <- jsonlite::fromJSON(
@@ -521,7 +521,7 @@ test_that("FileConversationStore: failed v2-over-v1 publication leaves the v1 re
   store$put(partition, v1)
   cdir <- store_conv_dir(dir, partition, v1)
   before <- store_file_snapshot(cdir)
-  v2 <- v2_detach_record(new_v2_record("Upgraded", id = v1$id))
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = v1$id))
 
   # Fail the final publication rename without touching any v1 file: the
   # temp file is never created, so file.rename() has no source and fails
@@ -563,7 +563,7 @@ test_that("FileConversationStore: v2 upgrade warns when an old v1 side file cann
   dir.create(file.path(cdir, "turns.jsonl"))
   cat("stuck\n", file = file.path(cdir, "turns.jsonl", "keep"))
 
-  v2 <- v2_detach_record(new_v2_record("Upgraded", id = v1$id))
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = v1$id))
   expect_warning(
     store$put(partition, v2),
     "was upgraded to schema 2, but the old file turns.jsonl could not be removed"
@@ -576,17 +576,17 @@ test_that("FileConversationStore: v2 upgrade warns when an old v1 side file cann
 
   # v2 over v2 afterwards works and does not warn: there is no v1 cleanup
   # left to attempt, even though the stuck file is still on disk.
-  v2_again <- v2
-  v2_again$title <- "Upgraded again"
-  expect_no_warning(store$put(partition, v2_again))
-  expect_identical(store$get(partition, v1$id), v2_again)
+  hist_v2_again <- v2
+  hist_v2_again$title <- "Upgraded again"
+  expect_no_warning(store$put(partition, hist_v2_again))
+  expect_identical(store$get(partition, v1$id), hist_v2_again)
 })
 
 test_that("FileConversationStore: put v1 over an on-disk v2 record is refused", {
   dir <- withr::local_tempdir()
   partition <- part()
   store <- FileConversationStore$new(dir = dir)
-  v2 <- v2_detach_record(new_v2_record("v2", id = "conv-downgrade"))
+  v2 <- hist_v2_detach_record(new_hist_v2_record("v2", id = "conv-downgrade"))
   store$put(partition, v2)
   cdir <- store_conv_dir(dir, partition, v2)
   before <- store_file_snapshot(cdir)
@@ -606,7 +606,7 @@ test_that("FileConversationStore: v2 put for a new id and v2 over v2", {
   partition <- part()
   store <- FileConversationStore$new(dir = dir)
 
-  v2 <- v2_detach_record(new_v2_record("First", id = "conv-v2-fresh"))
+  v2 <- hist_v2_detach_record(new_hist_v2_record("First", id = "conv-v2-fresh"))
   expect_no_warning(store$put(partition, v2))
   cdir <- store_conv_dir(dir, partition, v2)
   expect_identical(store$get(partition, v2$id), v2)

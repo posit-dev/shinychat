@@ -1,13 +1,13 @@
-v2_values_cases <- jsonlite::read_json(
+hist_v2_values_cases <- jsonlite::read_json(
   testthat::test_path("fixtures", "history-values-fixture-matrix.json")
 )
 
-for (case in v2_values_cases) {
+for (case in hist_v2_values_cases) {
   test_that(paste("values matrix:", case$name), {
     store <- LoggingStore$new()
     values <- case$at_first_input
     calls <- 0L
-    with_v2_chat(deterministic_chat(), store, {
+    with_hist_v2_chat(deterministic_chat(), store, {
       owner <- resolve_history_owner(session, "chat")
       chat$history$on_save(function(previous) {
         calls <<- calls + 1L
@@ -35,22 +35,25 @@ for (case in v2_values_cases) {
           expect_identical(entry$kind, "shinychat:values")
           expect_identical(entry$version, 1L)
           expect_identical(entry$mode, "snapshot")
-          expect_identical(v2_values_json(entry$data), v2_values_json(expected))
+          expect_identical(
+            hist_v2_values_json(entry$data),
+            hist_v2_values_json(expected)
+          )
         }
         expect_true(chat$history$save())
         expect_identical(calls, 3L * i)
         saved <- only_record(store, partition)
         expect_identical(saved$nodes[[id]]$state[["shinychat:values"]], entry)
-        expect_identical(v2_detach_record(owner$record), saved)
+        expect_identical(hist_v2_detach_record(owner$record), saved)
         expect_identical(
-          v2_values_json(v2_resolve_values(owner$record)),
-          v2_values_json(values)
+          hist_v2_values_json(hist_v2_resolve_values(owner$record)),
+          hist_v2_values_json(values)
         )
       }
       root <- owner$record@nodes$n_0000@state[["shinychat:values"]]
       expect_identical(
-        v2_values_json(root@data),
-        v2_values_json(case$at_first_input)
+        hist_v2_values_json(root@data),
+        hist_v2_values_json(case$at_first_input)
       )
       expect_false(owner$save_on_disconnect())
       expect_identical(calls, 3L * length(case$exchanges))
@@ -60,70 +63,79 @@ for (case in v2_values_cases) {
 
 test_that("recapturing a parent pins inherited values, including the default", {
   for (previous in list(NULL, list(dataset = "west"))) {
-    record <- new_v2_record("branches")
-    root <- v2_root_id(record)
+    record <- new_hist_v2_record("branches")
+    root <- hist_v2_root_id(record)
     if (!is.null(previous)) {
-      record <- v2_sparse_values_entry(record, root, previous)
+      record <- hist_v2_sparse_values_entry(record, root, previous)
     }
-    record <- v2_open_exchange(record)
+    record <- hist_v2_open_exchange(record)
     child <- record@active_leaf
-    record <- v2_open_exchange(record, parent_id = root)
+    record <- hist_v2_open_exchange(record, parent_id = root)
     own <- record@active_leaf
-    record <- v2_sparse_values_entry(record, own, list(dataset = "own"))
-    expected <- v2_resolve_values(record, child)
-    record <- v2_sparse_values_entry(record, root, list(dataset = "east"))
-    expect_identical(v2_resolve_values(record, child), expected)
-    expect_identical(v2_resolve_values(record, own), list(dataset = "own"))
+    record <- hist_v2_sparse_values_entry(record, own, list(dataset = "own"))
+    expected <- hist_v2_resolve_values(record, child)
+    record <- hist_v2_sparse_values_entry(record, root, list(dataset = "east"))
+    expect_identical(hist_v2_resolve_values(record, child), expected)
+    expect_identical(hist_v2_resolve_values(record, own), list(dataset = "own"))
   }
 })
 
 test_that("recapturing a parent never pins values into a not-sent child", {
-  record <- v2_sparse_values_entry(
-    new_v2_record("branches"),
+  record <- hist_v2_sparse_values_entry(
+    new_hist_v2_record("branches"),
     "n_0000",
     list(dataset = "west")
   )
-  record <- v2_open_exchange(record)
+  record <- hist_v2_open_exchange(record)
   ordinary <- record@active_leaf
-  input <- new_v2_stored_message(
+  input <- new_hist_v2_stored_message(
     "user",
     list(list(content = "again", content_type = "markdown"))
   )
-  record <- v2_open_exchange(record, input, "n_0000")
+  record <- hist_v2_open_exchange(record, input, "n_0000")
   failed <- record@active_leaf
-  record <- v2_finish_exchange(record, failed, "error", "Message not sent.")
+  record <- hist_v2_finish_exchange(
+    record,
+    failed,
+    "error",
+    "Message not sent."
+  )
   record@nodes[[failed]]@checkpoint <- "invalid"
   record@nodes[[failed]]@not_sent <- TRUE
-  recaptured <- v2_sparse_values_entry(record, "n_0000", list(dataset = "east"))
+  recaptured <- hist_v2_sparse_values_entry(
+    record,
+    "n_0000",
+    list(dataset = "east")
+  )
   expect_identical(recaptured@nodes[[failed]], record@nodes[[failed]])
   expect_identical(
-    v2_resolve_values(recaptured, failed),
+    hist_v2_resolve_values(recaptured, failed),
     list(dataset = "east")
   )
   expect_identical(
-    v2_resolve_values(recaptured, ordinary),
+    hist_v2_resolve_values(recaptured, ordinary),
     list(dataset = "west")
   )
 })
 
 test_that("canonical values detach supported R data and reject unsafe members", {
   expect_identical(
-    v2_canonical_values(list(day = as.Date("2025-01-01"))),
+    hist_v2_canonical_values(list(day = as.Date("2025-01-01"))),
     list(day = "2025-01-01")
   )
   expect_identical(
-    v2_canonical_values(list(missing = NA_real_)),
+    hist_v2_canonical_values(list(missing = NA_real_)),
     list(missing = NULL)
   )
   expect_error(
-    v2_canonical_values(list(nested = list(fn = identity))),
+    hist_v2_canonical_values(list(nested = list(fn = identity))),
     "functions"
   )
-  expect_error(v2_canonical_values(list(env = new.env())), "environments")
-  expect_error(v2_canonical_values(data.frame(x = 1)), "JSON object")
+  expect_error(hist_v2_canonical_values(list(env = new.env())), "environments")
+  expect_error(hist_v2_canonical_values(data.frame(x = 1)), "JSON object")
   for (value in c(NaN, Inf, -Inf)) {
     expect_error(
-      v2_canonical_values(list(nested = list(value))),
+      hist_v2_canonical_values(list(nested = list(value))),
       "NaN or infinite"
     )
   }
@@ -133,7 +145,7 @@ test_that("manual capture failures do not commit model or values changes", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
   mode <- "ok"
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     chat$history$on_save(function(values) {
       switch(
@@ -146,7 +158,7 @@ test_that("manual capture failures do not commit model or values changes", {
     })
     submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
-    before <- v2_detach_record(owner$record)
+    before <- hist_v2_detach_record(owner$record)
     client$set_system_prompt("changed but not committed")
     errors <- c(
       callback = "callback failed",
@@ -155,7 +167,7 @@ test_that("manual capture failures do not commit model or values changes", {
     )
     for (mode in names(errors)) {
       expect_error(owner$save(), errors[[mode]])
-      expect_identical(v2_detach_record(owner$record), before)
+      expect_identical(hist_v2_detach_record(owner$record), before)
       expect_length(store$puts, 3L)
     }
   })
@@ -168,7 +180,7 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
     function() list(x = NaN)
   )) {
     store <- LoggingStore$new()
-    with_v2_chat(deterministic_chat(), store, {
+    with_hist_v2_chat(deterministic_chat(), store, {
       owner <- resolve_history_owner(session, "chat")
       calls <- 0L
       chat$history$on_save(function(values) {
@@ -211,7 +223,7 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
         "Could not capture settled conversation values"
       )
       expect_identical(owner$record@nodes$n_0002@checkpoint, "invalid")
-      expect_identical(v2_resolve_values(owner$record), list(call = 5L))
+      expect_identical(hist_v2_resolve_values(owner$record), list(call = 5L))
     })
   }
 })
@@ -219,7 +231,7 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
 test_that("explicit save pins children and disconnect captures only the model", {
   store <- LoggingStore$new()
   client <- deterministic_chat("original prompt")
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     calls <- 0L
     chat$history$on_save(function(values) {
@@ -228,27 +240,30 @@ test_that("explicit save pins children and disconnect captures only the model", 
     })
     submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
-    record <- v2_open_exchange(owner$record)
+    record <- hist_v2_open_exchange(owner$record)
     child <- record@active_leaf
     record@active_leaf <- "n_0001"
     owner$record <- record
     client$set_system_prompt("explicit prompt")
     expect_true(owner$save())
-    saved <- v2_record_from_list(only_record(store, partition))
-    expect_identical(v2_resolve_values(saved), list(call = 3L))
-    expect_identical(v2_resolve_values(saved, child), list(call = 2L))
-    expect_identical(v2_resolve_system_prompt(saved), "explicit prompt")
-    expect_identical(v2_resolve_system_prompt(saved, child), "original prompt")
+    saved <- hist_v2_record_from_list(only_record(store, partition))
+    expect_identical(hist_v2_resolve_values(saved), list(call = 3L))
+    expect_identical(hist_v2_resolve_values(saved, child), list(call = 2L))
+    expect_identical(hist_v2_resolve_system_prompt(saved), "explicit prompt")
+    expect_identical(
+      hist_v2_resolve_system_prompt(saved, child),
+      "original prompt"
+    )
     client$set_system_prompt("disconnect prompt")
     expect_true(owner$save_on_disconnect())
     expect_identical(calls, 3L)
-    expect_identical(v2_resolve_values(owner$record), list(call = 3L))
+    expect_identical(hist_v2_resolve_values(owner$record), list(call = 3L))
   })
 })
 
 test_that("boot restore resolves inherited values without invoking save callbacks", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     chat$history$on_save(function(values) list(dataset = "west"))
     submit_chat_input(session, "first")
     wait_for(session, function() length(store$puts) >= 3L)
@@ -256,7 +271,7 @@ test_that("boot restore resolves inherited values without invoking save callback
   partition <- conversation_partition("chat", "u1")
   record <- only_record(store, partition)
   calls <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_id = record$id,
@@ -267,7 +282,10 @@ test_that("boot restore resolves inherited values without invoking save callback
     code = {
       owner <- resolve_history_owner(session, "chat")
       expect_null(owner$record@nodes$n_0001@state[["shinychat:values"]])
-      expect_identical(v2_resolve_values(owner$record), list(dataset = "west"))
+      expect_identical(
+        hist_v2_resolve_values(owner$record),
+        list(dataset = "west")
+      )
       expect_identical(calls, 0L)
       expect_length(store$puts, 3L)
     }
@@ -299,7 +317,7 @@ for (checkpoint in c("candidate", "valid")) {
         "unexpected"
       })
       calls <- 0L
-      with_v2_chat(client, store, {
+      with_hist_v2_chat(client, store, {
         owner <- resolve_history_owner(session, "chat")
         chat$history$on_save(function(values) {
           calls <<- calls + 1L
@@ -353,9 +371,12 @@ for (checkpoint in c("candidate", "valid")) {
         reader <- FileConversationStore$new(dir)
         raw <- only_record(reader, conversation_partition("chat", "u1"))
         fresh_client <- deterministic_chat()
-        with_v2_chat(fresh_client, reader, restore_id = raw$id, code = {
+        with_hist_v2_chat(fresh_client, reader, restore_id = raw$id, code = {
           owner <- resolve_history_owner(session, "chat")
-          expect_identical(v2_resolve_values(owner$record), list(captured = 2L))
+          expect_identical(
+            hist_v2_resolve_values(owner$record),
+            list(captured = 2L)
+          )
           expect_identical(
             get_turns_recorded(fresh_client),
             get_turns_recorded(client)
@@ -370,20 +391,25 @@ restore_values_fixture <- function(
   store,
   partition,
   value,
-  record = new_v2_record(value)
+  record = new_hist_v2_record(value)
 ) {
-  record <- v2_set_state_entry(
+  record <- hist_v2_set_state_entry(
     record,
-    v2_root_id(record),
-    new_v2_state_entry("shinychat:values", 1L, "snapshot", list(value = value))
+    hist_v2_root_id(record),
+    new_hist_v2_state_entry(
+      "shinychat:values",
+      1L,
+      "snapshot",
+      list(value = value)
+    )
   )
-  store$put(partition, v2_detach_record(record))
+  store$put(partition, hist_v2_detach_record(record))
   record
 }
 
 test_that("only the latest successful restore dispatches, even for the same record ID", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     record <- restore_values_fixture(store, partition, "first")
     observed <- character()
@@ -400,11 +426,38 @@ test_that("only the latest successful restore dispatches, even for the same reco
   })
 })
 
+test_that("one restore callback cannot mutate the values another callback sees", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    record <- restore_values_fixture(
+      store,
+      partition,
+      list(dataset = "west"),
+      new_hist_v2_record("saved settings")
+    )
+    seen <- list()
+    chat$history$on_restore(function(values) {
+      rlang::vec_poke_n(values$value, 1L, list("east"))
+      seen$first <<- values$value
+    })
+    chat$history$on_restore(function(values) seen$second <<- values$value)
+
+    owner$restore(record@id)
+    session$flushReact()
+
+    expect_identical(
+      seen,
+      list(first = list(dataset = "east"), second = list(dataset = "west"))
+    )
+  })
+})
+
 test_that("cancelled or replaced owners cannot dispatch queued restores", {
   for (replace in c(FALSE, TRUE)) {
     store <- LoggingStore$new()
     client <- deterministic_chat()
-    with_v2_chat(client, store, {
+    with_hist_v2_chat(client, store, {
       owner <- resolve_history_owner(session, "chat")
       record <- restore_values_fixture(store, partition, "stale")
       observed <- FALSE
@@ -412,7 +465,7 @@ test_that("cancelled or replaced owners cannot dispatch queued restores", {
       owner$restore(record@id)
       if (replace) {
         set_session_chat_bookmark_info(session, history_owner_key("chat"), NULL)
-        boot_history_owner_v2(
+        hist_v2_attach_owner(
           "chat",
           client,
           store,
@@ -420,7 +473,7 @@ test_that("cancelled or replaced owners cannot dispatch queued restores", {
           session = session
         )
       } else {
-        owner$cancel()
+        owner$detach()
       }
       session$flushReact()
       expect_false(observed)
@@ -431,7 +484,7 @@ test_that("cancelled or replaced owners cannot dispatch queued restores", {
 test_that("reentrant restore disowns stale callbacks, cleanup and restrictions", {
   for (throws in c(FALSE, TRUE)) {
     store <- LoggingStore$new()
-    with_v2_chat(deterministic_chat(), store, {
+    with_hist_v2_chat(deterministic_chat(), store, {
       owner <- resolve_history_owner(session, "chat")
       first <- restore_values_fixture(store, partition, "first")
       second <- restore_values_fixture(store, partition, "second")

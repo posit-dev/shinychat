@@ -138,7 +138,8 @@ chat_enable_history <- function(
       "A session is required. Call chat_enable_history() within a server function."
     )
   }
-  if (is.null(get_session_chat_bookmark_info(session, chat_server_key(id)))) {
+  response_hooks <- get_session_chat_bookmark_info(session, chat_server_key(id))
+  if (is.null(response_hooks)) {
     cli::cli_abort(
       c(
         "{.fn chat_enable_history} requires {.fn chat_server} for chat {.val {id}}.",
@@ -153,17 +154,17 @@ chat_enable_history <- function(
     options,
     on_save = on_save,
     on_restore = on_restore,
-    session = session
+    session = session,
+    response_hooks = response_hooks
   )
 }
 
-# The userData key `chat_server()` sets before its history boot, so
-# `chat_enable_history()` can tell a chat that `chat_server()` registered.
+# The userData key for the response callbacks supplied by chat_server().
 chat_server_key <- function(id) {
   paste0(id, ".chat-server")
 }
 
-# Boot the v2 history owner for one chat (internal; `chat_server()` and
+# Attach the v2 history owner for one chat (internal; `chat_server()` and
 # `chat_enable_history()` both land here).
 enable_history <- function(
   id,
@@ -171,7 +172,9 @@ enable_history <- function(
   options,
   on_save = NULL,
   on_restore = NULL,
-  session = shiny::getDefaultReactiveDomain()
+  session = shiny::getDefaultReactiveDomain(),
+  settled_hook = NULL,
+  response_hooks = NULL
 ) {
   if (!inherits(options, "chat_history_config")) {
     rlang::abort("`options` must be a `history_options()` object.")
@@ -205,7 +208,7 @@ enable_history <- function(
   }
 
   store <- resolve_store(options$store)
-  cancel_boot <- boot_history_owner_v2(
+  detach_owner <- hist_v2_attach_owner(
     id,
     client,
     store,
@@ -213,7 +216,9 @@ enable_history <- function(
     session = session,
     title = options$title,
     restore_mode = options$restore_mode,
-    max_store_mb = options$max_store_mb
+    max_store_mb = options$max_store_mb,
+    settled_hook = settled_hook,
+    response_hooks = response_hooks
   )
 
   owner <- resolve_history_owner(session, id)
@@ -225,7 +230,7 @@ enable_history <- function(
   }
 
   cancel <- function() {
-    cancel_boot()
+    detach_owner()
     send_chat_action(
       id,
       list(

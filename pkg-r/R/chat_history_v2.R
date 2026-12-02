@@ -1,27 +1,75 @@
-# Native v2 exchange-tree history owner.
+# Exchange-tree history owner
 #
-# This owner is booted by public registration (`chat_server()` /
-# `chat_enable_history()` in R/chat_history_public.R). It owns one chat's
-# transcript capture: admission opens a pending exchange node, response
-# completion performs terminal model capture and persists a detached
-# plain-list snapshot through the store boundary. One active owner per chat.
+# When history is enabled, one `HistoryOwnerV2` per chat in a Shiny session
+# manages the working record and coordinates capture with the server transcript,
+# the model client, and app callbacks.
+#
+# `chat_server()` and `chat_enable_history()` both go through
+# `enable_history()` in `chat_history_public.R`. `hist_v2_attach_owner()`
+# installs the transition observers and accepts the settled and response hooks.
+# The owner handles capture, restore, branch navigation, and store writes;
+# it does not run the model. See `chat_history_v2_types.R` for the record
+# and `memory-bank/exchange-tree-history.md` for the full design.
+#
+# For an ordinary submission, follow these events through the owner:
+# 1. `admit_wire_input()` checks incoming input before the app sees it.
+#    `on_user_input()` captures the starting state at the first eligible
+#    input, then selects a pending node and commits admission before writing
+#    to the store. The browser gets `input_received` for committed input even
+#    if the store write fails. `phases` tracks overlapping operations,
+#    including a staged edit that has already admitted a response.
+# 2. `bind_stream()` associates the response with its opening node. Chunks
+#    update display without persisting partial replies; revoking the receipt
+#    (for example on Stop) prevents a late result from updating the record.
+#    `append_ui()` and `begin_ui_stream()` share `ui_append_kind()` to route
+#    programmatic content to an open exchange, an inputless position, or
+#    display only. Complete appends inside a slash scope use the same pending
+#    buffer as other UI for that exchange.
+# 3. `conclude_exchange()` uses `derive_exchange_display()` to assemble the
+#    exchange's messages. `conclude_position()` records the outcome and
+#    validates captured model state with `hist_v2_check_serializable()`.
+#    When model capture succeeds and `on_save` callbacks are registered,
+#    the node stays a candidate until `settle_response()` captures app values
+#    after a Shiny flush. The owner attempts to send outcome metadata before
+#    the terminal write and announces the saved history only after it succeeds.
+#
+# `get_record()` and `put_record()` bridge the typed working record and the
+# store's detached, JSON-compatible lists, partitioned by chat ID and scope.
+#
+# Restore checks saved state before applying it and suppresses capture during
+# replay. Edit, Retry, and Regenerate rewind to the saved parent before
+# dispatching replacement input. `run_restore_callbacks()` passes each callback
+# its own copy of the restored app values. The `isolated` flag prevents source
+# writes independently of restrictions on continuing the conversation.
+#
+# Start at Owner attachment for registration and the initial restore
+# decision. The sections in `HistoryOwnerV2` follow the main chat operations;
+# its private helpers cover capture, restored state, and the store boundary.
+
+# --- Owner lookup ----------------------------------------------------------
 
 history_owner_key <- function(id) {
   paste0(id, ".history-owner")
 }
 
 # Resolve the active history owner for a chat: the v2 owner when one is
-# booted, NULL otherwise.
+# attached, NULL otherwise.
 resolve_history_owner <- function(session, id) {
   get_session_chat_bookmark_info(session, history_owner_key(id))
 }
+
+# A single positive, non-NA number: the `max_store_mb` contract.
+hist_v2_is_positive_number <- function(x) {
+  is.numeric(x) && length(x) == 1L && !is.na(x) && x > 0
+}
+
+# --- Working record and chat operations -----------------------------------
 
 HistoryOwnerV2 <- R6::R6Class(
   "HistoryOwnerV2",
   public = list(
     partition = NULL,
     record = NULL,
-    is_replaying = FALSE,
 
     initialize = function(
       chat_id,
@@ -32,35 +80,39 @@ HistoryOwnerV2 <- R6::R6Class(
       title = NULL,
       restore_mode = "none",
       awaiting_initial_decision = FALSE,
-      max_store_mb = NULL
+      max_store_mb = NULL,
+      settled_hook = NULL,
+      response_hooks = NULL
     ) {
+      if (!is.null(settled_hook) && !is.function(settled_hook)) {
+        rlang::abort(
+          "`settled_hook` must be a function of the settled (restored) state, or NULL.",
+          class = "shinychat_error_invalid_input"
+        )
+      }
+      private$settled_hook <- settled_hook
+      private$response_starter <- response_hooks$start
+      private$response_busy <- response_hooks$busy
+      private$response_commit <- response_hooks$commit
       private$title_option <- title
       private$restore_mode <- restore_mode
-      private$awaiting_initial_decision <- awaiting_initial_decision
+      private$phases$initializing <- if (awaiting_initial_decision) TRUE
       private$chat_id <- chat_id
       private$client <- client
       private$metadata_revision <- shiny::reactiveVal(0L)
       private$store <- store
       private$session <- session
-      # The partition's chat id is module-namespaced the way v1's
-      # controller resolved it, so conversations saved from a module are
-      # found after the upgrade. `private$chat_id` stays raw: the wire and
-      # userData helpers namespace it themselves. A `NULL` scope
-      # defers the partition to `set_partition()` once the scope resolves.
+      # Namespace the partition's chat ID to find records saved by the
+      # module. Wire and session helpers namespace the raw ID themselves.
+      # `set_partition()` handles a scope that resolves later.
       self$partition <- if (is.null(scope)) {
         NULL
       } else {
         conversation_partition(resolve_id(chat_id, session), scope)
       }
-      private$pending_node_id <- NULL
+      private$phases$responding <- NULL
       private$save_callbacks <- list()
-      if (
-        !is.null(max_store_mb) &&
-          (!is.numeric(max_store_mb) ||
-            length(max_store_mb) != 1L ||
-            is.na(max_store_mb) ||
-            max_store_mb <= 0)
-      ) {
+      if (!is.null(max_store_mb) && !hist_v2_is_positive_number(max_store_mb)) {
         rlang::abort(
           "`max_store_mb` must be NULL or a single positive number.",
           class = "shinychat_error_invalid_input"
@@ -77,11 +129,8 @@ HistoryOwnerV2 <- R6::R6Class(
 
     get_client = function() private$client,
 
-    # One atomic pointer snapshot for a live v2 record: the active
-    # conversation and its selected leaf, read together. `NULL` when there
-    # is no record, no leaf, or this session is an isolated viewer — an
-    # interrupted viewer never stamps a bookmark (stricter than
-    # Python at stamp time, identical at settle).
+    # Read the active conversation ID and selected node together. With no
+    # selection or an isolated view, return NULL so no bookmark is stamped.
     bookmark_pointer = function() {
       record <- self$record
       if (
@@ -94,66 +143,9 @@ HistoryOwnerV2 <- R6::R6Class(
       list(conversation_id = record@id, node_id = record@active_leaf)
     },
 
-    # Settle a minted server bookmark state id: persist it only when
-    # the bookmark's pointer is still this session's active record at the
-    # same selected leaf, and only from a writable source (an interrupted
-    # viewer never settles). Returns the state id that is now safe
-    # to delete: the replaced one after a successful update, or the newly
-    # minted one when the settle is stale (the caller deletes it). A
-    # persist failure rolls the in-memory record back and propagates.
-    settle_bookmark_state_id = function(conversation_id, node_id, state_id) {
-      rec <- self$record
-      if (
-        !private$source_writable() ||
-          is.null(rec) ||
-          !identical(rec@id, conversation_id) ||
-          !identical(rec@active_leaf, node_id)
-      ) {
-        return(list(updated = FALSE, delete_state_id = state_id))
-      }
-      old <- rec@bookmark_state_id
-      self$record@bookmark_state_id <- state_id
-      tryCatch(
-        private$persist(),
-        error = function(e) {
-          self$record@bookmark_state_id <- old
-          stop(e)
-        }
-      )
-      list(
-        updated = TRUE,
-        delete_state_id = if (!is.null(old) && !identical(old, state_id)) {
-          old
-        }
-      )
-    },
-
-    # Bookmark mode's address-bar action after a settle: `url` is
-    # already formatted (`"?_state_id_=<id>"`) or `NULL` to clear the query;
-    # never a reload. The mint trigger calls this after
-    # `settle_bookmark_state_id()` reports `updated = TRUE`.
-    navigate_to_bookmark = function(url, conversation_id) {
-      private$send_navigate(url, conversation_id)
-      invisible()
-    },
-
-    # Bookmark state cleanup (E1) hooks here: the function receives each
-    # evicted conversation ID, before the record leaves the store.
-    set_evict_hook = function(fn) {
-      if (!is.null(fn) && !is.function(fn)) {
-        rlang::abort(
-          "`fn` must be a function of the evicted conversation ID, or NULL.",
-          class = "shinychat_error_invalid_input"
-        )
-      }
-      private$evict_hook <- fn
-      invisible()
-    },
-
-    # The deferred partition: a boot whose scope resolves later
-    # constructs the owner with `scope = NULL` and no partition. Exactly
-    # one `set_partition()` installs it, once the scope is known; a second
-    # call is a caller error.
+    # An owner with a deferred scope is already attached, but has no storage
+    # partition. Install it once the scope resolves, before the initial
+    # restore decision can read from the store.
     set_partition = function(scope) {
       if (!is.null(self$partition)) {
         rlang::abort(
@@ -168,39 +160,18 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Closed until the partition is known and the initial decision has
-    # finished (Python `require_admission`).
+    # Admission waits for both the storage partition and the initial
+    # restore decision.
     ready = function() {
-      !private$awaiting_initial_decision && !is.null(self$partition)
-    },
-
-    # The settled hook reports the initial restore decision (TRUE
-    # only when a conversation was restored) and every later reset to an
-    # empty chat. The initial report is latched, so a hook registered
-    # after the boot -- as `chat_server()` will -- still receives it.
-    set_settled_hook = function(fn) {
-      if (!is.null(fn) && !is.function(fn)) {
-        rlang::abort(
-          "`fn` must be a function of the settled (restored) state, or NULL.",
-          class = "shinychat_error_invalid_input"
-        )
-      }
-      private$settled_hook <- fn
-      private$deliver_settled_initial()
-      invisible()
+      !private$in_phase("initializing") && !is.null(self$partition)
     },
 
     finish_initial_decision = function() {
-      private$awaiting_initial_decision <- FALSE
-      # The single end of the initial decision (Python `finish_initial`):
-      # exactly one report, TRUE only when a conversation was restored. A
-      # reset during the decision (a failed-restore recovery) has already
-      # been absorbed: `settled_initial` is still NULL, so only this
-      # report fires.
-      if (is.null(private$settled_initial)) {
-        private$settled_initial <- !is.null(self$record)
-        private$settled_delivered <- FALSE
-        private$deliver_settled_initial()
+      # Report the initial result once. A reset during a failed initial
+      # restore does not report separately.
+      if (private$in_phase("initializing")) {
+        private$phases$initializing <- NULL
+        private$notify_settled(!is.null(self$record))
       }
       invisible()
     },
@@ -213,18 +184,27 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
+    # --- Save, switch, and restore conversations ----------------------------
+
     save_on_disconnect = function() private$save_live_model(),
 
+    # Save does not require idle: settlement of another node can leave a
+    # coherent selected checkpoint. The ExtendedTask's busy state is irrelevant.
     save = function() {
       record <- self$record
       if (
         is.null(record) ||
-          self$is_replaying ||
+          !private$idle(
+            except = c(
+              "initializing",
+              "staging",
+              "settling",
+              "ui_streaming"
+            )
+          ) ||
           !private$model_attached ||
           !private$source_writable() ||
           !is.null(private$restriction) ||
-          !is.null(private$restore_operation) ||
-          !is.null(private$pending_node_id) ||
           identical(record@nodes[[record@active_leaf]]@status, "pending") ||
           !identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
       ) {
@@ -232,7 +212,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       captured <- private$capture_live_model(record)
       captured <- private$capture_values(captured, captured@active_leaf)
-      private$persist(captured)
+      private$put_record(captured)
       self$record <- captured
       invisible(TRUE)
     },
@@ -252,12 +232,12 @@ HistoryOwnerV2 <- R6::R6Class(
       if (identical(id, shiny::isolate(self$conversation_id()))) {
         return(invisible())
       }
-      raw <- private$read_raw(id)
-      if (is.null(raw)) {
+      record <- private$get_record(id)
+      if (is.null(record)) {
         rlang::abort("Conversation to restore was not found.")
       }
       self$save_on_disconnect()
-      self$restore(id, raw)
+      self$restore(id, record)
       # Bookmark mode's address-bar table: the in-session switch
       # soft-updates the address bar to the restored conversation's stored
       # state id -- `NULL` when it has none, which clears any stale
@@ -284,7 +264,7 @@ HistoryOwnerV2 <- R6::R6Class(
       private$reset_chat(failed_restore = failed_restore, greeting = greeting)
     },
 
-    # The boot bookmark handler's recovery from a restore that failed
+    # The attachment-time bookmark handler's recovery from a restore that failed
     # late: the record was already applied in memory and on screen, so
     # discard it -- never through new_chat(), whose save would publish
     # the very selection the handler is discarding (and, on a store that
@@ -298,24 +278,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
     delete = function(id) {
       private$check_lifecycle()
-      # The record is read before it leaves the store: the removed
-      # conversation's server bookmark state directory is orphaned once
-      # the record is gone, so it is cleaned up here (E1; an unreadable
-      # record cleans nothing, and the delete itself proceeds).
-      raw <- tryCatch(private$read_raw(id), error = function(e) NULL)
-      # An unresolved source may still belong to a producer elsewhere, so it
-      # is never removed from here (administrative removal is separate). The
-      # stored copy decides even for the active record: this session's view
-      # may be healthy while another tab's producer left the stored leaf
-      # unresolved, and that producer's next write would resurrect it.
-      if (!private$source_writable() || private$stored_unresolved(id, raw)) {
-        v2_reject_transition("read_only")
-      }
-      private$store$delete(self$partition, id)
-      state_id <- if (!is.null(raw)) raw$bookmark_state_id
-      if (!is.null(state_id)) {
-        delete_bookmark_state(state_id)
-      }
+      private$delete_record(id)
       if (identical(id, shiny::isolate(self$conversation_id()))) {
         private$reset_chat()
       } else {
@@ -325,10 +288,6 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     rename = function(id, title) {
-      # Python's rename joins title.split() -- every Unicode whitespace
-      # character, not [[:space:]] -- and cuts flat at MAX_TITLE_LEN;
-      # normalize_title() is that exact collapse, with the no-words-left
-      # case mapped to NULL (Python's early `return`).
       title <- normalize_title(title)
       if (!is.null(title)) {
         private$write_title(id, title, "user")
@@ -336,25 +295,22 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    restore = function(id, raw = private$read_raw(id), node_id = NULL) {
-      if (is.null(raw)) {
+    restore = function(id, record = private$get_record(id), node_id = NULL) {
+      if (is.null(record)) {
         rlang::abort("Conversation to restore was not found.")
       }
-      record <- v2_record_from_list(raw)
-      # An unresolved record is shown through an in-memory view at its
-      # coherent leaf and is never written back (see `source_writable()`).
-      interrupted <- v2_unresolved_record(record)
-      if (interrupted) {
-        record <- v2_isolated_view(record)
+      # Work with a display-only projection when the source record requires
+      # isolation. Never write this projection back to the source.
+      isolated <- hist_v2_record_requires_isolation(record)
+      if (isolated) {
+        record <- hist_v2_isolated_view(record)
       }
-      # The leaf as stored, remembered before a bookmark pointer
-      # selects a sibling: a restore that only re-selects it persists
-      # nothing, and an isolated view of a differing node never persists
-      # at all.
+      # Remember the selected node before applying a bookmark pointer. A
+      # writable restore only saves when the pointer changes the selection.
       stored_leaf <- record@active_leaf
       if (!is.null(node_id)) {
         node <- record@nodes[[node_id]]
-        if (is.null(node) || !v2_node_is_position(node)) {
+        if (is.null(node) || !hist_v2_node_is_restorable(node)) {
           rlang::abort(
             paste0(
               "The saved conversation position '",
@@ -364,19 +320,19 @@ HistoryOwnerV2 <- R6::R6Class(
             class = "shinychat_error_invalid_record"
           )
         }
-        record <- v2_set_active_leaf(record, node_id)
+        record <- hist_v2_set_active_leaf(record, node_id)
       }
       leaf <- record@nodes[[record@active_leaf]]
       # An entry this client cannot apply refuses before anything is mutated.
-      v2_check_known_state_entries(record, record@active_leaf, "restore")
-      values <- v2_resolve_values(record)
+      hist_v2_check_known_state_entries(record, record@active_leaf, "restore")
+      values <- hist_v2_resolve_values(record)
       # Malformed state aborts here, before anything is mutated; only
       # well-formed context the live client cannot rebuild is unavailable.
       unavailable <- private$model_context_cause(record, record@active_leaf)
-      prompt <- v2_resolve_system_prompt(record)
+      prompt <- hist_v2_resolve_system_prompt(record)
 
-      self$is_replaying <- TRUE
-      on.exit(self$is_replaying <- FALSE, add = TRUE)
+      private$phases$replaying <- TRUE
+      on.exit(private$phases$replaying <- NULL, add = TRUE)
       private$model_attached <- FALSE
       if (is.null(unavailable)) {
         replayed <- private$model_turns(record, record@active_leaf)
@@ -390,21 +346,17 @@ HistoryOwnerV2 <- R6::R6Class(
         private$client$set_turns(list())
       }
       self$record <- record
-      private$pending_node_id <- NULL
+      private$phases$responding <- NULL
+      private$isolated <- isolated
       private$restriction <- NULL
-      if (interrupted) {
-        private$mark_restriction("interrupted")
-      }
       if (!is.null(unavailable)) {
         private$mark_restriction("model_unavailable")
-        # Developer-facing only (after the restore is complete); the client
-        # learns `model_unavailable` through the navigation update.
+        # Warn developers after restore; the navigation update gives the
+        # client the read-only reason.
         on.exit(
-          rlang::warn(paste0(
-            "Chat history restored a conversation read-only: its saved model ",
-            "context is unavailable (",
-            unavailable,
-            "). The conversation can be viewed but not continued."
+          rlang::warn(sprintf(
+            "Chat history restored a conversation read-only: its saved model context is unavailable (%s). The conversation can be viewed but not continued.",
+            unavailable
           )),
           add = TRUE
         )
@@ -412,29 +364,27 @@ HistoryOwnerV2 <- R6::R6Class(
       # A queued restore belongs to the record it replaced. A not-sent
       # selection installs none of its own, so drop it before describing
       # the new selection.
-      private$restore_operation <- NULL
+      private$phases$restoring_values <- NULL
 
       private$replay_display(record)
       private$send_metadata()
       private$model_attached <- is.null(unavailable)
       private$send_navigation_update()
-      # The restore succeeded: publish the bookmark pointer's selection
-      # when it moved the stored leaf. An isolated view never gets
-      # here — `source_writable()` is FALSE for it — so a viewer's source
-      # record stays untouched.
+      # Save a changed selection only for a writable record. A bookmark may
+      # select another node in an isolated view without changing the source.
       if (
         !is.null(node_id) &&
           !identical(node_id, stored_leaf) &&
           private$source_writable()
       ) {
-        private$persist(record)
+        private$put_record(record)
       }
-      if (v2_node_not_sent(leaf)) {
+      if (hist_v2_node_not_sent(leaf)) {
         return(invisible())
       }
       operation <- new.env(parent = emptyenv())
       operation$record_id <- record@id
-      private$restore_operation <- operation
+      private$phases$restoring_values <- operation
       private$session$onFlushed(
         function() {
           private$dispatch_restore(values, operation)
@@ -444,23 +394,35 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # The boot-time bookmark restore: a parsed bookmark pointer
-    # names the conversation to open and the node to select. A legacy v1
-    # stamp carries no node, so restore() opens the stored active leaf (a
-    # v1 record is imported on read, never a silent no-restore) -- which
-    # for an interrupted record is its isolated view's coherent leaf;
-    # passing the stored leaf through would name the dropped unresolved
-    # node and fail instead of opening the read-only view. A missing
-    # conversation aborts here; every other failure mode aborts inside
-    # restore(), so the boot caller converts any error into one
-    # notification and an empty chat -- never a fallback to the
-    # browser/url inputs.
+    # A bookmark pointer names the conversation and can name a node. A
+    # legacy stamp names only the conversation: let `restore()` use the
+    # stored selection or, for a record requiring isolation, the selection
+    # in its isolated view. Explicitly requesting the non-restorable stored
+    # node would fail instead of showing that view. The initial restore
+    # decision reports failures and opens an empty chat without falling back
+    # to the browser or URL.
     restore_pointer = function(conversation_id, node_id = NULL) {
-      raw <- private$read_raw(conversation_id)
-      if (is.null(raw)) {
+      record <- private$get_record(conversation_id)
+      if (is.null(record)) {
         rlang::abort("Bookmark conversation is unavailable.")
       }
-      self$restore(conversation_id, raw, node_id)
+      self$restore(conversation_id, record, node_id)
+    },
+
+    # The empty-history announcement for correlated input: the partition's
+    # conversations with no active one, so the client can release admission.
+    announce_empty = function() {
+      send_chat_action(
+        private$chat_id,
+        list(
+          type = "history_update",
+          enabled = TRUE,
+          conversations = private$list_records(),
+          active_id = NULL,
+          transition_protocol = "completion-v2"
+        ),
+        session = private$session
+      )
     },
 
     # Registration after the restore flush does not replay saved values.
@@ -474,75 +436,33 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    set_response_starter = function(start, busy, on_commit) {
-      private$response_starter <- start
-      private$response_busy <- busy
-      private$response_commit <- on_commit
-      # A failed row restored at startup was described before Retry could
-      # start a response, so describe it again now that it can.
-      private$describe_failed_rows()
-      # Retry is offered only while no response is running, and a failure is
-      # concluded inside the response that failed. Describe the failed rows
-      # again when the producer goes idle. Settlement describes them itself,
-      # and this observer must not depend on the metadata revision: a bump
-      # while the response is concluding would request a flush early enough
-      # to settle the checkpoint before a queued client swap has run.
-      shiny::observe(
-        {
-          if (!isTRUE(busy())) {
-            shiny::isolate(
-              if (private$has_failed_row()) private$send_metadata()
-            )
-          }
-        },
-        label = "history_v2_failed_rows",
-        domain = private$session
-      )
-      invisible(NULL)
-    },
+    # --- Branch navigation and replacement requests -----------------------
 
     navigate = function(index, direction, request_id) {
       record <- self$record
-      if (
-        is.null(record) ||
-          self$is_replaying ||
-          private$settlement_pending ||
-          private$editing ||
-          !is.null(private$restore_operation) ||
-          !is.null(private$pending_node_id) ||
-          !is.null(private$ui_stream) ||
-          (!is.null(private$response_busy) && private$response_busy())
-      ) {
-        v2_reject_transition("unavailable")
+      if (is.null(record)) {
+        hist_v2_reject_transition("unavailable")
       }
+      private$check_lifecycle()
       if (!rlang::is_string(direction) || !direction %in% c("prev", "next")) {
-        v2_reject_transition("target")
+        hist_v2_reject_transition("target")
       }
-      offset <- 0L
-      destination <- NULL
-      for (id in v2_path_node_ids(record)) {
-        node <- record@nodes[[id]]
-        if (!is.null(node@input) && isTRUE(index == offset)) {
-          siblings <- v2_checkpoint_siblings(record, id)
-          position <- match(id, names(siblings))
-          next_position <- position + if (direction == "prev") -1L else 1L
-          if (
-            isTRUE(next_position >= 1L && next_position <= length(siblings))
-          ) {
-            destination <- siblings[[next_position]]
-          }
-          break
-        }
-        offset <- offset + length(node@messages)
+      id <- private$locate_input(record, index, validate = FALSE)
+      if (is.null(id)) {
+        hist_v2_reject_transition("target")
       }
-      if (is.null(destination)) {
-        v2_reject_transition("target")
+      siblings <- hist_v2_checkpoint_siblings(record, id)
+      position <- match(id, names(siblings))
+      next_position <- position + if (direction == "prev") -1L else 1L
+      if (!isTRUE(next_position >= 1L && next_position <= length(siblings))) {
+        hist_v2_reject_transition("target")
       }
-      not_sent <- v2_node_not_sent(record@nodes[[destination]])
+      destination <- siblings[[next_position]]
+      not_sent <- hist_v2_node_not_sent(record@nodes[[destination]])
       unavailable <- NULL
       # Unknown state aborts first, like malformed state below: neither is a
       # refusal, so both reach the generic transition failure.
-      v2_check_known_state_entries(record, destination, "rewind")
+      hist_v2_check_known_state_entries(record, destination, "rewind")
       # Malformed state and capture failures abort here, before any
       # mutation, and propagate to the generic transition failure rather
       # than a refusal.
@@ -551,31 +471,18 @@ HistoryOwnerV2 <- R6::R6Class(
         # well-formed context the live client cannot rebuild leaves the
         # target browsable but display-only for the model.
         unavailable <- private$model_context_cause(record, destination)
-        values <- v2_resolve_values(record, destination)
-        # The live model is untrusted after a restriction or a display-only
-        # visit to a not-sent leaf, so recovery applies the target's whole
-        # prompt instead of a delta against the selected leaf.
-        prompt <- if (
-          is.null(private$restriction) && !private$selected_not_sent()
-        ) {
-          private$rewind_prompt(record, destination)
-        } else {
-          v2_resolve_system_prompt(record, destination) %||% ""
-        }
+        values <- hist_v2_resolve_values(record, destination)
+        prompt <- private$prompt_to_apply(record, destination)
       }
-      # The outgoing capture precedes any marking: a restriction
-      # suppresses it.
+      # Capture the outgoing model before the destination can restrict it.
       if (private$model_attached && private$can_capture_outgoing()) {
         record <- private$capture_live_model(record)
       }
-      record <- v2_set_active_leaf(record, destination)
-      # A restriction that browsing cannot resolve (`interrupted`) leaves the
-      # model alone and writes nothing; the selection stays in memory.
-      display_only <- not_sent ||
-        !is.null(unavailable) ||
-        !private$restriction_resolvable()
-      self$is_replaying <- TRUE
-      on.exit(self$is_replaying <- FALSE)
+      record <- hist_v2_set_active_leaf(record, destination)
+      # Browsing an isolated view leaves the model and source untouched.
+      display_only <- not_sent || !is.null(unavailable) || private$isolated
+      private$phases$replaying <- TRUE
+      on.exit(private$phases$replaying <- NULL)
       # Whether the live model or app state has been touched, so that a
       # failure restricts the view.
       touched <- FALSE
@@ -583,9 +490,9 @@ HistoryOwnerV2 <- R6::R6Class(
         {
           if (display_only) {
             # Nothing is applied to the model, so persist first: a failed put
-            # leaves the display and the record on the outgoing leaf.
+            # leaves the display and the record on the outgoing node.
             if (private$source_writable()) {
-              private$persist(record)
+              private$put_record(record)
             }
             self$record <- record
             private$replay_display(record)
@@ -597,7 +504,7 @@ HistoryOwnerV2 <- R6::R6Class(
             touched <- TRUE
             private$apply_model(record, destination, prompt)
             private$replay_display(record)
-            private$persist(record)
+            private$put_record(record)
             self$record <- record
           }
           if (!not_sent) {
@@ -610,11 +517,7 @@ HistoryOwnerV2 <- R6::R6Class(
             touched <- TRUE
             shiny::withReactiveDomain(
               private$session,
-              shiny::isolate({
-                for (fn in private$restore_callbacks) {
-                  fn(v2_json_roundtrip(values))
-                }
-              })
+              shiny::isolate(private$run_restore_callbacks(values))
             )
           }
           if (!display_only) {
@@ -645,8 +548,7 @@ HistoryOwnerV2 <- R6::R6Class(
     ) {
       record <- self$record
       private$check_resubmit_gate(record, index)
-      located <- private$locate_input(record, index)
-      target <- located$target
+      target <- private$locate_input(record, index)
       # The shared edit transport sends an index, but no exchange ID.
       if (
         is.null(target) ||
@@ -654,7 +556,7 @@ HistoryOwnerV2 <- R6::R6Class(
           !rlang::is_string(content) ||
           (!nzchar(trimws(content)) && !length(attachments))
       ) {
-        v2_reject_transition("target")
+        hist_v2_reject_transition("target")
       }
       private$stage_resubmit(
         record,
@@ -666,7 +568,7 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
-    # Retry the selected not-sent leaf or any failed row on the active path:
+    # Retry the selected not-sent node or any failed row on the active path:
     # a new sibling built from its stored input. Only `kind = "retry"` is
     # accepted; regenerate (no client sends it) and cancelled rows (Stop
     # discards) stay refused.
@@ -674,25 +576,24 @@ HistoryOwnerV2 <- R6::R6Class(
       record <- self$record
       private$check_resubmit_gate(record, index, kind)
       if (!identical(kind, "retry")) {
-        v2_reject_transition("target")
+        hist_v2_reject_transition("target")
       }
-      target <- private$locate_input(record, index)$target
+      target <- private$locate_input(record, index)
       if (
         is.null(target) ||
           !(private$retry_target(record, target))
       ) {
-        v2_reject_transition("target")
+        hist_v2_reject_transition("target")
       }
       input <- record@nodes[[target]]@input
-      segments <- vapply(
+      segments <- map_chr(
         input@segments,
-        function(segment) as.character(segment[["content"]] %||% ""),
-        character(1)
+        function(segment) as.character(segment[["content"]] %||% "")
       )
       content <- paste(segments, collapse = "\n")
       attachments <- input@attachments
       if (!nzchar(trimws(content)) && !length(attachments)) {
-        v2_reject_transition("target")
+        hist_v2_reject_transition("target")
       }
       private$stage_resubmit(
         record,
@@ -704,14 +605,16 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
-    # Correlated handlers call this before publishing input to the app.
+    # --- Input admission and response ownership ----------------------------
+
+    # The input handlers call this before publishing input to the app.
     on_user_input = function(
       user_input,
       on_commit = function() NULL,
       source = "input",
       attachments = NULL
     ) {
-      if (self$is_replaying) {
+      if (private$in_phase("replaying")) {
         return(invisible(FALSE))
       }
       if (!private$source_writable()) {
@@ -720,14 +623,14 @@ HistoryOwnerV2 <- R6::R6Class(
         )
       }
       if (
-        !is.null(private$restore_operation) || !is.null(private$restriction)
+        private$in_phase("restoring_values") || !is.null(private$restriction)
       ) {
         rlang::abort("Cannot continue before app values are restored.")
       }
-      if (private$awaiting_initial_decision) {
+      if (private$in_phase("initializing")) {
         rlang::abort("Cannot send a message before history initialization.")
       }
-      text <- v2_input_text(user_input)
+      text <- hist_v2_input_text(user_input)
       record <- self$record
       if (!private$continuation_allowed()) {
         rlang::abort(
@@ -736,23 +639,20 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       created <- is.null(record)
       if (is.null(record)) {
-        record <- new_v2_record(
-          title = v2_fallback_title(text),
+        record <- new_hist_v2_record(
+          title = hist_v2_fallback_title(text),
           client_info = get_client_info(private$client)
         )
       }
       capture_error <- NULL
-      # The first accepted input defines the starting frame, wherever it
-      # attaches: standalone UI shown before it can already have moved the
-      # selected leaf off the root, and an inputless position is not an
-      # accepted exchange (Python `is_first_input`). The frame lands on the
-      # position the input attaches to, so the new exchange inherits the
-      # live model/app state instead of a stale root frame.
+      # Capture the starting model and app state at the parent of the first
+      # accepted input. Standalone UI may already have moved the selection
+      # off the root; capturing there lets the new node inherit the live
+      # state from its own parent.
       start_id <- record@active_leaf
-      capture_start <- !any(vapply(
+      capture_start <- !any(map_lgl(
         record@nodes,
-        function(node) !is.null(node@input),
-        logical(1)
+        function(node) !is.null(node@input)
       )) &&
         identical(record@nodes[[start_id]]@checkpoint, "valid")
       # A record that standalone UI created is still titled with the
@@ -761,16 +661,24 @@ HistoryOwnerV2 <- R6::R6Class(
         capture_start &&
           !created &&
           is.null(record@title_source) &&
-          identical(record@title, V2_PLACEHOLDER_TITLE)
+          identical(record@title, HIST_V2_PLACEHOLDER_TITLE)
       ) {
-        record@title <- v2_fallback_title(text)
+        record@title <- hist_v2_fallback_title(text)
       }
       if (capture_start) {
         frame <- tryCatch(
           {
-            captured <- private$capture_starting_state(record, start_id)
-            v2_detach_record(captured)
-            captured
+            turns <- get_turns_recorded(private$client)
+            # The starting frame remains a snapshot even on an inputless node.
+            captured <- private$capture_model(
+              record,
+              start_id,
+              turns = turns,
+              turns_entry = hist_v2_turns_entry_for(NULL, turns),
+              prompt_source = start_id
+            )
+            captured <- private$capture_values(captured, start_id)
+            hist_v2_check_serializable(captured)
           },
           error = identity
         )
@@ -787,19 +695,18 @@ HistoryOwnerV2 <- R6::R6Class(
         }
       }
 
-      input_message <- new_v2_stored_message(
+      input_message <- new_hist_v2_stored_message(
         role = "user",
         segments = list(list(content = text, content_type = "markdown")),
         attachments = attachments
       )
-      record <- v2_open_exchange(record, input = input_message)
+      record <- hist_v2_open_exchange(record, input = input_message)
       first <- capture_start
       if (!first) {
         record <- tryCatch(
           {
             captured <- private$capture_values(record, record@active_leaf)
-            v2_detach_record(captured)
-            captured
+            hist_v2_check_serializable(captured)
           },
           error = function(e) {
             capture_error <<- e
@@ -807,41 +714,24 @@ HistoryOwnerV2 <- R6::R6Class(
           }
         )
       }
-      snapshot <- v2_detach_record(record)
+      snapshot <- hist_v2_detach_record(record)
 
       admission_turns <- length(get_turns_recorded(private$client))
       self$record <- record
       private$invalidate_metadata()
-      private$pending_node_id <- record@active_leaf
+      private$phases$responding <- record@active_leaf
       private$pending_ui <- NULL
       private$revoke_stream()
       private$pending_input_source <- source
       private$admission_client <- private$client
       private$admission_turns <- admission_turns
       on_commit()
-      private$store$put(self$partition, snapshot)
-      private$published()
-      # Python announces a newly created conversation as soon as it is
-      # stored (`accepted_input`: `persist_record_locked()` then
-      # `if created: send_history_update()`), so a reload during the first
-      # response can already reopen it. A failed `put()` throws above, before
-      # this line: the terminal capture's `send_navigation_update()` announces
-      # the id once the store accepts a write again.
+      private$put_record(record, snapshot)
+      # A reload during the first response can reopen the saved conversation.
+      # If admission's write failed, the terminal path can announce it later.
       if (created) {
-        # Best-effort: the announcement reads the store's list(), and a
-        # failure there must not misreport a save that succeeded (the
-        # terminal capture announces the id anyway). In url restore mode
-        # the announcement sends `history_navigate` before it reads
-        # `list()`, so the address bar can already name the new
-        # conversation when a failed `list()` leaves the client's history
-        # store stale; the terminal capture re-announces and self-heals.
-        # Reordering the two sends is url-mode navigation semantics, which
-        # are out of scope here.
-        tryCatch(
-          private$send_navigation_update(),
-          error = function(e) {
-            rlang::warn("Could not announce the new conversation", parent = e)
-          }
+        private$send_navigation_update(
+          "Could not announce the new conversation"
         )
       }
       if (!is.null(capture_error)) {
@@ -910,11 +800,11 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Publish only a complete terminal frame; content can survive a failed capture.
-    on_response = function(ownership, slash_messages = NULL) {
-      if (self$is_replaying) {
+    on_response = function(ownership, input_display = FALSE) {
+      if (private$in_phase("replaying")) {
         return(invisible())
       }
-      node_id <- private$pending_node_id
+      node_id <- private$phases$responding
       if (is.null(node_id) || is.null(self$record)) {
         # Nothing admitted is awaiting this response: replayed or stale
         # completions must not manufacture exchanges or reopen a completed
@@ -923,7 +813,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       node <- self$record@nodes[[node_id]]
       if (is.null(node) || !identical(node@status, "pending")) {
-        private$pending_node_id <- NULL
+        private$phases$responding <- NULL
         return(invisible())
       }
       private$conclude_exchange(
@@ -932,29 +822,27 @@ HistoryOwnerV2 <- R6::R6Class(
         NULL,
         ownership$client,
         ownership$display_parent_turns,
-        slash_messages,
+        input_display,
         ownership
       )
     },
 
-    # A provider or handler failure is an accepted exchange: it records the
-    # same terminal model-only capture as a success, with the user's input as
-    # its only display and one projected error. `error` names the phase
-    # (`V2_ERROR_*`; any other text projects to the generic message). Without
-    # an `ownership` the failure came from the handler or the staged starter
-    # and the live client is the one that ran.
+    # A provider or handler failure does not undo admission. Capture the
+    # terminal model state and record the input and a safe error message.
+    # `error` names the phase (`HIST_V2_ERROR_*`); other text maps to the
+    # generic message. Without a stream association, use the live client.
     on_response_error = function(
-      error = V2_ERROR_GENERIC,
-      slash_messages = NULL,
+      error = HIST_V2_ERROR_GENERIC,
+      input_display = FALSE,
       ownership = NULL
     ) {
-      node_id <- private$pending_node_id
+      node_id <- private$phases$responding
       if (is.null(node_id) || is.null(self$record)) {
         return(invisible())
       }
       node <- self$record@nodes[[node_id]]
       if (is.null(node) || !identical(node@status, "pending")) {
-        private$pending_node_id <- NULL
+        private$phases$responding <- NULL
         return(invisible())
       }
       client <- if (is.null(ownership)) private$client else ownership$client
@@ -968,7 +856,7 @@ HistoryOwnerV2 <- R6::R6Class(
         } else {
           ownership$display_parent_turns
         },
-        slash_messages,
+        input_display,
         ownership
       )
     },
@@ -977,7 +865,7 @@ HistoryOwnerV2 <- R6::R6Class(
       identity <- private$stream_identity
       if (
         is.null(identity) ||
-          is.null(private$pending_node_id) ||
+          !private$in_phase("responding") ||
           !identical(private$pending_input_source, "slash")
       ) {
         return(FALSE)
@@ -988,7 +876,7 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     bind_stream = function(client, source = "input") {
-      node_id <- private$pending_node_id
+      node_id <- private$phases$responding
       if (
         is.null(node_id) ||
           !identical(client, private$client) ||
@@ -999,31 +887,10 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       identity <- new.env(parent = emptyenv())
       private$stream_identity <- identity
-      # A slash handler that displayed messages and then claims a stream for
-      # its reply hands those messages (after the echoed command) to the
-      # claimed exchange as out-of-band UI: the stream's terminal capture
-      # derives its display from model turns and would otherwise drop them.
-      display <- private$slash_display
-      if (
-        identical(source, "slash") &&
-          !is.null(display) &&
-          display$current() &&
-          length(display$messages) > 1L
-      ) {
-        private$pending_ui <- list(
-          record_id = self$record@id,
-          node_id = node_id,
-          messages = display$messages[-1L]
-        )
-      }
       current <- function() {
-        identical(private$pending_node_id, node_id) &&
+        identical(private$phases$responding, node_id) &&
           identical(private$stream_identity, identity) &&
-          identical(
-            resolve_history_owner(private$session, private$chat_id),
-            self
-          ) &&
-          !private$session$isClosed()
+          private$still_attached()
       }
       list(
         client = client,
@@ -1040,20 +907,20 @@ HistoryOwnerV2 <- R6::R6Class(
           }
         },
         # The first stream item separates a stream the provider rejected
-        # outright (`V2_ERROR_STREAM_START`) from one that failed after
-        # delivering content (`V2_ERROR_STREAM_TERMINAL`). `open` cannot:
+        # outright (`HIST_V2_ERROR_STREAM_START`) from one that failed after
+        # delivering content (`HIST_V2_ERROR_STREAM_TERMINAL`). `open` cannot:
         # the display stream is opened before the provider is first read.
         note_chunk = function() identity$chunked <- TRUE,
         streamed = function() isTRUE(identity$chunked),
         finish = function() {
           # Called by the terminal response path, after capture/publication
-          # has run. Stop, teardown and later admissions revoke this receipt.
+          # has run. Stop, detachment, and later admissions revoke it.
           swap <- identity$swap
           identity$swap <- NULL
           if (!current()) {
             return(invisible())
           }
-          private$pending_node_id <- NULL
+          private$phases$responding <- NULL
           if (!is.null(swap)) {
             tryCatch(swap(), error = function(e) {
               notify_error("Could not replace chat client", e)
@@ -1066,29 +933,22 @@ HistoryOwnerV2 <- R6::R6Class(
 
     dispatch_slash = function(invoke) {
       record_id <- self$record@id
-      node_id <- private$pending_node_id
+      node_id <- private$phases$responding
       # A synchronous handler can replace the live client without replacing
       # the admitted dispatch. A claimed stream still binds its own client.
       current <- function() {
         !is.null(self$record) &&
           identical(self$record@id, record_id) &&
-          identical(private$pending_node_id, node_id) &&
+          identical(private$phases$responding, node_id) &&
           identical(private$pending_input_source, "slash") &&
-          identical(
-            resolve_history_owner(private$session, private$chat_id),
-            self
-          ) &&
-          !private$session$isClosed()
+          private$still_attached()
       }
-      input <- self$record@nodes[[node_id]]@input
-      display <- new.env(parent = emptyenv())
-      display$identity <- new.env(parent = emptyenv())
-      display$current <- current
-      display$messages <- list(new_v2_captured_message("user", input@segments))
-      # Capture display messages only within the synchronous handler call.
-      previous <- private$slash_display
-      private$slash_display <- display
-      outcome <- tryCatch(invoke(), finally = private$slash_display <- previous)
+      scope <- new.env(parent = emptyenv())
+      scope$identity <- new.env(parent = emptyenv())
+      scope$current <- current
+      previous <- private$slash_scope
+      private$slash_scope <- scope
+      outcome <- tryCatch(invoke(), finally = private$slash_scope <- previous)
       if (!current()) {
         return(outcome$error)
       }
@@ -1100,23 +960,32 @@ HistoryOwnerV2 <- R6::R6Class(
             content <- sanitized_chat_error(error)
             private$end_open_stream(content)
             self$on_response_error(
-              V2_ERROR_GENERIC,
-              slash_messages = if (is.null(private$stream_identity)) {
-                display$messages
-              }
+              HIST_V2_ERROR_GENERIC,
+              input_display = is.null(private$stream_identity)
             )
-          } else if (
-            !isTRUE(display$deferred) &&
-              !inherits(result, "coro_generator_instance") &&
-              (!promises::is.promising(result) ||
-                identical(
+          } else if (is.null(private$stream_identity)) {
+            deferred <- isTRUE(scope$deferred) ||
+              inherits(result, "coro_generator_instance") ||
+              (promises::is.promising(result) &&
+                !identical(
                   attr(result, "shinychat_slash_display"),
-                  display$identity
+                  scope$identity
                 ))
-          ) {
-            ownership <- self$bind_stream(private$client, source = "slash")
-            if (!is.null(ownership)) {
-              self$on_response(ownership, slash_messages = display$messages)
+            if (!deferred) {
+              ownership <- self$bind_stream(private$client, source = "slash")
+              if (!is.null(ownership)) {
+                self$on_response(ownership, input_display = TRUE)
+              }
+            } else if (!is.null(scope$pending_prefix)) {
+              # No producer claimed these appends before handler return.
+              # A later native claim sees only the generic pending prefix.
+              private$pending_ui <- if (scope$pending_prefix > 0L) {
+                pending <- private$pending_ui
+                pending$messages <- pending$messages[seq_len(
+                  scope$pending_prefix
+                )]
+                pending
+              }
             }
           }
         },
@@ -1125,104 +994,67 @@ HistoryOwnerV2 <- R6::R6Class(
       error
     },
 
-    append_slash_display = function(response, role, icon) {
-      display <- private$slash_display
-      if (
-        is.null(display) ||
-          !display$current() ||
-          !is.null(private$stream_identity)
-      ) {
+    # --- Programmatic display and streams ----------------------------------
+
+    # The caller has already checked the display reservation. NULL leaves the
+    # append to the ordinary stream path, which also reports conversion errors
+    # for generic display. Inside a slash handler, emission errors propagate
+    # synchronously to the handler instead.
+    append_ui = function(response, role, icon) {
+      kind <- private$ui_append_kind()
+      if (is.null(kind)) {
         return(NULL)
       }
+      slash <- identical(kind, "slash")
+      scope <- private$slash_scope
       if (
         inherits(response, "coro_generator_instance") ||
           promises::is.promising(response)
       ) {
-        display$deferred <- TRUE
+        if (slash) {
+          scope$deferred <- TRUE
+        }
         return(NULL)
       }
-      captured <- private$emit_complete_message(response, role, icon)
-      display$messages <- c(display$messages, list(captured))
+      captured <- if (slash) {
+        private$emit_complete_message(response, role, icon)
+      } else {
+        tryCatch(
+          private$emit_complete_message(response, role, icon),
+          error = function(e) NULL
+        )
+      }
+      if (is.null(captured)) {
+        return(NULL)
+      }
+      if (identical(kind, "inputless")) {
+        # The message is already displayed; a save failure does not reject it.
+        tryCatch(
+          private$record_inputless_ui(captured),
+          error = function(e) notify_error("Could not save conversation", e)
+        )
+      } else if (
+        !slash || (scope$current() && is.null(private$stream_identity))
+      ) {
+        node_id <- private$phases$responding
+        if (slash && is.null(scope$pending_prefix)) {
+          scope$pending_prefix <- length(private$pending_ui_for(node_id))
+        }
+        private$buffer_pending_ui(node_id, captured)
+      }
       result <- private$completed_append(response)
-      # Preserve append()'s promise return without treating completed display as model work.
-      attr(result, "shinychat_slash_display") <- display$identity
+      if (slash) {
+        # The append promise is not evidence of deferred handler work.
+        attr(result, "shinychat_slash_display") <- scope$identity
+      }
       result
-    },
-
-    # Capture-only entry point for a complete message the app appends to a
-    # chat whose ordinary exchange is open but whose reply has not started
-    # streaming (a side-channel notice). It displays the message and holds it
-    # in memory as the exchange's out-of-band UI; `capture_terminal_model()`
-    # places it between the accepted input and the reply. It is not an
-    # ownership receipt: it never binds a stream, reserves the display, or
-    # touches the exchange's status, checkpoint, or stored record, and
-    # `NULL` hands any other append (a stream, a promise, or no open exchange)
-    # to the ordinary `chat_append_stream()` path. The caller has already
-    # checked that no stream holds the display.
-    append_pending_ui = function(response, role, icon) {
-      if (
-        !private$accepts_pending_ui() ||
-          inherits(response, "coro_generator_instance") ||
-          promises::is.promising(response)
-      ) {
-        return(NULL)
-      }
-      # Content the live conversion rejects is left to the ordinary append,
-      # which reports it the way every other failed append is reported.
-      captured <- tryCatch(
-        private$emit_complete_message(response, role, icon),
-        error = function(e) NULL
-      )
-      if (is.null(captured)) {
-        return(NULL)
-      }
-      node_id <- private$pending_node_id
-      private$pending_ui <- list(
-        record_id = self$record@id,
-        node_id = node_id,
-        messages = c(private$pending_ui_for(node_id), list(captured))
-      )
-      private$completed_append(response)
-    },
-
-    # Capture-only entry point for a complete message appended while no
-    # exchange is open: standalone UI, or UI after a response concluded. It
-    # displays the message and records it as a real inputless position (the
-    # fresh record's root, else an inputless child of the selected leaf)
-    # without ever becoming accepted input. An assistant message captures the
-    # live model context and settles like a response; a programmatic user
-    # message is generic UI that adds no model turn and inherits state. `NULL`
-    # hands any other append (a stream, a promise, an open exchange, or a view
-    # that must not record) to the ordinary display-only path.
-    append_inputless_ui = function(response, role, icon) {
-      if (
-        !private$accepts_inputless_ui() ||
-          inherits(response, "coro_generator_instance") ||
-          promises::is.promising(response)
-      ) {
-        return(NULL)
-      }
-      captured <- tryCatch(
-        private$emit_complete_message(response, role, icon),
-        error = function(e) NULL
-      )
-      if (is.null(captured)) {
-        return(NULL)
-      }
-      # The message is already displayed; a save failure is reported, never
-      # raised into the app's append.
-      tryCatch(
-        private$record_inputless_ui(captured),
-        error = function(e) notify_error("Could not save conversation", e)
-      )
-      private$completed_append(response)
     },
 
     # Association for a stream appended outside any exchange's own response
     # (an app's `chat_append()` of a generator or promise). The stream is
     # standalone UI, associated with the position it occupies, and nothing it
     # displays is stored until it ends: a chunk never writes the store, and
-    # the node a non-root stream opens persists only as an unresolved marker
+    # the node a non-root stream opens persists only as a pending node
     # with no messages. Returns `NULL` when the append must stay display-only
     # (a view that must not record, or the window after an exchange's reply
     # has streamed); otherwise a handle with `update(delta)`, `note_chunk()`
@@ -1231,13 +1063,13 @@ HistoryOwnerV2 <- R6::R6Class(
     # the display reservation, which `chat_append_stream()` owns.
     #
     # - Into an open exchange before its reply streams, the finished message is
-    #   out-of-band UI for that exchange (as `append_pending_ui()`) and never
+    #   out-of-band UI for that exchange (as `append_ui()`) and never
     #   concludes it.
     # - With no exchange open, it occupies an inputless position: the fresh
-    #   record's root (not published while it streams, as in Python) or a
-    #   pending child of the selected leaf.
+    #   record's root (unpublished while streaming) or a pending child of
+    #   the selected node.
     begin_ui_stream = function(role, start = NULL) {
-      kind <- private$ui_stream_kind()
+      kind <- private$ui_append_kind(stream = TRUE)
       if (is.null(kind)) {
         return(NULL)
       }
@@ -1272,27 +1104,29 @@ HistoryOwnerV2 <- R6::R6Class(
 
     has_live_slash = function() {
       identical(private$pending_input_source, "slash") &&
-        !is.null(private$pending_node_id)
+        private$in_phase("responding")
     },
 
-    # Divergence from Python: R models cancellation as record state -- the
-    # open stream ends (`end_open_stream()`) and the stream identity is
-    # revoked (`revoke_stream()`) -- instead of propagating a
-    # `CancelledError`; there is no cancellation exception to pass through.
+    # Stop ends the display and revokes the receipt. The exchange remains
+    # pending, so a late producer result cannot establish a checkpoint.
     cancel_stream = function() {
       private$end_open_stream()
       private$revoke_stream()
-      private$pending_node_id <- NULL
+      private$phases$responding <- NULL
       invisible()
     },
 
-    cancel = function() {
-      private$restore_operation <- NULL
-      private$ui_stream <- NULL
+    # Revoke stream state and unregister the owner. The detachment function
+    # returned by `hist_v2_attach_owner()` also removes the Shiny observers
+    # and hooks. Detachment does not stop background provider work.
+    detach = function() {
+      private$phases$restoring_values <- NULL
+      private$phases$ui_streaming <- NULL
       private$revoke_stream()
-      if (
-        identical(resolve_history_owner(private$session, private$chat_id), self)
-      ) {
+      # Session end clears the registration even when the session is closed.
+      registered <- private$still_attached(allow_closed = TRUE)
+      private$detached <- TRUE
+      if (registered) {
         set_session_chat_bookmark_info(
           private$session,
           history_owner_key(private$chat_id),
@@ -1304,20 +1138,19 @@ HistoryOwnerV2 <- R6::R6Class(
   ),
   private = list(
     chat_id = NULL,
+    detached = FALSE,
     client = NULL,
-    # A synced swap carries lineage forward; only restore or capture starts it.
+    # Whether the live model is synchronized with the selected record
+    # position, independent of owner attachment. Swapping in a synchronized
+    # client preserves this flag; it does not establish synchronization.
     model_attached = FALSE,
     store = NULL,
     session = NULL,
     max_store_bytes = NULL,
-    evict_hook = NULL,
     metadata_revision = NULL,
     title_option = NULL,
     restore_mode = NULL,
-    awaiting_initial_decision = FALSE,
     settled_hook = NULL,
-    settled_initial = NULL,
-    settled_delivered = FALSE,
     lossy_import_warned = character(0),
 
     # Out-of-band UI held for the open exchange, never part of a stored
@@ -1325,17 +1158,32 @@ HistoryOwnerV2 <- R6::R6Class(
     # admission and cleared when the exchange concludes.
     pending_ui = NULL,
 
-    # The standalone UI stream being displayed, if any: the position it
-    # occupies and its working message (never part of a stored snapshot).
-    # Separate from `stream_identity`, which belongs to an exchange's reply.
-    ui_stream = NULL,
+    # Active owner phases; the empty set is idle. Several can coexist:
+    # replay can queue a values restore, an edit can admit a response before
+    # leaving staging, and a UI stream can occupy an open exchange.
+    # The restoring_values, staging, responding, and ui_streaming entries
+    # carry the restore operation, admission token, open node ID, and
+    # standalone stream state, respectively. The ExtendedTask is separate.
+    phases = list(),
+
+    in_phase = function(phase) !is.null(private$phases[[phase]]),
+
+    idle = function(except = character()) {
+      all(names(private$phases) %in% except)
+    },
+
+    still_attached = function(allow_closed = FALSE) {
+      !private$detached &&
+        (allow_closed || !private$session$isClosed()) &&
+        identical(resolve_history_owner(private$session, private$chat_id), self)
+    },
 
     pending_ui_current = function() {
       pending <- private$pending_ui
       !is.null(pending) &&
         !is.null(self$record) &&
         identical(pending$record_id, self$record@id) &&
-        identical(pending$node_id, private$pending_node_id)
+        identical(pending$node_id, private$phases$responding)
     },
 
     pending_ui_for = function(node_id) {
@@ -1347,14 +1195,22 @@ HistoryOwnerV2 <- R6::R6Class(
       }
     },
 
+    buffer_pending_ui = function(node_id, message) {
+      private$pending_ui <- list(
+        record_id = self$record@id,
+        node_id = node_id,
+        messages = c(private$pending_ui_for(node_id), list(message))
+      )
+    },
+
     # The reply has not started streaming: the exchange is open and either no
     # stream is bound to it or the bound one has not opened the display. A
     # stream that has opened and then finished holds the exchange only until
     # its terminal capture, so it no longer admits UI either.
     accepts_pending_ui = function() {
-      node_id <- private$pending_node_id
+      node_id <- private$phases$responding
       if (
-        self$is_replaying ||
+        private$in_phase("replaying") ||
           is.null(node_id) ||
           is.null(self$record) ||
           private$session$isClosed()
@@ -1368,21 +1224,18 @@ HistoryOwnerV2 <- R6::R6Class(
         (is.null(identity) || !isTRUE(identity$started))
     },
 
-    # No exchange is open and the view may record: standalone UI is retained
-    # as an inputless position. Everything else is display-only (Python's
-    # `continuation_allowed`, stricter here because R also needs the selected
-    # leaf's model context to be a usable checkpoint). A finished `candidate`
-    # leaf still awaits settlement and is invalidated by the move; an
-    # unfinished, invalid or not-sent leaf is never a parent.
+    # Standalone UI can open an inputless position only when no exchange is
+    # open and, when a record exists, the selected node can serve as its
+    # parent. A completed node may be a checkpoint or a candidate still
+    # waiting for app capture (the move invalidates the latter). Unfinished,
+    # invalid, and not-sent nodes cannot be parents. These leaf checks, not
+    # the UI stream marker or the ExtendedTask, determine parent eligibility.
     accepts_inputless_ui = function() {
       if (
-        self$is_replaying ||
-          !self$ready() ||
-          !is.null(private$pending_node_id) ||
+        !self$ready() ||
+          !private$idle(except = c("settling", "ui_streaming")) ||
           !private$source_writable() ||
           !is.null(private$restriction) ||
-          !is.null(private$restore_operation) ||
-          private$editing ||
           private$session$isClosed()
       ) {
         return(FALSE)
@@ -1394,11 +1247,11 @@ HistoryOwnerV2 <- R6::R6Class(
       leaf <- record@nodes[[record@active_leaf]]
       !identical(leaf@status, "pending") &&
         leaf@checkpoint %in% c("valid", "candidate") &&
-        !v2_node_not_sent(leaf)
+        !hist_v2_node_not_sent(leaf)
     },
 
     # Write one completed standalone message as a durable inputless position:
-    # open it (a new record's root, else a child of the selected leaf), retain
+    # open it (a new record's root, else a child of the selected node), retain
     # the message, capture role-specific state, persist, then publish
     # navigation and the bookmark for the position the UI actually occupies.
     record_inputless_ui = function(message) {
@@ -1414,25 +1267,25 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # The inputless position the next standalone UI occupies: a new record's
-    # root, else a pending child of the selected leaf. Returns the record and
+    # root, else a pending child of the selected node. Returns the record and
     # the node without storing either, so a failure leaves nothing behind.
     open_inputless_position = function() {
       record <- self$record
       if (is.null(record)) {
-        record <- new_v2_record(
-          title = V2_PLACEHOLDER_TITLE,
+        record <- new_hist_v2_record(
+          title = HIST_V2_PLACEHOLDER_TITLE,
           client_info = get_client_info(private$client)
         )
-        node_id <- v2_root_id(record)
+        node_id <- hist_v2_root_id(record)
       } else {
         # A finished candidate predecessor never gets its settlement: the
-        # selected leaf moves off it, and `settle_response()` only settles a
+        # selected node moves off it, and `settle_response()` only settles a
         # candidate.
         previous <- record@active_leaf
         if (identical(record@nodes[[previous]]@checkpoint, "candidate")) {
           record@nodes[[previous]]@checkpoint <- "invalid"
         }
-        record <- v2_open_inputless_exchange(record)
+        record <- hist_v2_open_inputless_exchange(record)
         node_id <- record@active_leaf
       }
       list(record = record, node_id = node_id)
@@ -1453,79 +1306,31 @@ HistoryOwnerV2 <- R6::R6Class(
       status,
       error
     ) {
-      assistant <- identical(role, "assistant")
-      node <- record@nodes[[node_id]]
-      node@messages <- c(node@messages, messages)
-      record@nodes[[node_id]] <- node
-      record <- v2_finish_exchange(record, node_id, status, error)
-      record@nodes[[node_id]]@checkpoint <- "valid"
-      record@updated_at <- utcnow_iso()
-
-      capture_error <- NULL
-      settle <- FALSE
-      if (assistant) {
-        frame <- tryCatch(
-          {
-            captured <- private$capture_inputless_model(record, node_id)
-            v2_detach_record(captured)
-            captured
-          },
-          error = identity
-        )
-        if (inherits(frame, "error")) {
-          # The display is retained, but nothing restorable was captured.
-          capture_error <- frame
-          record@nodes[[node_id]]@checkpoint <- "invalid"
-        } else {
-          record <- frame
-          settle <- length(private$save_callbacks) > 0L
-          if (settle) {
-            record@nodes[[node_id]]@checkpoint <- "candidate"
+      private$conclude_position(
+        node_id,
+        status,
+        error,
+        messages = c(record@nodes[[node_id]]@messages, messages),
+        capture = if (identical(role, "assistant")) {
+          function(record) {
+            private$capture_model(record, node_id, pin_turn_dependents = FALSE)
           }
-        }
-        if (!settle) {
-          record@response_count <- record@response_count + 1L
-        }
-      }
-      self$record <- record
-      if (assistant) {
-        private$model_attached <- is.null(capture_error)
-      }
-      if (settle) {
-        private$schedule_settlement(node_id, record@id, request_flush = TRUE)
-      }
-      tryCatch(
-        private$send_metadata(),
-        error = function(e) {
-          rlang::warn("Could not describe the appended message", parent = e)
-        }
+        },
+        record = record
       )
-      private$persist()
-      tryCatch(
-        private$send_navigation_update(),
-        error = function(e) {
-          rlang::warn("Could not announce the appended message", parent = e)
-        }
-      )
-      if (identical(record@nodes[[node_id]]@checkpoint, "valid")) {
-        private$mint_bookmark()
-      }
-      if (!is.null(capture_error)) {
-        notify_error(
-          "Could not capture conversation state for the appended message",
-          capture_error
-        )
-      }
-      invisible()
     },
 
-    # Where a stream that no exchange owns would be captured: into the open
-    # exchange before its reply streams, or as an inputless position. `NULL`
-    # keeps it display-only. A slash handler's own appends are shown, not
-    # captured, here.
-    ui_stream_kind = function() {
-      if (!is.null(private$slash_display)) {
-        return(NULL)
+    ui_append_kind = function(stream = FALSE) {
+      scope <- private$slash_scope
+      if (!is.null(scope)) {
+        # Unowned streams in any slash scope are display-only, even if the
+        # scope is stale or already bound and complete appends can fall through.
+        if (stream) {
+          return(NULL)
+        }
+        if (scope$current() && is.null(private$stream_identity)) {
+          return("slash")
+        }
       }
       if (private$accepts_pending_ui()) {
         return("pending")
@@ -1536,16 +1341,15 @@ HistoryOwnerV2 <- R6::R6Class(
       NULL
     },
 
-    # Associate `state` with its position. An inputless stream opens its node
-    # now: a non-root child is persisted as an unresolved marker (a pending
-    # node never carries messages), a fresh root is only held in memory and
-    # blocks input until it concludes. A failed marker write is reported and
-    # the stream goes on; the terminal write retries it.
+    # Open the node for an inputless stream before displaying its content.
+    # Persist a non-root node as pending, without messages. Keep a fresh root
+    # in memory and block input until the stream ends. If the pending write
+    # fails, report it but let the stream continue to its terminal write.
     open_ui_stream = function(state) {
       if (identical(state$kind, "pending")) {
         state$record_id <- self$record@id
-        state$node_id <- private$pending_node_id
-        private$ui_stream <- state
+        state$node_id <- private$phases$responding
+        private$phases$ui_streaming <- state
         return(TRUE)
       }
       opened <- private$open_inputless_position()
@@ -1558,10 +1362,10 @@ HistoryOwnerV2 <- R6::R6Class(
       self$record <- record
       state$record_id <- record@id
       state$node_id <- node_id
-      private$ui_stream <- state
+      private$phases$ui_streaming <- state
       if (persist_marker) {
         tryCatch(
-          private$persist(),
+          private$put_record(),
           error = function(e) {
             shiny::withReactiveDomain(
               private$session,
@@ -1610,15 +1414,14 @@ HistoryOwnerV2 <- R6::R6Class(
     # The working message as stored, or `NULL` when the stream displayed
     # nothing that could be restored.
     ui_stream_message = function(state) {
-      shown <- vapply(
+      shown <- map_lgl(
         state$segments,
-        function(seg) "type" %in% names(seg) || nzchar(seg$content),
-        logical(1)
+        function(seg) "type" %in% names(seg) || nzchar(seg$content)
       )
       if (!any(shown)) {
         return(NULL)
       }
-      new_v2_captured_message(
+      new_hist_v2_captured_message(
         state$role,
         segments_with_html_deps(state$segments, state$deps),
         icon = state$icon
@@ -1634,13 +1437,9 @@ HistoryOwnerV2 <- R6::R6Class(
       if (
         is.null(record) ||
           !identical(record@id, state$record_id) ||
-          self$is_replaying ||
-          private$session$isClosed() ||
-          !private$source_writable() ||
-          !identical(
-            resolve_history_owner(private$session, private$chat_id),
-            self
-          )
+          private$in_phase("replaying") ||
+          !private$still_attached() ||
+          !private$source_writable()
       ) {
         return(FALSE)
       }
@@ -1649,10 +1448,10 @@ HistoryOwnerV2 <- R6::R6Class(
         return(FALSE)
       }
       if (identical(state$kind, "pending")) {
-        identical(private$pending_node_id, state$node_id)
+        identical(private$phases$responding, state$node_id)
       } else {
         identical(record@active_leaf, state$node_id) &&
-          is.null(private$pending_node_id)
+          !private$in_phase("responding")
       }
     },
 
@@ -1666,8 +1465,8 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       state$done <- TRUE
       on.exit(
-        if (identical(private$ui_stream, state)) {
-          private$ui_stream <- NULL
+        if (identical(private$phases$ui_streaming, state)) {
+          private$phases$ui_streaming <- NULL
         }
       )
       if (!private$ui_stream_current(state)) {
@@ -1675,19 +1474,16 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       message <- private$ui_stream_message(state)
       error <- if (identical(status, "error")) {
-        if (state$chunked) V2_ERROR_STREAM_TERMINAL else V2_ERROR_STREAM_START
+        if (state$chunked) {
+          HIST_V2_ERROR_STREAM_TERMINAL
+        } else {
+          HIST_V2_ERROR_STREAM_START
+        }
       }
       tryCatch(
         if (identical(state$kind, "pending")) {
           if (!is.null(message)) {
-            private$pending_ui <- list(
-              record_id = state$record_id,
-              node_id = state$node_id,
-              messages = c(
-                private$pending_ui_for(state$node_id),
-                list(message)
-              )
-            )
+            private$buffer_pending_ui(state$node_id, message)
           }
         } else {
           private$settle_inputless_position(
@@ -1709,32 +1505,6 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Model-only capture for an inputless assistant position: the live
-    # context against the parent's recorded one (an exact-prefix delta, empty
-    # when the UI added no turns; a snapshot at the root or after an invalid
-    # parent) and the live system prompt.
-    capture_inputless_model = function(record, node_id) {
-      parent_id <- record@nodes[[node_id]]@parent_id
-      turns <- as.list(get_turns_recorded(private$client))
-      baseline <- if (
-        !is.null(parent_id) &&
-          identical(record@nodes[[parent_id]]@checkpoint, "valid")
-      ) {
-        v2_recorded_turns_baseline(record, parent_id)
-      }
-      record <- v2_set_state_entry(
-        record,
-        node_id,
-        v2_turns_entry_for(baseline, turns)
-      )
-      private$capture_prompt(
-        record,
-        node_id,
-        parent_id %||% node_id,
-        private$client
-      )
-    },
-
     # Display one complete message and return its stored form, with the HTML
     # dependencies it collected on the first string segment.
     emit_complete_message = function(response, role, icon) {
@@ -1745,7 +1515,7 @@ HistoryOwnerV2 <- R6::R6Class(
         icon = icon,
         session = private$session
       )
-      new_v2_captured_message(
+      new_hist_v2_captured_message(
         msg$role,
         segments_with_html_deps(msg$segments, attr(msg, "html_deps")),
         icon = msg$icon
@@ -1762,36 +1532,16 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
+    # --- Conversation transitions and app callbacks ------------------------
+
+    # Readiness is an admission check, not a lifecycle or navigation gate.
     check_lifecycle = function() {
       if (
-        self$is_replaying ||
-          private$editing ||
-          private$settlement_pending ||
-          !is.null(private$restore_operation) ||
-          !is.null(private$pending_node_id) ||
-          !is.null(private$ui_stream) ||
+        !private$idle(except = "initializing") ||
           (!is.null(private$response_busy) && private$response_busy())
       ) {
-        v2_reject_transition("unavailable")
+        hist_v2_reject_transition("unavailable")
       }
-    },
-
-    # Deliver the latched initial settled report exactly once: it
-    # stays latched while no hook is registered -- the hook is usually set
-    # after the boot, by `chat_server()` -- and the first registered hook
-    # to find it pending receives it. Only a delivered report (to a real
-    # hook) marks it done.
-    deliver_settled_initial = function() {
-      if (
-        private$settled_delivered ||
-          is.null(private$settled_initial) ||
-          is.null(private$settled_hook)
-      ) {
-        return(invisible())
-      }
-      private$settled_delivered <- TRUE
-      private$notify_settled(private$settled_initial)
-      invisible()
     },
 
     notify_settled = function(restored) {
@@ -1823,7 +1573,7 @@ HistoryOwnerV2 <- R6::R6Class(
         {
           result <- private$capture_live_model(record)
           if (!identical(result, record)) {
-            list(record = result, snapshot = v2_detach_record(result))
+            list(record = result, snapshot = hist_v2_detach_record(result))
           }
         },
         error = on_capture_error
@@ -1831,9 +1581,8 @@ HistoryOwnerV2 <- R6::R6Class(
       if (is.null(captured)) {
         return(invisible(FALSE))
       }
-      private$store$put(self$partition, captured$snapshot)
+      private$put_record(captured$record, captured$snapshot)
       self$record <- captured$record
-      private$published()
       invisible(TRUE)
     },
 
@@ -1847,11 +1596,12 @@ HistoryOwnerV2 <- R6::R6Class(
       chat_set_greeting(private$chat_id, NULL, session = private$session)
       self$record <- NULL
       private$model_attached <- FALSE
+      private$isolated <- FALSE
       private$restriction <- NULL
       # A queued restore belongs to the conversation being left; without this
       # it would still look current and apply that record's values to the new
       # one.
-      private$restore_operation <- NULL
+      private$phases$restoring_values <- NULL
       # Bookmark mode's address-bar table: an intentional New chat or
       # delete of the active record clears the query and reloads, so the
       # browser lets go of the old bookmark entirely; a failed-restore
@@ -1861,29 +1611,29 @@ HistoryOwnerV2 <- R6::R6Class(
         private$send_navigate(NULL, NULL, reload = !failed_restore)
       }
       private$send_navigation_update()
-      # Every reset to the empty chat reports settled(FALSE). During
-      # the initial decision `settled_initial` is still NULL, so a reset
-      # there is part of that decision and does not report twice.
-      if (!is.null(private$settled_initial)) {
+      # An initial restore failure reports once from finish_initial_decision().
+      if (!private$in_phase("initializing")) {
         private$notify_settled(FALSE)
       }
       invisible()
     },
 
     write_title = function(id, title, source) {
-      raw <- private$read_raw(id)
-      if (is.null(raw) || (source != "user" && !is.null(raw$title_source))) {
+      record <- private$get_record(id)
+      if (
+        is.null(record) || (source != "user" && !is.null(record@title_source))
+      ) {
         return(invisible())
       }
-      if (private$source_isolated_record(id, raw)) {
+      if (private$source_isolated_record(record)) {
         if (identical(source, "user")) {
-          v2_reject_transition("read_only")
+          hist_v2_reject_transition("read_only")
         }
         return(invisible())
       }
-      raw$title <- title
-      raw$title_source <- source
-      private$store$put(self$partition, raw)
+      record@title <- title
+      record@title_source <- source
+      private$put_record(record, title_only = TRUE)
       if (!is.null(self$record) && identical(self$record@id, id)) {
         self$record@title <- title
         self$record@title_source <- source
@@ -1896,19 +1646,18 @@ HistoryOwnerV2 <- R6::R6Class(
       if (is.null(option) || !is.null(record@title_source)) {
         return(invisible())
       }
-      valid_responses <- vapply(
+      valid_responses <- map_lgl(
         record@nodes,
         function(node) {
           !is.null(node@input) &&
             node@status == "ok" &&
             node@checkpoint == "valid"
-        },
-        logical(1)
+        }
       )
       if (sum(valid_responses) != 1L) {
         return(invisible())
       }
-      turns <- v2_resolve_turns(record)
+      turns <- hist_v2_resolve_turns(record)
       promise <- generate_title(
         if (is.function(option)) option,
         private$client,
@@ -1932,7 +1681,6 @@ HistoryOwnerV2 <- R6::R6Class(
     response_starter = NULL,
     response_busy = NULL,
     response_commit = NULL,
-    staged_node_id = NULL,
 
     validate_prompt = function(prompt) {
       if (!is.null(prompt) && !rlang::is_string(prompt)) {
@@ -1950,7 +1698,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
     model_turns = function(record, node_id) {
       lapply(
-        lapply(v2_resolve_turns(record, node_id), ellmer_record_from_json),
+        lapply(hist_v2_resolve_turns(record, node_id), ellmer_record_from_json),
         ellmer::contents_replay,
         tools = private$client$get_tools()
       )
@@ -1959,28 +1707,38 @@ HistoryOwnerV2 <- R6::R6Class(
     replay_display = function(record) {
       chat_clear(private$chat_id, session = private$session)
       chat_set_greeting(private$chat_id, NULL, session = private$session)
-      for (node_id in v2_path_node_ids(record)) {
+      for (node_id in hist_v2_path_node_ids(record)) {
         node <- record@nodes[[node_id]]
-        if (v2_node_not_sent(node)) {
+        if (hist_v2_node_not_sent(node)) {
           restore_history_message(
             private$chat_id,
-            v2_stored_message_to_list(node@input),
+            hist_v2_stored_message_to_list(node@input),
             session = private$session
           )
         }
         for (message in node@messages) {
           restore_history_message(
             private$chat_id,
-            v2_captured_message_to_list(message),
+            hist_v2_captured_message_to_list(message),
             session = private$session
           )
         }
       }
     },
 
+    # When recovering, resolve the target's whole prompt rather than
+    # rewinding relative to a selection whose live model is untrusted.
+    prompt_to_apply = function(record, node_id) {
+      if (private$live_model_trustworthy()) {
+        private$rewind_prompt(record, node_id)
+      } else {
+        hist_v2_resolve_system_prompt(record, node_id) %||% ""
+      }
+    },
+
     rewind_prompt = function(record, node_id) {
-      prompt <- v2_resolve_system_prompt(record, node_id)
-      if (!identical(prompt, v2_resolve_system_prompt(record))) {
+      prompt <- hist_v2_resolve_system_prompt(record, node_id)
+      if (!identical(prompt, hist_v2_resolve_system_prompt(record))) {
         prompt
       }
     },
@@ -1988,7 +1746,7 @@ HistoryOwnerV2 <- R6::R6Class(
     apply_model = function(
       record,
       node_id,
-      prompt = v2_resolve_system_prompt(record, node_id)
+      prompt = hist_v2_resolve_system_prompt(record, node_id)
     ) {
       turns <- private$model_turns(record, node_id)
       if (!is.null(prompt)) {
@@ -2000,18 +1758,19 @@ HistoryOwnerV2 <- R6::R6Class(
     admit_staged = function(node_id, on_commit) {
       record <- self$record
       if (
-        !identical(private$staged_node_id, node_id) ||
+        !identical(private$phases$staging$node_id, node_id) ||
           !identical(record@active_leaf, node_id)
       ) {
         rlang::abort("Staged exchange is not the active submission.")
       }
-      private$staged_node_id <- NULL
+      # Consume the token once; the edit stays in staging through dispatch.
+      private$phases$staging$node_id <- NULL
       parent <- record@nodes[[node_id]]@parent_id
       staged_state <- record@nodes[[node_id]]@state
       record <- private$capture_live_model(record, parent)
       # The staged exchange has no historical context to preserve.
       record@nodes[[node_id]]@state <- staged_state
-      for (id in v2_path_node_ids(record, parent)) {
+      for (id in hist_v2_path_node_ids(record, parent)) {
         if (identical(record@nodes[[id]]@checkpoint, "candidate")) {
           record@nodes[[id]]@checkpoint <- "invalid"
         }
@@ -2019,8 +1778,7 @@ HistoryOwnerV2 <- R6::R6Class(
       record <- tryCatch(
         {
           candidate <- private$capture_values(record, node_id)
-          v2_detach_record(candidate)
-          candidate
+          hist_v2_check_serializable(candidate)
         },
         error = function(e) {
           notify_error(
@@ -2031,9 +1789,9 @@ HistoryOwnerV2 <- R6::R6Class(
         }
       )
       turns <- get_turns_recorded(private$client)
-      private$persist(record)
+      private$put_record(record)
       self$record <- record
-      private$pending_node_id <- node_id
+      private$phases$responding <- node_id
       private$pending_ui <- NULL
       private$revoke_stream()
       private$pending_input_source <- "input"
@@ -2043,24 +1801,25 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     fail_staged = function(node_id, persist, restore_failed) {
-      private$staged_node_id <- NULL
-      private$pending_node_id <- NULL
+      private$phases$responding <- NULL
       # The failed attempt is final, so the metadata below must not read it
       # as a live producer when it decides whether Retry is available.
-      private$editing <- FALSE
+      private$phases$staging <- NULL
       if (restore_failed) {
         private$mark_restriction("app_restore_failed")
       }
-      record <- v2_finish_exchange(
+      record <- hist_v2_finish_exchange(
         self$record,
         node_id,
         "error",
-        V2_ERROR_NOT_SENT
+        HIST_V2_ERROR_NOT_SENT
       )
       record@nodes[[node_id]]@checkpoint <- "invalid"
       record@nodes[[node_id]]@not_sent <- TRUE
       self$record <- record
-      save_error <- if (persist) tryCatch(private$persist(), error = identity)
+      save_error <- if (persist) {
+        tryCatch(private$put_record(), error = identity)
+      }
       saved <- !inherits(save_error, "error")
       if (!saved) {
         shiny::withReactiveDomain(
@@ -2071,15 +1830,8 @@ HistoryOwnerV2 <- R6::R6Class(
           )
         )
       }
-      # `remove_loading` re-enables input (`js/src/chat/state.ts`), so it goes
-      # last, after the read-only/`preparation_failed` state the two updates
-      # below deliver. It is registered first and runs on exit so a throwing
-      # update (the navigation update reads the store's `list()`, which is
-      # often what already failed) can neither strand the locked composer
-      # nor replace the primary error the caller is about to raise.
-      # Python's replacement-failure path (`_history_controller.py`
-      # `_fail_staged_input`) sends the metadata and `history_update` and
-      # never unlocks first either.
+      # `remove_loading` re-enables input, so send it on exit, after
+      # attempting to publish the read-only and `preparation_failed` state.
       on.exit(
         send_chat_action(
           private$chat_id,
@@ -2087,107 +1839,64 @@ HistoryOwnerV2 <- R6::R6Class(
           session = private$session
         )
       )
-      # Each send is independent and best-effort: a failed navigation update
-      # must not keep the `preparation_failed` metadata from the client.
-      tryCatch(
-        private$send_navigation_update(),
-        error = function(e) {
-          rlang::warn("Could not announce the failed message", parent = e)
-        }
-      )
-      tryCatch(
-        private$send_metadata(),
-        error = function(e) {
-          rlang::warn("Could not describe the failed message", parent = e)
-        }
-      )
+      private$send_navigation_update("Could not announce the failed message")
+      private$send_metadata("Could not describe the failed message")
       saved
     },
 
-    pending_node_id = NULL,
     admission_client = NULL,
     admission_turns = 0L,
     stream_identity = NULL,
-    slash_display = NULL,
+    slash_scope = NULL,
     pending_input_source = NULL,
     save_callbacks = list(),
     restore_callbacks = list(),
-    restore_operation = NULL,
+    isolated = FALSE,
     restriction = NULL,
 
     selected_not_sent = function() {
       record <- self$record
-      !is.null(record) && v2_node_not_sent(record@nodes[[record@active_leaf]])
-    },
-
-    has_failed_row = function() {
-      record <- self$record
       !is.null(record) &&
-        any(vapply(
-          v2_path_node_ids(record),
-          function(id) identical(record@nodes[[id]]@status, "error"),
-          logical(1)
-        ))
+        hist_v2_node_not_sent(record@nodes[[record@active_leaf]])
     },
 
-    # A failed row's `retryable` depends on the producer's state and not only
-    # on the record, so the row is described again once that state settles.
-    describe_failed_rows = function() {
-      if (private$has_failed_row()) {
-        private$send_metadata()
-        private$send_navigation_update()
-      }
-      invisible()
+    live_model_trustworthy = function() {
+      !private$isolated &&
+        is.null(private$restriction) &&
+        !private$selected_not_sent()
     },
 
     # First reason wins: a later failure never replaces the reason a
     # restriction was installed for.
     mark_restriction = function(reason) {
-      stopifnot(reason %in% V2_RESTRICTION_REASONS)
+      stopifnot(reason %in% HIST_V2_RESTRICTION_REASONS)
       if (is.null(private$restriction)) {
         private$restriction <- reason
       }
       invisible()
     },
 
-    # Capabilities (Python `continuation_allowed`): browsing is always allowed
-    # for a restricted view, continuing needs no restriction and a valid
-    # selected leaf, and the source record may be written unless it is
-    # `interrupted`: restore() installs that for an unresolved record, it is
-    # never resolvable, and it blocks every write to the source record (see
-    # `source_writable()` and `assert_source_writable()`).
+    # A restriction blocks continuation. A writable record still needs
+    # a valid checkpoint at the selected node.
     continuation_allowed = function() {
       record <- self$record
-      is.null(private$restriction) &&
+      !private$isolated &&
+        is.null(private$restriction) &&
         (is.null(record) ||
           identical(record@nodes[[record@active_leaf]]@checkpoint, "valid"))
     },
 
     source_writable = function() {
-      !identical(private$restriction, "interrupted")
+      !private$isolated
     },
 
-    # Whether the current restriction may be resolved. Called without a
-    # `target`, it answers for browsing, where a compatible destination
-    # recovers any resolvable reason. Called with the Retry/Edit target's
-    # node ID, `model_unavailable` resolves only for the selected not-sent
-    # leaf (a `NULL` target never resolves it).
-    restriction_resolvable = function(target) {
-      reason <- private$restriction
-      if (is.null(reason)) {
-        return(TRUE)
-      }
-      if (!reason %in% V2_RESOLVABLE_RESTRICTIONS) {
-        return(FALSE)
-      }
-      if (identical(reason, "model_unavailable") && !missing(target)) {
-        return(
-          rlang::is_string(target) &&
-            private$selected_not_sent() &&
-            identical(target, self$record@active_leaf)
-        )
-      }
-      TRUE
+    # Unlike browsing, Retry/Edit can recover from `model_unavailable`
+    # only when it targets the selected not-sent node.
+    restriction_allows_resubmit = function(target) {
+      !identical(private$restriction, "model_unavailable") ||
+        (rlang::is_string(target) &&
+          private$selected_not_sent() &&
+          identical(target, self$record@active_leaf))
     },
 
     # A restriction clears only after a compatible target's model was applied
@@ -2203,10 +1912,7 @@ HistoryOwnerV2 <- R6::R6Class(
         error = function(e) {
           private$mark_restriction("model_unavailable")
           rlang::warn(
-            paste0(
-              "Chat history could not validate the restored model; the ",
-              "conversation remains read-only."
-            ),
+            "Chat history could not validate the restored model; the conversation remains read-only.",
             parent = e
           )
           FALSE
@@ -2224,10 +1930,10 @@ HistoryOwnerV2 <- R6::R6Class(
     # unsupported turns version, or turns the live client cannot replay).
     # Malformed state anywhere on the node's path aborts instead.
     model_context_cause = function(record, node_id, replay = TRUE) {
-      v2_resolve_values(record, node_id)
-      private$validate_prompt(v2_resolve_system_prompt(record, node_id))
+      hist_v2_resolve_values(record, node_id)
+      private$validate_prompt(hist_v2_resolve_system_prompt(record, node_id))
       turns <- tryCatch(
-        v2_resolve_turns(record, node_id),
+        hist_v2_resolve_turns(record, node_id),
         shinychat_error_model_context_unsupported = function(e) e
       )
       if (inherits(turns, "error")) {
@@ -2242,14 +1948,19 @@ HistoryOwnerV2 <- R6::R6Class(
           NULL
         },
         error = function(e) {
-          paste0("recorded turns could not be replayed: ", conditionMessage(e))
+          sprintf(
+            "recorded turns could not be replayed: %s",
+            conditionMessage(e)
+          )
         }
       )
     },
 
+    # --- Rewind preflight and replacement admission ------------------------
+
     can_capture_outgoing = function() {
       record <- self$record
-      is.null(private$restriction) &&
+      private$live_model_trustworthy() &&
         identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
     },
 
@@ -2257,53 +1968,49 @@ HistoryOwnerV2 <- R6::R6Class(
       if (
         is.null(record) ||
           is.null(private$response_starter) ||
-          self$is_replaying ||
-          private$settlement_pending ||
-          private$editing ||
-          !is.null(private$restore_operation) ||
-          !is.null(private$pending_node_id) ||
-          !is.null(private$ui_stream) ||
+          !private$idle(except = "initializing") ||
           private$response_busy()
       ) {
-        v2_reject_transition("unavailable")
+        hist_v2_reject_transition("unavailable")
+      }
+      if (private$isolated) {
+        hist_v2_reject_transition("read_only")
       }
       # `app_restore_failed` is resolved by restoring the valid parent;
-      # `model_unavailable` only for the selected not-sent leaf. Anything
+      # `model_unavailable` only for the selected not-sent node. Anything
       # else stays read-only.
       if (!is.null(private$restriction)) {
         target <- tryCatch(
-          private$locate_input(record, index)$target,
+          private$locate_input(record, index),
           error = function(e) NULL
         )
         if (
-          !private$restriction_resolvable(target) ||
+          !private$restriction_allows_resubmit(target) ||
             (identical(kind, "retry") &&
               rlang::is_string(target) &&
               identical(record@nodes[[target]]@status, "error") &&
-              !v2_node_not_sent(record@nodes[[target]]))
+              !hist_v2_node_not_sent(record@nodes[[target]]))
         ) {
-          v2_reject_transition("read_only")
+          hist_v2_reject_transition("read_only")
         }
       }
     },
 
     # The active-path node whose input sits at the user-message `index`.
-    locate_input = function(record, index) {
-      if (!rlang::is_integerish(index, n = 1L, finite = TRUE)) {
-        v2_reject_transition("target")
+    locate_input = function(record, index, validate = TRUE) {
+      if (validate && !rlang::is_integerish(index, n = 1L, finite = TRUE)) {
+        hist_v2_reject_transition("target")
       }
-      path <- v2_path_node_ids(record)
-      offset <- 0L
-      target <- NULL
-      for (id in path) {
-        node <- record@nodes[[id]]
-        if (!is.null(node@input) && isTRUE(index == offset)) {
-          target <- id
-          break
+      display <- hist_v2_display_path(record)
+      for (i in seq_along(display$nodes)) {
+        if (
+          !is.null(display$nodes[[i]]@input) &&
+            isTRUE(index == display$offsets[[i]])
+        ) {
+          return(names(display$nodes)[[i]])
         }
-        offset <- offset + length(node@messages)
       }
-      list(path = path, target = target)
+      NULL
     },
 
     # Side-effect-free validation of everything a resubmit would restore:
@@ -2311,75 +2018,39 @@ HistoryOwnerV2 <- R6::R6Class(
     # included) fails before any mutation. Returns the parent's values and
     # the prompt to apply to the live model.
     preflight_rewind = function(record, parent) {
-      v2_check_known_state_entries(record, record@active_leaf, "rewind")
+      hist_v2_check_known_state_entries(record, record@active_leaf, "rewind")
       # The whole active path is checked for malformed state; only the
       # parent's context is applied, so only it must be replayable.
       private$model_context_cause(record, record@active_leaf, replay = FALSE)
       unavailable <- private$model_context_cause(record, parent)
       if (!is.null(unavailable)) {
         rlang::abort(
-          paste0("The parent's model context is unavailable: ", unavailable),
+          sprintf("The parent's model context is unavailable: %s", unavailable),
           class = "shinychat_error_model_context_unsupported"
         )
       }
-      values <- v2_resolve_values(record, parent)
-      # After a restriction or a display-only visit to a not-sent leaf the
-      # live model is untrusted, so apply the parent's whole prompt instead
-      # of a delta against the selected leaf.
-      prompt <- if (
-        is.null(private$restriction) && !private$selected_not_sent()
-      ) {
-        private$rewind_prompt(record, parent)
-      } else {
-        v2_resolve_system_prompt(record, parent) %||% ""
-      }
+      values <- hist_v2_resolve_values(record, parent)
+      prompt <- private$prompt_to_apply(record, parent)
       list(values = values, prompt = prompt)
     },
 
-    # Whether an explicit Retry may recover `target`, mirroring the resubmit
-    # gate and preflight without touching any state. With no target it asks
-    # about the selected leaf and is true only for a not-sent position (the
-    # wire's `active_can_resubmit`). An ordinary error row on the active path
-    # also qualifies, but only in an unrestricted conversation.
-    can_resubmit = function(target = NULL) {
-      record <- self$record
-      active_only <- is.null(target)
-      if (active_only) {
-        target <- if (!is.null(record)) record@active_leaf
-      }
+    # Only the selected not-sent row preflights its parent before offering
+    # Retry/Edit (the wire's `active_can_resubmit`). Unlike the request gate,
+    # this can offer Retry during replay so restore and navigate can publish
+    # the new selection before replay exits.
+    can_resubmit = function() {
       if (
-        is.null(record) ||
-          !rlang::is_string(target) ||
+        !private$selected_not_sent() ||
+          private$isolated ||
           is.null(private$response_starter) ||
-          private$settlement_pending ||
-          private$editing ||
-          !is.null(private$restore_operation) ||
-          !is.null(private$pending_node_id) ||
-          !is.null(private$ui_stream) ||
+          !private$idle(except = c("initializing", "replaying")) ||
           (!is.null(private$response_busy) &&
             shiny::isolate(private$response_busy()))
       ) {
         return(FALSE)
       }
-      node <- record@nodes[[target]]
-      if (is.null(node) || is.null(node@input)) {
-        return(FALSE)
-      }
-      if (v2_node_not_sent(node)) {
-        if (
-          !identical(target, record@active_leaf) ||
-            !private$restriction_resolvable(target)
-        ) {
-          return(FALSE)
-        }
-      } else if (
-        active_only ||
-          !private$ordinary_error_retryable(node) ||
-          !target %in% v2_path_node_ids(record)
-      ) {
-        return(FALSE)
-      }
-      parent <- node@parent_id
+      record <- self$record
+      parent <- record@nodes[[record@active_leaf]]@parent_id
       if (
         is.null(parent) ||
           !identical(record@nodes[[parent]]@checkpoint, "valid")
@@ -2398,18 +2069,10 @@ HistoryOwnerV2 <- R6::R6Class(
     # The shape of a Retry target; the gate already ruled on restrictions.
     retry_target = function(record, target) {
       node <- record@nodes[[target]]
-      if (v2_node_not_sent(node)) {
+      if (hist_v2_node_not_sent(node)) {
         return(identical(target, record@active_leaf))
       }
       identical(node@status, "error") && !is.null(node@input)
-    },
-
-    # An ordinary (sent) failed exchange is retried only when nothing
-    # restricts the conversation: no restriction, resolvable or not.
-    ordinary_error_retryable = function(node) {
-      identical(node@status, "error") &&
-        !v2_node_not_sent(node) &&
-        is.null(private$restriction)
     },
 
     # The one staged path shared by Edit and Retry: stage a new sibling under
@@ -2424,7 +2087,7 @@ HistoryOwnerV2 <- R6::R6Class(
     ) {
       parent <- record@nodes[[target]]@parent_id
       if (!identical(record@nodes[[parent]]@checkpoint, "valid")) {
-        v2_reject_transition("parent")
+        hist_v2_reject_transition("parent")
       }
       replacement <- tryCatch(
         {
@@ -2437,47 +2100,40 @@ HistoryOwnerV2 <- R6::R6Class(
             content
           }
         },
-        error = function(e) v2_reject_transition("target", e)
+        error = function(e) hist_v2_reject_transition("target", e)
       )
       outgoing <- record@active_leaf
-      recovering <- !is.null(private$restriction) ||
-        private$selected_not_sent()
+      recovering <- !private$live_model_trustworthy()
       tryCatch(
         {
           prepared <- private$preflight_rewind(record, parent)
           values <- prepared$values
           prompt <- prepared$prompt
-          # Never capture a not-sent leaf or a model that a restriction
+          # Never capture a not-sent node or a model that a restriction
           # marks untrusted into the record.
           if (private$model_attached && private$can_capture_outgoing()) {
             record <- private$capture_live_model(record, outgoing)
           }
         },
-        # The narrowed catch is class-based, not site-based: a
-        # well-formed but unsupported model context is a safe refusal
-        # wherever it arises in this block -- preflight_rewind's
-        # unreplayable-parent abort, or capture_live_model resolving an
-        # unsupported turns version on the outgoing leaf (the accepted
-        # residual overlap with Python, which makes the capture failure a
-        # generic toast). Everything else is an unexpected failure and
-        # falls through to the generic transition failure.
+        # Unsupported model context is a safe refusal whether it comes
+        # from parent preflight or outgoing capture. Other errors use the
+        # generic transition failure path.
         shinychat_error_model_context_unsupported = function(e) {
-          v2_reject_transition("unavailable", e)
+          hist_v2_reject_transition("unavailable", e)
         }
       )
 
-      input <- new_v2_stored_message(
+      input <- new_hist_v2_stored_message(
         "user",
         list(list(content = content, content_type = "markdown")),
         attachments = attachments
       )
       previous <- self$record
-      record <- v2_open_exchange(record, input, parent)
+      record <- hist_v2_open_exchange(record, input, parent)
       staged <- record@active_leaf
-      self$record <- v2_set_active_leaf(record, staged)
-      private$staged_node_id <- staged
-      private$editing <- TRUE
-      on.exit(private$editing <- FALSE, add = TRUE)
+      self$record <- hist_v2_set_active_leaf(record, staged)
+      private$phases$staging <- list(node_id = staged)
+      on.exit(private$phases$staging <- NULL, add = TRUE)
       tryCatch(
         {
           projected <- tryCatch(
@@ -2500,29 +2156,25 @@ HistoryOwnerV2 <- R6::R6Class(
           )
           if (inherits(projected, "error")) {
             self$record <- previous
-            private$staged_node_id <- NULL
+            private$phases$staging$node_id <- NULL
             stop(projected)
           }
           durable <- FALSE
           restore_failed <- FALSE
           tryCatch(
             {
-              private$persist()
+              private$put_record()
               durable <- TRUE
               private$apply_model(self$record, parent, prompt)
               shiny::withReactiveDomain(
                 private$session,
-                shiny::isolate({
-                  for (fn in private$restore_callbacks) {
-                    tryCatch(
-                      fn(unserialize(serialize(values, NULL))),
-                      error = function(e) {
-                        restore_failed <<- TRUE
-                        stop(e)
-                      }
-                    )
+                shiny::isolate(tryCatch(
+                  private$run_restore_callbacks(values),
+                  error = function(e) {
+                    restore_failed <<- TRUE
+                    stop(e)
                   }
-                })
+                ))
               )
               private$validate_live_model()
               # Only a restore that applied the parent and validated the live
@@ -2544,22 +2196,17 @@ HistoryOwnerV2 <- R6::R6Class(
               stop(e)
             }
           )
-          metadata_error <- tryCatch(
-            {
-              private$send_metadata()
-              # A recovered selection is no longer read-only or retryable.
-              if (recovering) {
-                private$send_navigation_update()
-              }
-            },
-            error = identity
-          )
+          private$send_metadata("Could not update saved message metadata.")
+          # A recovered selection is no longer read-only or retryable.
+          if (recovering) {
+            private$send_navigation_update()
+          }
           tryCatch(
             private$response_starter(replacement),
             error = function(e) {
               # A failed terminal write must not replace the starter's error.
               tryCatch(
-                self$on_response_error(V2_ERROR_GENERIC),
+                self$on_response_error(HIST_V2_ERROR_GENERIC),
                 error = function(save_error) {
                   notify_error("Could not save conversation", save_error)
                 }
@@ -2567,12 +2214,6 @@ HistoryOwnerV2 <- R6::R6Class(
               stop(e)
             }
           )
-          if (inherits(metadata_error, "error")) {
-            rlang::warn(
-              "Could not update saved message metadata.",
-              parent = metadata_error
-            )
-          }
         },
         shinychat_history_rejected = function(e) {
           rlang::abort("History edit failed after staging.", parent = e)
@@ -2581,43 +2222,41 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible(TRUE)
     },
 
+    run_restore_callbacks = function(values, current = NULL) {
+      for (fn in private$restore_callbacks) {
+        if (!is.null(current) && !current()) {
+          break
+        }
+        # Values are already JSON-normalized, but callbacks can mutate a
+        # list by reference. Give each callback its own copy.
+        fn(rlang::duplicate(values))
+      }
+    },
+
     dispatch_restore = function(values, operation) {
       current <- function() {
-        identical(private$restore_operation, operation) &&
+        identical(private$phases$restoring_values, operation) &&
           !is.null(self$record) &&
           identical(self$record@id, operation$record_id) &&
-          !private$session$isClosed() &&
-          identical(
-            resolve_history_owner(private$session, private$chat_id),
-            self
-          )
+          private$still_attached()
       }
       if (!current()) {
         return(invisible())
       }
       on.exit({
         if (current()) {
-          private$restore_operation <- NULL
-          # A failed row's Retry waited for this restore (and a failed
-          # restore withdraws it), so describe the rows now it has settled.
-          private$describe_failed_rows()
+          private$phases$restoring_values <- NULL
         }
       })
       tryCatch(
         shiny::withReactiveDomain(
           private$session,
-          shiny::isolate({
-            for (fn in private$restore_callbacks) {
-              if (!current()) {
-                break
-              }
-              fn(v2_json_roundtrip(values))
-            }
-          })
+          shiny::isolate(private$run_restore_callbacks(values, current))
         ),
         error = function(e) {
           if (current()) {
             private$mark_restriction("app_restore_failed")
+            private$send_metadata()
             private$send_navigation_update()
           }
           rlang::warn("Could not restore app values (on_restore)", parent = e)
@@ -2625,12 +2264,11 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
-    editing = FALSE,
-    settlement_pending = FALSE,
+    # --- App capture after a response --------------------------------------
 
     # Queue the reactive app-values settlement of a finished candidate node.
     schedule_settlement = function(node_id, record_id, request_flush = FALSE) {
-      private$settlement_pending <- TRUE
+      private$phases$settling <- TRUE
       private$session$onFlushed(
         function() {
           shiny::withReactiveDomain(
@@ -2655,14 +2293,10 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     settle_response = function(node_id, record_id) {
-      on.exit(private$settlement_pending <- FALSE)
+      on.exit(private$phases$settling <- NULL)
       record <- self$record
       if (
-        private$session$isClosed() ||
-          !identical(
-            resolve_history_owner(private$session, private$chat_id),
-            self
-          ) ||
+        !private$still_attached() ||
           is.null(record) ||
           !identical(record@id, record_id)
       ) {
@@ -2679,8 +2313,7 @@ HistoryOwnerV2 <- R6::R6Class(
       captured <- tryCatch(
         {
           captured <- private$capture_values(record, node_id)
-          v2_detach_record(captured)
-          captured
+          hist_v2_check_serializable(captured)
         },
         error = identity
       )
@@ -2690,11 +2323,9 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       record@nodes[[node_id]]@checkpoint <- if (failed) "invalid" else "valid"
       record@response_count <- record@response_count + 1L
-      private$persist(record)
+      private$put_record(record)
       self$record <- record
-      # The row is settled, so describe it as such: a failed row's Retry
-      # waits on settlement.
-      private$settlement_pending <- FALSE
+      private$phases$settling <- NULL
       private$send_metadata()
       if (!failed && identical(node@status, "ok")) {
         private$retitle(record)
@@ -2712,9 +2343,10 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Bookmark mode's per-response mint: after a
-    # response settles as a valid, successful checkpoint, take one server
-    # bookmark and settle its state id for the pointer read at this moment.
+    # --- Browser updates and server bookmarks ------------------------------
+
+    # Bookmark the current selection after the checkpoint write, then
+    # record the new server bookmark state ID.
     # `onBookmarked()` is registered on the root session (module proxies
     # forbid it) and cancelled once `doBookmark()` returns; `doBookmark()`
     # reads inputs, and this can run from a promise handler with no reactive
@@ -2729,7 +2361,6 @@ HistoryOwnerV2 <- R6::R6Class(
       if (is.null(pointer)) {
         return(invisible())
       }
-      owner <- self
       tryCatch(
         {
           cancel <- private$session$rootScope()$onBookmarked(function(url) {
@@ -2738,7 +2369,7 @@ HistoryOwnerV2 <- R6::R6Class(
               return()
             }
             result <- tryCatch(
-              owner$settle_bookmark_state_id(
+              private$settle_bookmark_state_id(
                 pointer$conversation_id,
                 pointer$node_id,
                 state_id
@@ -2759,7 +2390,7 @@ HistoryOwnerV2 <- R6::R6Class(
               delete_bookmark_state(result$delete_state_id)
             }
             if (isTRUE(result$updated)) {
-              owner$navigate_to_bookmark(
+              private$navigate_to_bookmark(
                 paste0("?_state_id_=", state_id),
                 pointer$conversation_id
               )
@@ -2775,6 +2406,49 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
+    # Settle a minted server bookmark state id: persist it only when
+    # the bookmark's pointer is still this session's active record at the
+    # same selected node, and only from a writable source (an interrupted
+    # viewer never settles). Returns the state id that is now safe
+    # to delete: the replaced one after a successful update, or the newly
+    # minted one when the settle is stale (the caller deletes it). A
+    # persist failure rolls the in-memory record back and propagates.
+    settle_bookmark_state_id = function(conversation_id, node_id, state_id) {
+      rec <- self$record
+      if (
+        !private$source_writable() ||
+          is.null(rec) ||
+          !identical(rec@id, conversation_id) ||
+          !identical(rec@active_leaf, node_id)
+      ) {
+        return(list(updated = FALSE, delete_state_id = state_id))
+      }
+      old <- rec@bookmark_state_id
+      self$record@bookmark_state_id <- state_id
+      tryCatch(
+        private$put_record(),
+        error = function(e) {
+          self$record@bookmark_state_id <- old
+          stop(e)
+        }
+      )
+      list(
+        updated = TRUE,
+        delete_state_id = if (!is.null(old) && !identical(old, state_id)) {
+          old
+        }
+      )
+    },
+
+    # Bookmark mode's address-bar action after a settle: `url` is
+    # already formatted (`"?_state_id_=<id>"`) or `NULL` to clear the query;
+    # never a reload. The mint trigger calls this after
+    # `settle_bookmark_state_id()` reports `updated = TRUE`.
+    navigate_to_bookmark = function(url, conversation_id) {
+      private$send_navigate(url, conversation_id)
+      invisible()
+    },
+
     invalidate_metadata = function() {
       private$metadata_revision(
         shiny::isolate(private$metadata_revision()) + 1L
@@ -2784,14 +2458,12 @@ HistoryOwnerV2 <- R6::R6Class(
     # Whether this owner keeps the address bar in sync through server
     # bookmarks: it owns the bookmark navigation table -- the switch,
     # new-chat, delete and failed-restore sites send through
-    # `send_navigate()`, and the mint trigger settles and navigates
-    # through the public `settle_bookmark_state_id()`/
-    # `navigate_to_bookmark()`.
+    # `send_navigate()`, as does the mint trigger after settling a bookmark.
     bookmark_mode = function() {
       identical(private$restore_mode, "bookmark")
     },
 
-    # The address-bar action (v1 `send_navigate` shape): `url` is a query
+    # The address-bar action: `url` is a query
     # string like `"?_state_id_=<id>"` (NULL clears the query);
     # `reload = TRUE` asks the browser to reload the page, so a stale
     # bookmark state is dropped entirely; otherwise the client replaces
@@ -2811,124 +2483,193 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    send_navigation_update = function() {
-      private$invalidate_metadata()
-      active_id <- shiny::isolate(self$conversation_id())
-      if (identical(private$restore_mode, "url")) {
-        send_chat_action(
-          private$chat_id,
-          list(
-            type = "history_navigate",
-            url = if (!is.null(active_id)) {
-              paste0("?shinychat_conversation_id=", active_id)
-            },
-            active_id = active_id
-          ),
-          session = private$session
-        )
-      }
-      update <- list(
-        type = "history_update",
-        enabled = TRUE,
-        conversations = private$store$list(self$partition),
-        active_id = active_id,
-        active_read_only = !is.null(private$restriction) ||
-          private$selected_not_sent(),
-        active_can_resubmit = private$can_resubmit(),
-        transition_protocol = "completion-v2"
-      )
-      if (!is.null(private$restriction)) {
-        update$active_read_only_reason <- private$restriction
-      }
-      send_chat_action(private$chat_id, update, session = private$session)
-    },
-
-    send_metadata = function() {
-      data <- list()
-      siblings <- list()
-      index <- 0L
-      for (id in v2_path_node_ids(self$record)) {
-        node <- self$record@nodes[[id]]
-        if (!is.null(node@input)) {
-          parent <- self$record@nodes[[node@parent_id]]
-          not_sent <- v2_node_not_sent(node)
-          failed <- identical(node@status, "error")
-          entry <- list(
-            status = node@status,
-            parent_editable = identical(parent@checkpoint, "valid"),
-            retryable = failed && private$can_resubmit(id),
-            # Stored text is untrusted: project it on the way out, never
-            # rewriting the record.
-            error_message = if (not_sent) {
-              V2_ERROR_NOT_SENT
-            } else if (failed) {
-              v2_project_error_message(
-                if (!is.null(node@error)) node@error@message
-              )
-            }
-          )
-          if (not_sent) {
-            entry$preparation_failed <- TRUE
-          }
-          data[[as.character(index)]] <- entry
-        }
-        if (
-          !is.null(node@parent_id) &&
-            length(self$record@nodes[[node@parent_id]]@children) > 1L
-        ) {
-          children <- names(v2_checkpoint_siblings(self$record, id))
-          if (id %in% children && length(children) > 1L) {
-            siblings[[as.character(index)]] <- list(
-              index = match(id, children) - 1L,
-              total = length(children)
+    send_navigation_update = function(
+      warning_message = "Could not send history navigation update"
+    ) {
+      tryCatch(
+        {
+          private$invalidate_metadata()
+          active_id <- shiny::isolate(self$conversation_id())
+          if (identical(private$restore_mode, "url")) {
+            send_chat_action(
+              private$chat_id,
+              list(
+                type = "history_navigate",
+                url = if (!is.null(active_id)) {
+                  paste0("?shinychat_conversation_id=", active_id)
+                },
+                active_id = active_id
+              ),
+              session = private$session
             )
           }
-        }
-        index <- index + length(node@messages)
-      }
-      if (length(data)) {
-        send_chat_action(
-          private$chat_id,
-          list(type = "update_exchange_metadata", data = data),
-          session = private$session
-        )
-      }
-      if (length(siblings)) {
-        send_chat_action(
-          private$chat_id,
-          list(type = "update_siblings", data = siblings),
-          session = private$session
-        )
-      }
+          update <- list(
+            type = "history_update",
+            enabled = TRUE,
+            conversations = private$list_records(),
+            active_id = active_id,
+            active_read_only = !private$live_model_trustworthy(),
+            active_can_resubmit = private$can_resubmit(),
+            transition_protocol = "completion-v2"
+          )
+          if (private$isolated) {
+            update$active_read_only_reason <- "interrupted"
+          } else if (!is.null(private$restriction)) {
+            update$active_read_only_reason <- private$restriction
+          }
+          send_chat_action(private$chat_id, update, session = private$session)
+        },
+        error = function(e) rlang::warn(warning_message, parent = e)
+      )
+      invisible()
     },
 
+    send_metadata = function(
+      warning_message = "Could not send exchange metadata"
+    ) {
+      tryCatch(
+        {
+          record <- self$record
+          display <- hist_v2_display_path(record)
+          data <- list()
+          siblings <- list()
+          for (i in seq_along(display$nodes)) {
+            node <- display$nodes[[i]]
+            id <- names(display$nodes)[[i]]
+            index <- as.character(display$offsets[[i]])
+            if (!is.null(node@input)) {
+              parent <- record@nodes[[node@parent_id]]
+              parent_editable <- identical(parent@checkpoint, "valid")
+              not_sent <- hist_v2_node_not_sent(node)
+              failed <- identical(node@status, "error")
+              entry <- list(
+                status = node@status,
+                parent_editable = parent_editable,
+                retryable = if (not_sent) {
+                  identical(id, record@active_leaf) && private$can_resubmit()
+                } else {
+                  # The click checks producer state and preflights the parent.
+                  failed && parent_editable && private$live_model_trustworthy()
+                },
+                # Stored text is untrusted: project it on the way out, never
+                # rewriting the record.
+                error_message = if (not_sent) {
+                  HIST_V2_ERROR_NOT_SENT
+                } else if (failed) {
+                  hist_v2_project_error_message(
+                    if (!is.null(node@error)) node@error@message
+                  )
+                }
+              )
+              if (not_sent) {
+                entry$preparation_failed <- TRUE
+              }
+              data[[index]] <- entry
+            }
+            if (
+              !is.null(node@parent_id) &&
+                length(record@nodes[[node@parent_id]]@children) > 1L
+            ) {
+              children <- names(hist_v2_checkpoint_siblings(record, id))
+              if (id %in% children && length(children) > 1L) {
+                siblings[[index]] <- list(
+                  index = match(id, children) - 1L,
+                  total = length(children)
+                )
+              }
+            }
+          }
+          if (length(data)) {
+            send_chat_action(
+              private$chat_id,
+              list(type = "update_exchange_metadata", data = data),
+              session = private$session
+            )
+          }
+          if (length(siblings)) {
+            send_chat_action(
+              private$chat_id,
+              list(type = "update_siblings", data = siblings),
+              session = private$session
+            )
+          }
+        },
+        error = function(e) rlang::warn(warning_message, parent = e)
+      )
+      invisible()
+    },
+
+    # --- Model and app state capture ---------------------------------------
+
     capture_live_model = function(record, node_id = record@active_leaf) {
-      parent_id <- record@nodes[[node_id]]@parent_id
-      turns <- as.list(get_turns_recorded(private$client))
+      turns <- get_turns_recorded(private$client)
       turns_unchanged <- identical(
-        lapply(turns, v2_canonical_turn_json),
-        lapply(v2_resolve_turns(record, node_id), v2_canonical_turn_json)
+        lapply(turns, hist_v2_canonical_turn_json),
+        lapply(
+          hist_v2_resolve_turns(record, node_id),
+          hist_v2_canonical_turn_json
+        )
       )
       prompt_unchanged <- identical(
         private$client$get_system_prompt() %||% "",
-        v2_resolve_system_prompt(record, node_id) %||% ""
+        hist_v2_resolve_system_prompt(record, node_id) %||% ""
       )
       if (turns_unchanged && prompt_unchanged) {
         return(record)
       }
-      captured <- record
       # A prompt-only change keeps the node's existing turn state.
-      if (!turns_unchanged) {
-        # The baseline is the parent's effective context on this branch; a
-        # root, or a parent path with no recorded entry, has none.
-        baseline <- if (!is.null(parent_id)) {
-          v2_recorded_turns_baseline(record, parent_id)
-        }
-        entry <- v2_turns_entry_for(baseline, turns)
-        captured <- v2_pin_turn_dependents(captured, node_id, turns)
-        captured <- v2_set_state_entry(captured, node_id, entry)
+      private$capture_model(
+        record,
+        node_id,
+        turns = if (!turns_unchanged) turns,
+        prompt_source = node_id
+      )
+    },
+
+    model_turns_entry = function(record, node_id, turns) {
+      parent_id <- record@nodes[[node_id]]@parent_id
+      # Checkpoint validity governs continuation, not the turn baseline.
+      baseline <- if (!is.null(parent_id)) {
+        hist_v2_recorded_turns_baseline(record, parent_id)
       }
-      private$capture_prompt(captured, node_id, node_id, private$client)
+      hist_v2_turns_entry_for(baseline, turns)
+    },
+
+    capture_model = function(
+      record,
+      node_id,
+      client = private$client,
+      turns = get_turns_recorded(client),
+      turns_entry = private$model_turns_entry(record, node_id, turns),
+      prompt_source = record@nodes[[node_id]]@parent_id %||% node_id,
+      pin_turn_dependents = TRUE
+    ) {
+      if (!is.null(turns)) {
+        force(turns_entry)
+        # Fresh terminal positions have no dependents to pin. Recapture
+        # still validates the child links before rewriting a saved frame.
+        if (pin_turn_dependents) {
+          record <- hist_v2_pin_turn_dependents(record, node_id, turns)
+        }
+        record <- hist_v2_set_state_entry(record, node_id, turns_entry)
+      }
+
+      prompt <- client$get_system_prompt()
+      inherited <- hist_v2_resolve_system_prompt(record, prompt_source)
+      if (identical(prompt, inherited)) {
+        return(record)
+      }
+      record <- hist_v2_pin_prompt_dependents(record, node_id, prompt %||% "")
+      hist_v2_set_state_entry(
+        record,
+        node_id,
+        new_hist_v2_state_entry(
+          kind = "shinychat:system_prompt",
+          version = 1L,
+          mode = "snapshot",
+          data = prompt %||% ""
+        )
+      )
     },
 
     capture_values = function(record, node_id) {
@@ -2940,12 +2681,16 @@ HistoryOwnerV2 <- R6::R6Class(
         private$save_callbacks,
         init = list()
       ))
-      v2_sparse_values_entry(record, node_id, v2_canonical_values(values))
+      hist_v2_sparse_values_entry(
+        record,
+        node_id,
+        hist_v2_canonical_values(values)
+      )
     },
 
     end_open_stream = function(content = "") {
       identity <- private$stream_identity
-      if (!is.null(private$pending_node_id) && isTRUE(identity$open)) {
+      if (private$in_phase("responding") && isTRUE(identity$open)) {
         identity$open <- FALSE
         chat_append_message(
           private$chat_id,
@@ -2973,179 +2718,183 @@ HistoryOwnerV2 <- R6::R6Class(
       }
     },
 
-    # The terminal write shared by a completed response and a failed one:
-    # model-only capture, the checkpoint (`candidate` when app values still
-    # have to be captured at settlement, else `valid`; `invalid` when capture
-    # fails), the write and the receipts the producer owes.
     conclude_exchange = function(
       node_id,
       status,
       error,
       client,
       display_parent_turns,
-      slash_messages,
-      ownership
+      input_display,
+      ownership,
+      turns = get_turns_recorded(client),
+      turns_entry = private$model_turns_entry(record, node_id, turns)
     ) {
-      node <- self$record@nodes[[node_id]]
-      record <- v2_finish_exchange(self$record, node_id, status, error)
-      frame <- tryCatch(
-        {
-          record <- private$capture_terminal_model(
+      record <- self$record
+      private$conclude_position(
+        node_id,
+        status,
+        error,
+        messages = {
+          n_turns <- length(turns)
+          # A replacement client can start with less context than the saved
+          # parent. Only a shrink relative to its own admitted context fails.
+          if (!input_display && n_turns < display_parent_turns) {
+            rlang::abort(
+              "Client turn history shrank below the admitted context.",
+              class = "shinychat_error_invalid_record"
+            )
+          }
+          # Keep the existing display on a turn read/entry error. A later
+          # prompt or detach error keeps the display derived below instead.
+          force(turns_entry)
+          private$derive_exchange_display(
+            record@nodes[[node_id]],
+            client,
+            turns,
+            display_parent_turns,
+            input_display,
+            status,
+            private$pending_ui_for(node_id)
+          )
+        },
+        capture = function(record) {
+          private$capture_model(
             record,
             node_id,
             client,
-            display_parent_turns,
-            slash_messages = slash_messages,
-            derive_display = identical(status, "ok"),
-            ui_messages = private$pending_ui_for(node_id)
+            turns,
+            turns_entry,
+            pin_turn_dependents = FALSE
           )
-          captured <- private$capture_prompt(
-            record,
-            node_id,
-            node@parent_id,
-            client
-          )
-          v2_detach_record(captured)
-          captured
+        },
+        record = record,
+        client = client,
+        ownership = ownership
+      )
+    },
+
+    # Finish and publish one position. A derived display survives a failure
+    # to capture the model; state is committed only after validation.
+    conclude_position = function(
+      node_id,
+      status,
+      error,
+      messages,
+      capture,
+      record,
+      client = private$client,
+      ownership = NULL
+    ) {
+      inputless <- is.null(record@nodes[[node_id]]@input)
+      captures_model <- !is.null(capture)
+      record <- hist_v2_finish_exchange(record, node_id, status, error)
+      frame <- tryCatch(
+        {
+          record@nodes[[node_id]]@messages <- messages
+          if (captures_model) {
+            captured <- capture(record)
+            hist_v2_check_serializable(captured)
+          } else {
+            record
+          }
         },
         error = identity
       )
       failed <- inherits(frame, "error")
-      if (failed) {
-        record@nodes[[node_id]]@state <- self$record@nodes[[node_id]]@state
-        record@nodes[[node_id]]@checkpoint <- "invalid"
-      } else {
+      if (!failed) {
         record <- frame
-        record@nodes[[node_id]]@checkpoint <- if (
-          length(private$save_callbacks)
-        ) {
-          "candidate"
-        } else {
-          "valid"
-        }
+      }
+      settle <- !failed && captures_model && length(private$save_callbacks) > 0L
+      record@nodes[[node_id]]@checkpoint <- if (failed) {
+        "invalid"
+      } else if (settle) {
+        "candidate"
+      } else {
+        "valid"
       }
       if (!is.null(ownership) && !ownership$current()) {
         return(invisible())
       }
-      settle <- identical(record@nodes[[node_id]]@checkpoint, "candidate")
-      if (!settle) {
+      if (captures_model && !settle) {
         record@response_count <- record@response_count + 1L
       }
       self$record <- record
-      private$pending_ui <- NULL
-      private$model_attached <- !failed && identical(client, private$client)
-      if (is.null(ownership)) {
-        private$pending_node_id <- NULL
-      } else {
-        on.exit(ownership$finish())
+      if (captures_model) {
+        private$model_attached <- !failed &&
+          (inputless || identical(client, private$client))
       }
-      # Register after the terminal write attempt, including on failure.
-      if (settle) {
-        on.exit(
-          # A slash stream can finish outside an ExtendedTask and leave no
-          # reactive invalidation to request this session's next flush.
-          private$schedule_settlement(
-            node_id,
-            record@id,
-            request_flush = identical(private$pending_input_source, "slash")
-          ),
-          add = TRUE,
-          after = FALSE
-        )
-      }
-      # The client learns the exchange's terminal status/Retry metadata even
-      # when the terminal write below fails (Python `on_response`:
-      # `_send_exchange_metadata` -> persist -> `send_history_update`);
-      # `self$record` is already the concluded record at this point. The
-      # navigation update, retitle and bookmark mint stay after the persist,
-      # so a failed first save never announces a conversation the store lacks.
-      # Best-effort: a metadata failure must not skip the terminal write.
-      tryCatch(
-        private$send_metadata(),
-        error = function(e) {
-          rlang::warn("Could not describe the concluded exchange", parent = e)
+      if (!inputless) {
+        private$pending_ui <- NULL
+        if (is.null(ownership)) {
+          private$phases$responding <- NULL
+        } else {
+          on.exit(ownership$finish())
         }
-      )
-      private$persist()
-      # `retitle()` and `mint_bookmark()` need no guard here: both warn
-      # and continue on their own failures. `generate_title()` catches its
-      # synchronous setup, `retitle()`'s `promises::catch()` catches the
-      # async `write_title()` chain (whose store read/write can fail), and
-      # `mint_bookmark()` wraps its whole body in tryCatch.
-      if (!settle && !failed && identical(status, "ok")) {
+      }
+      if (settle) {
+        if (inputless) {
+          private$schedule_settlement(node_id, record@id, request_flush = TRUE)
+        } else {
+          # Register after the terminal write attempt, including on failure,
+          # but before releasing the receipt. Slash handlers can finish
+          # outside an ExtendedTask and need to request the next flush.
+          on.exit(
+            private$schedule_settlement(
+              node_id,
+              record@id,
+              request_flush = identical(private$pending_input_source, "slash")
+            ),
+            add = TRUE,
+            after = FALSE
+          )
+        }
+      }
+
+      # Announce the outcome before the write, but announce the saved
+      # conversation only after the store accepts it.
+      position <- if (inputless) "appended message" else "concluded exchange"
+      private$send_metadata(paste("Could not describe the", position))
+      private$put_record()
+      valid <- !settle && !failed
+      reply_ok <- !inputless && identical(status, "ok")
+      if (valid && reply_ok) {
         private$retitle(record)
       }
-      # Best-effort like the metadata send above: the terminal persist
-      # already succeeded, so a failed store read here (`store$list()` builds
-      # the drawer list) must not surface as a save failure. (shinychat#jz94)
-      tryCatch(
-        private$send_navigation_update(),
-        error = function(e) {
-          rlang::warn("Could not announce the concluded exchange", parent = e)
-        }
-      )
-      if (!settle && !failed && identical(status, "ok")) {
+      private$send_navigation_update(paste("Could not announce the", position))
+      if (valid && (inputless || reply_ok)) {
         private$mint_bookmark()
       }
       if (failed) {
-        stop(frame)
+        if (!inputless) {
+          stop(frame)
+        }
+        notify_error(
+          "Could not capture conversation state for the appended message",
+          frame
+        )
       }
       invisible()
     },
 
-    capture_terminal_model = function(
-      record,
-      node_id,
+    derive_exchange_display = function(
+      node,
       client,
+      turns,
       display_parent_turns,
-      slash_messages,
-      derive_display = TRUE,
-      ui_messages = NULL
+      input_display,
+      status,
+      ui_messages
     ) {
-      recorded_turns <- get_turns_recorded(client)
-      parent_id <- record@nodes[[node_id]]@parent_id
-      baseline <- v2_recorded_turns_baseline(record, parent_id)
-      # An unsynced client replacement can start with less context than the
-      # saved parent. Only a shrink relative to its own admitted context
-      # contradicts the ordinary append contract.
-      if (
-        is.null(slash_messages) && length(recorded_turns) < display_parent_turns
-      ) {
-        rlang::abort(
-          "Client turn history shrank below the admitted context.",
-          class = "shinychat_error_invalid_record"
-        )
-      }
-      # Display content for the exchange is derived from the turns beyond
-      # the parent's effective context (the append-only case). Rewritten
-      # contexts are message-derivation breadth for the branch slices.
-      new_turns <- if (length(recorded_turns) > display_parent_turns) {
-        recorded_turns[(display_parent_turns + 1L):length(recorded_turns)]
-      } else {
-        list()
-      }
-
-      # Terminal model capture: exact-prefix delta when possible, else a
-      # complete snapshot.
-      entry <- v2_turns_entry_for(
-        if (identical(record@nodes[[parent_id]]@checkpoint, "valid")) baseline,
-        recorded_turns
-      )
-      record <- v2_set_state_entry(record, node_id, entry)
       # Out-of-band UI sits between the accepted input, which every display
       # starts with, and the response. It is in-memory composition: the
       # stored node holds ordinary messages only.
       with_ui <- function(messages, after) {
         append(messages, ui_messages, after = after)
       }
-      if (!is.null(slash_messages)) {
-        record@nodes[[node_id]]@messages <- with_ui(slash_messages, 1L)
-        return(record)
-      }
-      if (!derive_display) {
-        # A failed exchange displays only what the user sent; the live
-        # error rendering is not part of the record.
-        node <- record@nodes[[node_id]]
+      if (input_display || !identical(status, "ok")) {
+        # A synchronous slash handler displays its echoed input and appends,
+        # not a reply inferred from turns. Failed exchanges also use the
+        # accepted input; live error rendering is not part of the record.
         user <- list(
           role = "user",
           segments = node@input@segments,
@@ -3154,18 +2903,24 @@ HistoryOwnerV2 <- R6::R6Class(
         if (length(user$attachments)) {
           user <- strip_stored_attachment_content(user)
         }
-        node@messages <- with_ui(
-          list(new_v2_captured_message(
+        return(with_ui(
+          list(new_hist_v2_captured_message(
             "user",
             user$segments,
             attachments = user$attachments
           )),
           1L
-        )
-        record@nodes[[node_id]] <- node
-        return(record)
+        ))
       }
 
+      # The display offset belongs to the admitted client, not the baseline
+      # used to store a turn delta. Those can differ after a client swap.
+      n_turns <- length(turns)
+      new_turns <- if (n_turns > display_parent_turns) {
+        turns[(display_parent_turns + 1L):n_turns]
+      } else {
+        list()
+      }
       live_groups <- group_ellmer_turns(lapply(
         new_turns,
         ellmer::contents_replay,
@@ -3176,8 +2931,7 @@ HistoryOwnerV2 <- R6::R6Class(
         tools = client$get_tools(),
         session = private$session
       )
-      node <- record@nodes[[node_id]]
-      user <- match("user", vapply(stored_messages, `[[`, "", "role"))
+      user <- match("user", map_chr(stored_messages, function(m) m[["role"]]))
       if (!is.na(user) && length(node@input@attachments)) {
         stored_messages[[user]]$attachments <- node@input@attachments
         stored_messages[[user]] <- strip_stored_attachment_content(
@@ -3185,7 +2939,7 @@ HistoryOwnerV2 <- R6::R6Class(
         )
       }
       captured <- lapply(stored_messages, function(message) {
-        new_v2_captured_message(
+        new_hist_v2_captured_message(
           role = message$role,
           segments = segments_with_html_deps(
             message$segments,
@@ -3194,81 +2948,33 @@ HistoryOwnerV2 <- R6::R6Class(
           attachments = message$attachments
         )
       })
-      node@messages <- c(
+      c(
         node@messages,
         with_ui(captured, if (is.na(user)) 0L else user)
       )
-      record@nodes[[node_id]] <- node
-      record
     },
 
-    capture_starting_state = function(record, node_id = v2_root_id(record)) {
-      turns <- as.list(get_turns_recorded(private$client))
-      record <- v2_pin_turn_dependents(record, node_id, turns)
-      record <- v2_set_state_entry(
-        record,
-        node_id,
-        new_v2_state_entry(
-          kind = "shinychat:turns",
-          version = 1L,
-          mode = "snapshot",
-          data = turns
-        )
-      )
-      record <- private$capture_prompt(record, node_id, node_id, private$client)
-      private$capture_values(record, node_id)
+    # --- Record repository and eviction -----------------------------------
+
+    # Read a typed record without writing back any in-memory upgrade.
+    # Warn about lossy imports once per conversation per owner.
+    get_record = function(id) {
+      private$parse_stored_record(id, private$store$get(self$partition, id))
     },
 
-    capture_prompt = function(record, node_id, source_id, client) {
-      prompt <- client$get_system_prompt()
-      inherited <- v2_resolve_system_prompt(record, source_id)
-      if (identical(prompt, inherited)) {
-        return(record)
-      }
-      record <- v2_pin_prompt_dependents(record, node_id, prompt %||% "")
-      v2_set_state_entry(
-        record,
-        node_id,
-        new_v2_state_entry(
-          kind = "shinychat:system_prompt",
-          version = 1L,
-          mode = "snapshot",
-          data = prompt %||% ""
-        )
-      )
-    },
-
-    # Whether the record shown by this session may be written. It is not
-    # when the view is an isolated copy of an unresolved record: the source
-    # may belong to a producer elsewhere, so no path writes it back.
-    assert_source_writable = function() {
-      if (!private$source_writable()) {
-        rlang::abort(
-          "Cannot write an interrupted read-only conversation.",
-          class = "shinychat_error_source_isolated"
-        )
-      }
-      invisible()
-    },
-
-    # The one read gate (Python's _get_record): every stored record read
-    # by the owner passes through here. A v1 record -- read from disk by a
-    # built-in store or handed back by a custom store -- upgrades to v2 in
-    # memory, and is written back as v2 on its next save; reads never
-    # write. Genuinely lossy import steps surface once per conversation
-    # per owner. Schema errors abort through the existing restore-failure
-    # paths, never a silent fallback.
-    read_raw = function(id) {
-      raw <- private$store$get(self$partition, id)
+    parse_stored_record = function(id, raw) {
       if (is.null(raw)) {
         return(NULL)
       }
       if (check_schema_version(raw$schema_version) == 1L) {
-        imported <- v2_import_v1_record(raw)
+        imported <- hist_v2_import_v1_record(raw)
         private$warn_lossy_import(id, imported$warnings)
-        return(v2_detach_record(imported$record))
+        # The importer checks the active path; validate inactive branches too.
+        hist_v2_validate_parents(imported$record@nodes)
+        hist_v2_root_id(imported$record)
+        return(imported$record)
       }
-      raw
+      hist_v2_record_from_list(raw)
     },
 
     warn_lossy_import = function(id, warnings) {
@@ -3282,62 +2988,55 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Whether `id` names a record this session must not rename or delete: the
-    # isolated active record, or a stored record whose leaf is unresolved. The
-    # stored record is only read, never rewritten.
-    source_isolated_record = function(id, raw = NULL) {
-      record <- self$record
-      if (!is.null(record) && identical(record@id, id)) {
+    # This session may own an unresolved record while its response is in
+    # flight. For another conversation, use the stored leaf to detect a
+    # source we must not overwrite.
+    source_isolated_record = function(record) {
+      current <- self$record
+      if (!is.null(current) && identical(current@id, record@id)) {
         return(!private$source_writable())
       }
-      private$stored_unresolved(id, raw)
+      hist_v2_record_requires_isolation(record)
     },
 
-    # Whether the stored record for `id` has an unresolved leaf. A missing or
-    # unparseable record is not.
-    stored_unresolved = function(id, raw = NULL) {
-      raw <- raw %||%
-        tryCatch(
-          private$read_raw(id),
-          error = function(e) NULL
-        )
-      if (is.null(raw)) {
-        return(FALSE)
-      }
-      tryCatch(
-        v2_unresolved_record(v2_record_from_list(raw)),
-        error = function(e) FALSE
-      )
-    },
-
-    persist = function(record = self$record) {
-      private$assert_source_writable()
+    put_record = function(
+      record = self$record,
+      snapshot = hist_v2_detach_record(record),
+      title_only = FALSE
+    ) {
       if (is.null(record) || is.null(self$partition)) {
         return(invisible())
       }
-      # Stores receive detached whole-record snapshots: S7 record -> plain
-      # list -> JSON round trip. Serialization failures abort loudly before
-      # anything is stored.
-      private$store$put(self$partition, v2_detach_record(record))
-      private$published()
+      if (private$source_isolated_record(record)) {
+        rlang::abort(
+          "Cannot write an interrupted read-only conversation.",
+          class = "shinychat_error_source_isolated"
+        )
+      }
+      # Stores take plain JSON-compatible lists. Admission and live saves
+      # can supply a snapshot validated at their earlier capture boundary.
+      force(snapshot)
+      private$store$put(self$partition, snapshot)
+      private$published(title_only)
       invisible()
     },
 
-    # The single post-publish point: every successful put of the active
-    # record settles the partition's budget here. `write_title()` publishes
-    # a stored record (not this session's active conversation), so it never
-    # evicts; a restricted viewer never publishes, so it never evicts.
-    # Best-effort by contract: the put already succeeded, so an
-    # eviction that cannot even sweep the partition (a failing `list()` or
-    # a meta without a usable size) warns and must never fail the save
-    # path or leave the owner's in-memory state behind the store.
-    published = function() {
+    list_records = function() {
+      private$store$list(self$partition)
+    },
+
+    # A title-only put does not sweep the partition. Otherwise eviction is
+    # best-effort: a failure after a successful put must not fail the save.
+    published = function(title_only) {
+      if (title_only) {
+        return(invisible())
+      }
       tryCatch(
         private$evict_if_needed(),
         error = function(e) {
           rlang::warn(
-            paste0(
-              "Could not evict conversations after saving: ",
+            sprintf(
+              "Could not evict conversations after saving: %s",
               conditionMessage(e)
             ),
             parent = e
@@ -3347,19 +3046,58 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # A port of the v1 controller's evict_if_needed (Python
-    # _evict_if_needed): after a successful publish, delete other
-    # conversations in the partition oldest-first until the total fits the
-    # budget, never this session's active record. An eviction failure is a
-    # warning, never a save failure: the save already succeeded.
+    delete_record = function(id, evict = FALSE) {
+      raw <- tryCatch(
+        private$store$get(self$partition, id),
+        error = function(e) {
+          if (evict && private$bookmark_mode()) {
+            stop(e)
+          }
+          NULL
+        }
+      )
+      record <- NULL
+      if (!evict) {
+        # Check the stored leaf even when the current session has a valid
+        # position in memory: another session may still write this record.
+        record <- tryCatch(
+          private$parse_stored_record(id, raw),
+          error = function(e) NULL
+        )
+        if (
+          !private$source_writable() ||
+            (!is.null(record) && hist_v2_record_requires_isolation(record))
+        ) {
+          hist_v2_reject_transition("read_only")
+        }
+      }
+      # Both schemas keep the bookmark ID at the top level. Use it without
+      # importing records during eviction, or when a readable list cannot
+      # be parsed as a record but can still be removed.
+      state_id <- if (!is.null(record)) {
+        record@bookmark_state_id
+      } else if (is.list(raw)) {
+        version <- raw[["schema_version"]]
+        if (evict || (is.numeric(version) && isTRUE(version == 2L))) {
+          raw[["bookmark_state_id"]]
+        }
+      }
+      private$store$delete(self$partition, id)
+      if (!is.null(state_id)) {
+        delete_bookmark_state(state_id)
+      }
+    },
+
+    # Delete other conversations oldest-first to stay within the budget.
+    # Eviction can warn but cannot undo or fail the completed save.
     evict_if_needed = function() {
       max_bytes <- private$max_store_bytes
       if (is.null(max_bytes) || is.null(self$partition)) {
         return(invisible())
       }
       active_id <- if (!is.null(self$record)) self$record@id
-      metas <- private$store$list(self$partition)
-      total <- sum(vapply(metas, function(m) m$size_bytes, double(1L)))
+      metas <- private$list_records()
+      total <- sum(map_dbl(metas, function(m) m$size_bytes))
       if (total <= max_bytes) {
         return(invisible())
       }
@@ -3369,12 +3107,7 @@ HistoryOwnerV2 <- R6::R6Class(
         }
         total <- total - meta$size_bytes
         tryCatch(
-          {
-            if (!is.null(private$evict_hook)) {
-              private$evict_hook(meta$id)
-            }
-            private$store$delete(self$partition, meta$id)
-          },
+          private$delete_record(meta$id, evict = TRUE),
           error = function(e) {
             rlang::warn(
               paste0(
@@ -3393,11 +3126,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       if (total > max_bytes) {
         cli::cli_warn(
-          paste0(
-            "Chat history for this conversation exceeds {.arg max_store_mb} ",
-            "on its own; all other conversations in this history partition were evicted ",
-            "but the store remains over budget."
-          ),
+          "Chat history for this conversation exceeds {.arg max_store_mb} on its own; all other conversations in this history partition were evicted but the store remains over budget.",
           .frequency = "once",
           .frequency_id = paste0(
             "shinychat_history_over_budget_",
@@ -3413,11 +3142,11 @@ HistoryOwnerV2 <- R6::R6Class(
 # The admitted input is a bare string, or (when uploads are enabled) a
 # splat-ready unnamed list: the text string first when non-empty, then one
 # ellmer Content per attachment.
-v2_input_text <- function(user_input) {
+hist_v2_input_text <- function(user_input) {
   if (is.character(user_input)) {
     parts <- user_input
   } else if (is.list(user_input)) {
-    is_text <- vapply(user_input, is.character, logical(1))
+    is_text <- map_lgl(user_input, is.character)
     parts <- unlist(user_input[is_text], use.names = FALSE)
   } else {
     rlang::abort(
@@ -3439,12 +3168,12 @@ v2_input_text <- function(user_input) {
 }
 
 # The title of a conversation no accepted input has named yet.
-V2_PLACEHOLDER_TITLE <- "New chat"
+HIST_V2_PLACEHOLDER_TITLE <- "New chat"
 
-v2_fallback_title <- function(text) {
+hist_v2_fallback_title <- function(text) {
   text <- trimws(text)
   if (!nzchar(text)) {
-    return(V2_PLACEHOLDER_TITLE)
+    return(HIST_V2_PLACEHOLDER_TITLE)
   }
   if (nchar(text) <= MAX_FALLBACK_LEN) {
     return(text)
@@ -3452,31 +3181,21 @@ v2_fallback_title <- function(text) {
   paste0(substr(text, 1L, MAX_FALLBACK_LEN - 3L), "...")
 }
 
-# Boot the v2 exchange-tree history owner for one chat (internal).
+# --- Owner attachment ------------------------------------------------------
+
+# Attach one owner to a chat and install its Shiny observers and hooks for
+# restore, history commands, bookmarks, and session end. Chat handlers
+# find the owner through `resolve_history_owner()`.
 #
-# Boots the native v2 owner, the one `chat_server()` and
-# `chat_enable_history()` reach through `enable_history()`
-# (R/chat_history_public.R). The owner admits input at wire ingress
-# (completion-v2 admission). It is registered under `history_owner_key(id)`
-# and read through `resolve_history_owner()`; the ownership objects the wire
-# path builds from it reach `chat_history_on_response()`.
+# `decide_initial()` starts the initial restore decision once the partition
+# is known: during attachment for a string scope, or in a one-time observer
+# for a deferred scope. That observer installs the partition before starting
+# the decision. Admission waits for the decision to finish, which may first
+# require the browser or URL restore input. Delete only needs the partition.
 #
-# At boot, a restoring server bookmark carrying this chat's stamp (a v2
-# pointer or a legacy conversation id) decides the initial restore: the
-# pointed conversation opens before any input can arrive, in every
-# `restore_mode`, superseding the browser/url inputs; an invalid or
-# unusable pointer fails loudly with no fallback.
-#
-# The initial decision runs exactly once, through `decide_initial()`: at
-# boot when `scope` is a string, and from the one `history_v2_scope`
-# observer otherwise. With a deferred scope the owner has no partition
-# yet, is not `ready()`, refuses input ("before history initialization")
-# and rejects every history transition with the `unavailable` reason (the
-# delete transition only needs the partition). Once the scope resolves,
-# the observer sets the partition, makes the initial decision and destroys
-# itself. A settled hook registered through `set_settled_hook()` receives
-# the decision: TRUE when a conversation was restored, FALSE after every
-# later reset to an empty chat.
+# A server bookmark stamp for this chat takes precedence in every restore
+# mode. An invalid or unusable stamp reports a restore failure; it does not
+# fall back to the browser or URL.
 #
 # @param id The chat element ID (same ID passed to `chat_server()`).
 # @param client An [ellmer::Chat] object.
@@ -3485,21 +3204,23 @@ v2_fallback_title <- function(text) {
 # @param scope Storage namespace for conversations: a single string used
 #   immediately; a `function(session)` called with the Shiny session, or
 #   `NULL` to defer to `session$user` (when non-NULL) and then the
-#   `<id>_history_browser_token` input. A deferred scope keeps the chat
-#   closed until it resolves.
+#   `<id>_history_browser_token` input. Admission waits for the scope and
+#   initial restore decision.
 # @param session The Shiny session.
 # @param title Title policy as in `history_options()`.
 # @param restore_mode Source of the initial conversation ID: "none",
 #   "browser", "url", or "bookmark" (which requires
-#   `bookmarkStore = "server"`; the bookmark pointer decides the restore at
-#   boot, so no input-bound restore effect is created and the address bar is
-#   kept current through the bookmark navigation table).
+#   `bookmarkStore = "server"`; no browser or URL restore input is needed,
+#   and bookmark navigation keeps the address bar in sync).
 # @param max_store_mb Maximum total storage in megabytes for this chat's
-#   history partition (v1 `history_options(max_store_mb = )` semantics);
+#   history partition;
 #   `NULL` disables eviction. Oldest other conversations are evicted after a
 #   publish once the partition exceeds it; the active record never is.
-# @returns Invisibly, a function that cancels the owner registration.
-boot_history_owner_v2 <- function(
+# @returns Invisibly, a function that detaches the owner: it revokes the
+#   stream state, destroys the observers and session-lifecycle hooks, and
+#   removes the owner registration. Detaching an owner does not stop any
+#   background work the provider is still running.
+hist_v2_attach_owner <- function(
   id,
   client,
   store,
@@ -3507,12 +3228,12 @@ boot_history_owner_v2 <- function(
   session = shiny::getDefaultReactiveDomain(),
   title = NULL,
   restore_mode = c("none", "browser", "url", "bookmark"),
-  max_store_mb = NULL
+  max_store_mb = NULL,
+  settled_hook = NULL,
+  response_hooks = NULL
 ) {
   restore_mode <- match.arg(restore_mode)
-  # Bookmark mode keeps the address bar in sync through server bookmarks;
-  # that only works when the app saves them server-side (same check
-  # and text as the v1 controller).
+  # Bookmark navigation needs a server-side state ID for the address bar.
   if (
     identical(restore_mode, "bookmark") &&
       !identical(
@@ -3542,7 +3263,7 @@ boot_history_owner_v2 <- function(
   }
   if (is.null(session)) {
     rlang::abort(
-      "A session is required. Call boot_history_owner_v2() within a server function."
+      "A session is required. Call hist_v2_attach_owner() within a server function."
     )
   }
 
@@ -3551,31 +3272,26 @@ boot_history_owner_v2 <- function(
   existing <- resolve_history_owner(session, id)
   if (!is.null(existing)) {
     rlang::abort(
-      paste0("Chat '", id, "' already has an active history owner."),
+      sprintf("Chat '%s' already has an active history owner.", id),
       class = "shinychat_error_owner_exists"
     )
   }
 
-  # The bookmark decision: a restoring server bookmark may carry
-  # this chat's stamp -- a v2 pointer, or a legacy v1 conversation id -- and
-  # it is decided here, before the owner exists, because it decides whether
-  # the owner starts awaiting an initial decision at all. A pointer or an
-  # invalid stamp means the decision is made at boot: it applies in every
-  # restore_mode and supersedes the browser/url inputs.
+  # Read this chat's server bookmark stamp at attachment, before creating
+  # the owner. A pointer (or an invalid stamp) supersedes the browser and
+  # URL restore inputs. Lookup of the conversation still needs a partition.
+  stamp_key <- paste0(id, "_history_exchange_pointer")
   bookmark <- NULL
   rc <- session$restoreContext
   if (!is.null(rc) && isTRUE(rc$active)) {
-    stamp_key <- paste0(id, "_history_exchange_pointer")
     legacy_key <- paste0(id, "_history_conversation_id")
     # Module onBookmark values are namespaced, but restoreContext is the
     # root context, so apply session$ns(); the bare-key fallback covers
     # sessions that do not namespace their values (MockShinySession).
-    values <- list(
+    bookmark <- hist_v2_parse_bookmark_pointer(
       rc$values[[session$ns(stamp_key)]] %||% rc$values[[stamp_key]],
       rc$values[[session$ns(legacy_key)]] %||% rc$values[[legacy_key]]
     )
-    names(values) <- c(stamp_key, legacy_key)
-    bookmark <- v2_parse_bookmark_pointer(values, stamp_key, legacy_key)
   }
   bookmark_applies <- !is.null(bookmark) &&
     (!is.null(bookmark$pointer) || isTRUE(bookmark$invalid))
@@ -3588,51 +3304,14 @@ boot_history_owner_v2 <- function(
     session = session,
     title = title,
     restore_mode = restore_mode,
-    # A deferred scope keeps the owner awaiting in every restore_mode: the
-    # initial decision cannot run before the partition exists. A string
-    # scope keeps today's synchronous behavior and awaiting rule.
-    awaiting_initial_decision = if (scope_is_string) {
-      restore_mode %in% c("browser", "url") && !bookmark_applies
-    } else {
-      TRUE
-    },
-    max_store_mb = max_store_mb
+    awaiting_initial_decision = TRUE,
+    max_store_mb = max_store_mb,
+    settled_hook = settled_hook,
+    response_hooks = response_hooks
   )
 
-  # Bookmark mode's state-directory cleanup (E1): every conversation that
-  # leaves the partition through budget eviction drops the server bookmark
-  # state it named, before the record is deleted. The hook reads the stored
-  # raw list directly -- both schema shapes carry `bookmark_state_id`
-  # top-level -- and read errors surface through the eviction warning (C1,
-  # the same as Python's `_on_evict`).
-  if (identical(restore_mode, "bookmark")) {
-    owner$set_evict_hook(function(evicted_id) {
-      raw <- store$get(owner$partition, evicted_id)
-      state_id <- if (!is.null(raw)) raw$bookmark_state_id else NULL
-      if (!is.null(state_id)) {
-        delete_bookmark_state(state_id)
-      }
-    })
-  }
-
-  # The empty-history announcement for correlated input: the partition's
-  # conversations with no active one, so the client can release admission.
-  announce_empty <- function() {
-    send_chat_action(
-      id,
-      list(
-        type = "history_update",
-        enabled = TRUE,
-        conversations = store$list(owner$partition),
-        active_id = NULL,
-        transition_protocol = "completion-v2"
-      ),
-      session = session
-    )
-  }
-
-  # Effects state, declared before decide_initial(): the initial decision
-  # creates the input-bound restore effect for browser/url modes.
+  # Keep the observer handles for detachment. The initial restore decision
+  # may install the browser or URL restore observer.
   edit_effect <- NULL
   resubmit_effect <- NULL
   navigate_effect <- NULL
@@ -3640,12 +3319,11 @@ boot_history_owner_v2 <- function(
   restore_effect <- NULL
   scope_observer <- NULL
 
-  # The initial decision (Python `_init_history`): runs exactly once,
-  # at boot for a string scope and from the scope observer for a deferred
-  # one. Every path ends in `finish_initial_decision()`, except the
-  # browser/url one, whose restore effect reports from its own on.exit
-  # once the restore input has decided the first state. The bookmark parse
-  # above stays at boot; everything that reads the partition runs here.
+  # --- Initial restore decision --------------------------------------------
+
+  # Decide whether to open a saved conversation or an empty chat. Browser
+  # and URL modes without a bookmark stamp finish only when the one-time
+  # restore observer receives its input.
   decide_initial <- function() {
     if (bookmark_applies) {
       # A bookmark decision applies in every restore_mode: the pointer
@@ -3661,7 +3339,7 @@ boot_history_owner_v2 <- function(
           "Could not load conversation",
           simpleError("Bookmark pointer is invalid.")
         )
-        announce_empty()
+        owner$announce_empty()
       } else {
         tryCatch(
           owner$restore_pointer(
@@ -3683,7 +3361,7 @@ boot_history_owner_v2 <- function(
                 error = function(e) NULL
               )
             }
-            announce_empty()
+            owner$announce_empty()
           }
         )
       }
@@ -3691,9 +3369,7 @@ boot_history_owner_v2 <- function(
       # decision reports once, after the branches above finish.
       owner$finish_initial_decision()
     } else if (restore_mode %in% c("browser", "url")) {
-      # Browser/url restore: R's restore effect is already bound to the
-      # restore input itself, so unlike Python no extra token wait is
-      # needed. The effect reports the decision from its on.exit.
+      # Wait for the restore input itself and report the decision on exit.
       suffix <- if (restore_mode == "url") {
         "_history_url_id"
       } else {
@@ -3710,7 +3386,7 @@ boot_history_owner_v2 <- function(
               owner$new_chat()
             })
           } else {
-            announce_empty()
+            owner$announce_empty()
           }
         },
         autoDestroy = FALSE,
@@ -3724,18 +3400,134 @@ boot_history_owner_v2 <- function(
     } else {
       # "none" and bookmark modes with no bookmark: the empty history
       # announcement is the decision.
-      announce_empty()
+      owner$announce_empty()
       owner$finish_initial_decision()
     }
     invisible()
   }
 
-  # A deferred scope resolves through this one observer (Python's
-  # `scope()`; v1's `scope_val` without its browser/url token wait): the
-  # function form first, then a signed-in user, then the browser token
-  # input. A non-string or empty result fails loudly, as v1 did. On success
-  # the observer sets the partition, makes the initial decision and
-  # destroys itself so it never runs again.
+  # Register the owner so chat input and response handlers can find it.
+  set_session_chat_bookmark_info(session, history_owner_key(id), owner)
+  lifecycle <- list(
+    select = function(payload, request_id) owner$switch_to(payload$id),
+    new = function(payload, request_id) owner$new_chat(),
+    rename = function(payload, request_id) {
+      owner$rename(payload$id, payload$title)
+    },
+    delete = function(payload, request_id) owner$delete(payload$id)
+  )
+  message <- list(
+    edit = function(payload, request_id) {
+      owner$edit(
+        payload$index,
+        payload$content,
+        request_id,
+        payload$exchange_id,
+        payload$attachments
+      )
+    },
+    resubmit = function(payload, request_id) {
+      owner$resubmit(payload$index, payload$kind, request_id)
+    },
+    navigate = function(payload, request_id) {
+      owner$navigate(payload$index, payload$direction, request_id)
+    }
+  )
+  observe_transitions <- function(prefix, actions) {
+    lapply(names(actions), function(operation) {
+      input_name <- paste0(id, "_", prefix, "_", operation)
+      action <- actions[[operation]]
+      requests <- if (operation %in% c("edit", "resubmit")) {
+        new.env(parent = emptyenv())
+      }
+      effect <- shiny::observe(
+        {
+          payload <- session$input[[input_name]]
+          hist_v2_run_history_transition(
+            id,
+            session,
+            payload,
+            function(request_id) {
+              if (!is.null(requests)) {
+                if (exists(request_id, requests, inherits = FALSE)) {
+                  return(invisible())
+                }
+                requests[[request_id]] <- TRUE
+              }
+              action(payload, request_id)
+            },
+            owner = owner,
+            operation = operation,
+            require_ready = operation != "delete"
+          )
+        },
+        autoDestroy = FALSE
+      )
+      shiny::bindEvent(effect, session$input[[input_name]])
+    })
+  }
+  transition_effects <- c(
+    observe_transitions("history", lifecycle),
+    observe_transitions("message", message)
+  )
+
+  # Bookmark stamp: when the app saves server bookmarks, stamp this
+  # chat's current pointer into each bookmark state's values. `NULL` from
+  # `bookmark_pointer()` (no record, no selection, or an isolated view)
+  # writes nothing, so an older stamp in a re-used state is left as it was.
+  # The attachment-time restore decision reads this key back; the legacy
+  # `<id>_history_conversation_id`
+  # stamp stays read-only.
+  stamp_cancel <- NULL
+  if (
+    identical(
+      shiny::getShinyOption("bookmarkStore", default = "disable"),
+      "server"
+    )
+  ) {
+    stamp_cancel <- session$onBookmark(function(state) {
+      hist_v2_stamp_bookmark_pointer(owner, stamp_key, state)
+    })
+  }
+
+  # --- Session end and owner detachment -----------------------------------
+
+  # On session end, save model changes before detaching. Explicit detachment
+  # skips this save and only removes the owner and its hooks.
+  unregister_end <- session$onSessionEnded(function() {
+    on.exit(detach())
+    if (!identical(resolve_history_owner(session, id), owner)) {
+      return(invisible())
+    }
+    tryCatch(owner$save_on_disconnect(), error = function(e) {
+      rlang::warn("Could not save conversation on disconnect", parent = e)
+    })
+  })
+  # Detach the owner: remove the session association by destroying every
+  # observer and lifecycle hook built around the owner, revoke its stream
+  # state, and remove the owner registration. Detaching does not stop any
+  # background work the provider is still running for this chat.
+  detach <- function() {
+    unregister_end()
+    if (!is.null(stamp_cancel)) {
+      stamp_cancel()
+    }
+    for (effect in transition_effects) {
+      effect$destroy()
+    }
+    if (!is.null(restore_effect)) {
+      restore_effect$destroy()
+    }
+    if (!is.null(scope_observer)) {
+      scope_observer$destroy()
+    }
+    owner$detach()
+  }
+
+  # A deferred scope comes from the supplied function, or from the signed-in
+  # user or browser token if no function was supplied. The observer checks
+  # the result, sets the partition, starts the initial restore decision, and
+  # then removes itself.
   resolve_scope <- function() {
     if (is.function(scope)) {
       scope(session)
@@ -3747,19 +3539,22 @@ boot_history_owner_v2 <- function(
       token
     }
   }
-  scope_observer <- if (scope_is_string) {
-    decide_initial()
-    NULL
+  # The synchronous decision can call app code through the settled hook;
+  # it must run with the owner registered and ready to detach on error.
+  if (scope_is_string) {
+    tryCatch(decide_initial(), error = function(e) {
+      detach()
+      stop(e)
+    })
   } else {
-    shiny::observe(
+    scope_observer <- shiny::observe(
       {
         scope_value <- resolve_scope()
         if (!rlang::is_string(scope_value) || !nzchar(scope_value)) {
           rlang::abort(
-            paste0(
-              "The history scope for chat '",
-              id,
-              "' resolved to an invalid value."
+            sprintf(
+              "The history scope for chat '%s' resolved to an invalid value.",
+              id
             ),
             class = "shinychat_error_invalid_input"
           )
@@ -3772,203 +3567,25 @@ boot_history_owner_v2 <- function(
       autoDestroy = FALSE
     )
   }
-
-  # The public bootstrap's ownership objects (built from this owner through
-  # resolve_history_owner()) reach chat_history_on_response(), which pipes
-  # every stream's completion back into its capture path.
-  set_session_chat_bookmark_info(session, history_owner_key(id), owner)
-  lifecycle <- list(
-    select = function(payload) {
-      if (!owner$ready()) {
-        v2_reject_transition("unavailable")
-      }
-      owner$switch_to(payload$id)
-    },
-    new = function(payload) {
-      if (!owner$ready()) {
-        v2_reject_transition("unavailable")
-      }
-      owner$new_chat()
-    },
-    rename = function(payload) {
-      if (!owner$ready()) {
-        v2_reject_transition("unavailable")
-      }
-      owner$rename(payload$id, payload$title)
-    },
-    # Python lets delete skip the admission gate but not the partition
-    # (`require_admission=False`): an unresolved source may still belong
-    # to a producer elsewhere, and the delete has no active record to
-    # disturb.
-    delete = function(payload) {
-      if (is.null(owner$partition)) {
-        v2_reject_transition("unavailable")
-      }
-      owner$delete(payload$id)
-    }
-  )
-  lifecycle_effects <- lapply(names(lifecycle), function(operation) {
-    input_name <- paste0(id, "_history_", operation)
-    effect <- shiny::observe(
-      {
-        payload <- session$input[[input_name]]
-        v2_run_history_transition(
-          id,
-          session,
-          payload,
-          function(request_id) lifecycle[[operation]](payload),
-          operation = operation
-        )
-      },
-      autoDestroy = FALSE
-    )
-    shiny::bindEvent(effect, session$input[[input_name]])
-  })
-  edit_requests <- new.env(parent = emptyenv())
-  edit_effect <- shiny::observe(
-    {
-      payload <- session$input[[paste0(id, "_message_edit")]]
-      v2_run_history_transition(id, session, payload, function(request_id) {
-        if (!owner$ready()) {
-          v2_reject_transition("unavailable")
-        }
-        if (exists(request_id, edit_requests, inherits = FALSE)) {
-          return(invisible())
-        }
-        edit_requests[[request_id]] <- TRUE
-        owner$edit(
-          payload$index,
-          payload$content,
-          request_id,
-          payload$exchange_id,
-          payload$attachments
-        )
-      })
-    },
-    autoDestroy = FALSE
-  )
-  edit_effect <- shiny::bindEvent(
-    edit_effect,
-    session$input[[paste0(id, "_message_edit")]]
-  )
-  resubmit_requests <- new.env(parent = emptyenv())
-  resubmit_effect <- shiny::observe(
-    {
-      payload <- session$input[[paste0(id, "_message_resubmit")]]
-      v2_run_history_transition(
-        id,
-        session,
-        payload,
-        function(request_id) {
-          if (!owner$ready()) {
-            v2_reject_transition("unavailable")
-          }
-          if (exists(request_id, resubmit_requests, inherits = FALSE)) {
-            return(invisible())
-          }
-          resubmit_requests[[request_id]] <- TRUE
-          owner$resubmit(payload$index, payload$kind, request_id)
-        },
-        operation = "resubmit"
-      )
-    },
-    autoDestroy = FALSE
-  )
-  resubmit_effect <- shiny::bindEvent(
-    resubmit_effect,
-    session$input[[paste0(id, "_message_resubmit")]]
-  )
-  navigate_effect <- shiny::observe(
-    {
-      payload <- session$input[[paste0(id, "_message_navigate")]]
-      v2_run_history_transition(
-        id,
-        session,
-        payload,
-        function(request_id) {
-          if (!owner$ready()) {
-            v2_reject_transition("unavailable")
-          }
-          owner$navigate(payload$index, payload$direction, request_id)
-        },
-        operation = "navigate"
-      )
-    },
-    autoDestroy = FALSE
-  )
-  navigate_effect <- shiny::bindEvent(
-    navigate_effect,
-    session$input[[paste0(id, "_message_navigate")]]
-  )
-
-  # Bookmark stamp: when the app saves server bookmarks, stamp this
-  # chat's current pointer into each bookmark state's values. `NULL` from
-  # `bookmark_pointer()` (no record, no leaf, or an isolated viewer)
-  # writes nothing, so an older stamp in a re-used state is left as it was.
-  # The boot decision reads this key back; the legacy `<id>_history_conversation_id`
-  # stamp stays read-only.
-  stamp_cancel <- NULL
-  if (
-    identical(
-      shiny::getShinyOption("bookmarkStore", default = "disable"),
-      "server"
-    )
-  ) {
-    stamp_key <- paste0(id, "_history_exchange_pointer")
-    stamp_cancel <- session$onBookmark(function(state) {
-      v2_stamp_bookmark_pointer(owner, stamp_key, state)
-    })
-  }
-
-  unregister_end <- session$onSessionEnded(function() {
-    on.exit(cancel())
-    if (!identical(resolve_history_owner(session, id), owner)) {
-      return(invisible())
-    }
-    tryCatch(owner$save_on_disconnect(), error = function(e) {
-      rlang::warn("Could not save conversation on disconnect", parent = e)
-    })
-  })
-  cancel <- function() {
-    unregister_end()
-    if (!is.null(stamp_cancel)) {
-      stamp_cancel()
-    }
-    if (!is.null(edit_effect)) {
-      edit_effect$destroy()
-    }
-    if (!is.null(resubmit_effect)) {
-      resubmit_effect$destroy()
-    }
-    if (!is.null(navigate_effect)) {
-      navigate_effect$destroy()
-    }
-    for (effect in lifecycle_effects) {
-      effect$destroy()
-    }
-    if (!is.null(restore_effect)) {
-      restore_effect$destroy()
-    }
-    if (!is.null(scope_observer)) {
-      scope_observer$destroy()
-    }
-    owner$cancel()
-  }
-  invisible(cancel)
+  invisible(detach)
 }
 
 
-v2_reject_transition <- function(reason, parent = NULL) {
+# --- History transition replies -------------------------------------------
+
+hist_v2_reject_transition <- function(reason, parent = NULL) {
   rlang::abort(reason, class = "shinychat_history_rejected", parent = parent)
 }
 
 
-v2_run_history_transition <- function(
+hist_v2_run_history_transition <- function(
   id,
   session,
   payload,
   action,
-  operation = "edit"
+  owner,
+  operation = "edit",
+  require_ready = TRUE
 ) {
   heading <- switch(
     operation,
@@ -4002,12 +3619,23 @@ v2_run_history_transition <- function(
   }
   on.exit(send("history_transition_complete"), add = TRUE)
   tryCatch(
-    action(request_id),
+    {
+      # Delete needs a partition but need not wait for the initial restore.
+      available <- if (require_ready) {
+        owner$ready()
+      } else {
+        !is.null(owner$partition)
+      }
+      if (!available) {
+        hist_v2_reject_transition("unavailable")
+      }
+      action(request_id)
+    },
     shinychat_history_rejected = function(e) {
       reason <- if (operation == "navigate") {
         "This saved version cannot be shown right now."
       } else if (!operation %in% c("edit", "resubmit")) {
-        # An unresolved conversation may still belong to a producer elsewhere.
+        # A record requiring isolation may still be in use by another session.
         if (identical(e$message, "read_only") && operation == "rename") {
           "This interrupted conversation is read-only, so it cannot be renamed."
         } else if (identical(e$message, "read_only") && operation == "delete") {
@@ -4058,8 +3686,8 @@ call_on_save <- function(fn, values) {
 # failure notifies the user without failing the stream. A stream error
 # propagates without capturing or notifying.
 #
-# `id` and `session` belong to the seam's signature; the ownership path
-# uses neither.
+# The stream's ownership object identifies the owner; `id` and `session`
+# are not used to look it up.
 chat_history_on_response <- function(
   id,
   stream_promise,
@@ -4078,14 +3706,12 @@ chat_history_on_response <- function(
     if (!ownership$current()) {
       return(value)
     }
-    if (!owner$is_replaying) {
-      tryCatch(
-        owner$on_response(ownership),
-        error = function(e) {
-          notify_error("Could not save conversation", e)
-        }
-      )
-    }
+    tryCatch(
+      owner$on_response(ownership),
+      error = function(e) {
+        notify_error("Could not save conversation", e)
+      }
+    )
     value
   })
 }

@@ -35,7 +35,7 @@ hd_replay_envelopes <- function(raw) {
   partition <- conversation_partition("chat", "u1")
   store$put(partition, raw)
   envelopes <- NULL
-  with_v2_chat(deterministic_chat(), store, restore_id = raw$id, {
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = raw$id, {
     envelopes <<- lapply(spy$messages, function(m) m$message)
   })
   Filter(function(e) identical(e$action$type, "message"), envelopes)
@@ -76,41 +76,41 @@ test_that("captured message deps survive the record round trip and stay absent w
     src = list(href = "chart-1.0"),
     script = "chart.js"
   )
-  carrying <- new_v2_captured_message(
+  carrying <- new_hist_v2_captured_message(
     "assistant",
     segments_with_html_deps(
       list(list(content = "<i></i>", content_type = "html")),
       list(dep)
     )
   )
-  plain <- new_v2_captured_message(
+  plain <- new_hist_v2_captured_message(
     "assistant",
     list(list(content = "hi", content_type = "markdown"))
   )
-  record <- new_v2_record("t")
-  record <- v2_open_exchange(record)
+  record <- new_hist_v2_record("t")
+  record <- hist_v2_open_exchange(record)
   node_id <- record@active_leaf
   record@nodes[[node_id]]@messages <- list(carrying, plain)
 
-  parsed <- v2_parse_record(v2_detach_record(record))
+  parsed <- hist_v2_parse_record(hist_v2_detach_record(record))
   expect_identical(
     segments_html_deps(parsed@nodes[[node_id]]@messages[[1]]@segments),
     list(dep)
   )
-  raw <- v2_detach_record(record)
+  raw <- hist_v2_detach_record(record)
   expect_identical(
     names(raw$nodes[[node_id]]$messages[[2]]$segments[[1]]),
     c("content", "content_type")
   )
   # Round tripping the parsed record writes the same bytes.
-  expect_identical(v2_detach_record(parsed), raw)
+  expect_identical(hist_v2_detach_record(parsed), raw)
 })
 
 test_that("model-derived display keeps tool-card dependencies for a fresh session", {
   dep <- hd_dependency("hd-model-dep")
   store <- InMemoryConversationStore$new()
   raw <- NULL
-  with_v2_chat(deterministic_tool_chat(dep), store, {
+  with_hist_v2_chat(deterministic_tool_chat(dep), store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "go")
     wait_for(session, function() identical(owner$record@response_count, 1L))
@@ -140,7 +140,7 @@ test_that("slash display keeps its dependencies for a fresh session", {
   dep <- hd_dependency("hd-slash-dep")
   store <- InMemoryConversationStore$new()
   raw <- NULL
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     chat$slash_command("widget", "Show a widget", function() {
       chat$append(htmltools::tagList(htmltools::div("widget"), dep))
@@ -170,7 +170,7 @@ test_that("slash display keeps its dependencies for a fresh session", {
 test_that("slash display of plain text records no dependencies", {
   store <- InMemoryConversationStore$new()
   raw <- NULL
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     chat$slash_command("plain", "Plain", function() chat$append("just text"))
     session$flushReact()
@@ -208,7 +208,7 @@ test_that("an out-of-band notice keeps its dependencies for a fresh session", {
   })
   store <- InMemoryConversationStore$new()
   raw <- NULL
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     ctx$session <- session
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "go")

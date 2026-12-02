@@ -39,10 +39,10 @@ v1_message_class <- function(messages) {
 # discarded and re-derived from the node's turns (no session, so rich
 # content degrades to its static form and never errors). User-attachment
 # model content is stripped either way. Messages that cannot be
-# represented in a v2 record (system role, or failing V2StoredMessage
+# represented in a v2 record (system role, or failing HistV2StoredMessage
 # validation) are dropped with a warning naming the node.
 #
-# Returns list(display = <named list of V2StoredMessage lists>,
+# Returns list(display = <named list of HistV2StoredMessage lists>,
 # warnings = <character>).
 v1_display_messages <- function(record, warns = character()) {
   display <- list()
@@ -54,31 +54,22 @@ v1_display_messages <- function(record, warns = character()) {
       if (length(node$ui) > 0 && length(node$turns) == 0) {
         warns <- c(
           warns,
-          paste0(
-            "conversation ",
+          sprintf(
+            "conversation %s: node '%s' carried %d stored UI message(s) but no turns to re-derive display from; the message(s) were dropped",
             record$id,
-            ": node '",
             nid,
-            "' carried ",
-            length(node$ui),
-            " stored UI message(s) but no turns to re-derive display from;",
-            " the message(s) were dropped"
+            length(node$ui)
           )
         )
       } else if (length(node$ui) > 1) {
         warns <- c(
           warns,
-          paste0(
-            "conversation ",
+          sprintf(
+            "conversation %s: node '%s' carried %d stored UI message(s) without a version marker, but only one display message can be re-derived from its turns; %d message(s) were dropped",
             record$id,
-            ": node '",
             nid,
-            "' carried ",
             length(node$ui),
-            " stored UI message(s) without a version marker, but only one",
-            " display message can be re-derived from its turns; ",
-            length(node$ui) - 1L,
-            " message(s) were dropped"
+            length(node$ui) - 1L
           )
         )
       }
@@ -88,24 +79,20 @@ v1_display_messages <- function(record, warns = character()) {
     messages <- list()
     for (raw_message in raw) {
       stripped <- strip_stored_attachment_content(raw_message)
-      # The strip flag is a v1-only guard, not part of V2StoredMessage.
+      # The strip flag is a v1-only guard, not part of HistV2StoredMessage.
       stripped$attachment_content_stripped <- NULL
       outcome <- tryCatch(
-        list(stored = v2_stored_message_from_list(stripped)),
+        list(stored = hist_v2_stored_message_from_list(stripped)),
         error = function(e) list(error = conditionMessage(e))
       )
       if (!is.null(outcome$error)) {
         warns <- c(
           warns,
-          paste0(
-            "conversation ",
+          sprintf(
+            "conversation %s: node '%s' had a stored UI message that cannot be represented in the exchange-tree record (invalid message: %s); it was dropped",
             record$id,
-            ": node '",
             nid,
-            "' had a stored UI message that cannot be represented in the",
-            " exchange-tree record (invalid message: ",
-            outcome$error,
-            "); it was dropped"
+            outcome$error
           )
         )
         next
@@ -113,13 +100,10 @@ v1_display_messages <- function(record, warns = character()) {
       if (identical(outcome$stored@role, "system")) {
         warns <- c(
           warns,
-          paste0(
-            "conversation ",
+          sprintf(
+            "conversation %s: node '%s' had a stored UI message that cannot be represented in the exchange-tree record (system role); it was dropped",
             record$id,
-            ": node '",
-            nid,
-            "' had a stored UI message that cannot be represented in the",
-            " exchange-tree record (system role); it was dropped"
+            nid
           )
         )
         next
@@ -135,7 +119,7 @@ v1_display_messages <- function(record, warns = character()) {
 # (regenerate siblings each keep their own copy, never a shared object),
 # with empty attachments dropped to NULL.
 v1_input_message <- function(stored) {
-  V2StoredMessage(
+  HistV2StoredMessage(
     version = stored@version,
     role = stored@role,
     segments = stored@segments,
@@ -144,7 +128,7 @@ v1_input_message <- function(stored) {
     } else {
       NULL
     },
-    extra = v2_empty_extra()
+    extra = hist_v2_empty_extra()
   )
 }
 
@@ -179,7 +163,7 @@ v1_best_effort_leaf <- function(exchanges, root_id) {
 # on import (icons are a live-capture concern), empty attachments drop to
 # NULL like Python's CapturedMessage.from_stored_message.
 v1_captured_message <- function(stored) {
-  new_v2_captured_message(
+  new_hist_v2_captured_message(
     role = stored@role,
     segments = stored@segments,
     icon = NULL,
@@ -209,7 +193,7 @@ v1_check_record_shape <- function(record) {
     invalid("the record must be an object")
   }
   is_string_or_null <- function(x) {
-    is.null(x) || (is.character(x) && length(x) == 1L && !is.na(x))
+    rlang::is_null(x) || rlang::is_string(x)
   }
   if (!is_string_or_null(record$current_leaf)) {
     invalid("`current_leaf` must be a string")
@@ -255,11 +239,11 @@ v1_check_record_shape <- function(record) {
 # (re-parented under the synthesized root), interrupted inputs (cancelled
 # bare exchanges), pointerless records, and the damaged shapes -- stale or
 # one-sided pointers, orphaned parents, a dangling current_leaf -- that
-# import best-effort. Returns list(record = <V2Record>,
+# import best-effort. Returns list(record = <HistV2Record>,
 # warnings = <character>), where `warnings` names genuinely lossy steps
 # only. Every imported exchange is a restorable position (checkpoint
-# "valid"), so an imported record is never unresolved.
-v2_import_v1_record <- function(record) {
+# "valid"), so an imported record never requires isolation.
+hist_v2_import_v1_record <- function(record) {
   v1_check_record_shape(record)
   derived <- v1_display_messages(record)
   display <- derived$display
@@ -283,13 +267,12 @@ v2_import_v1_record <- function(record) {
   # The v1 record's root level: parentless nodes, plus nodes whose stored
   # parent names no node in the record. Both re-parent under the
   # synthesized root.
-  root_level <- node_ids[vapply(
+  root_level <- node_ids[map_lgl(
     node_ids,
     function(nid) {
       parent <- nodes[[nid]]$parent
       is.null(parent) || !parent %in% node_ids
-    },
-    logical(1)
+    }
   )]
 
   # The synthesized root never collides with a v1 node id: membership
@@ -346,10 +329,9 @@ v2_import_v1_record <- function(record) {
   # path to stop there too.
   has_bare <- function(nid) {
     children <- existing_children[[nid]]
-    response_ids <- children[vapply(
+    response_ids <- children[map_lgl(
       children,
-      function(child) identical(klass[[child]], "response"),
-      logical(1)
+      function(child) identical(klass[[child]], "response")
     )]
     selected <- effective_selected(nid)
     if (is.null(selected) || !selected %in% response_ids) {
@@ -358,10 +340,9 @@ v2_import_v1_record <- function(record) {
     if (identical(nid, record$current_leaf)) {
       return(TRUE)
     }
-    any(vapply(
+    any(map_lgl(
       children,
-      function(child) !identical(klass[[child]], "response"),
-      logical(1)
+      function(child) !identical(klass[[child]], "response")
     ))
   }
 
@@ -451,8 +432,7 @@ v2_import_v1_record <- function(record) {
   # v1's turn context is folded per exchange below, and the record's
   # values land on the active leaf.
   exchanges <- list()
-  exchanges[[root_id]] <- new_v2_exchange_node(
-    parent_id = NULL,
+  exchanges[[root_id]] <- HistV2ExchangeNode(
     status = "ok",
     checkpoint = "valid",
     created_at = record$created_at
@@ -529,14 +509,14 @@ v2_import_v1_record <- function(record) {
     # path), so restore shows the display and sets model_unavailable
     # instead of silently continuing with an empty context.
     turns_entry <- if (turns_missing) {
-      new_v2_state_entry(
+      new_hist_v2_state_entry(
         "shinychat:turns",
         version = 0L,
         mode = "snapshot",
         data = list()
       )
     } else {
-      new_v2_state_entry(
+      new_hist_v2_state_entry(
         "shinychat:turns",
         version = 1L,
         mode = "delta",
@@ -544,7 +524,7 @@ v2_import_v1_record <- function(record) {
       )
     }
 
-    exchange <- new_v2_exchange_node(
+    exchange <- HistV2ExchangeNode(
       parent_id = parent_id,
       # The input row is not exchange content: an input-bearing exchange
       # whose display holds nothing past the input is a cancelled exchange.
@@ -622,19 +602,16 @@ v2_import_v1_record <- function(record) {
     active_leaf <- v1_best_effort_leaf(exchanges, root_id)
     warns <- c(
       warns,
-      paste0(
-        "conversation ",
+      sprintf(
+        "conversation %s: current leaf '%s' is not a node in this record; the best-effort leaf '%s' was imported instead",
         record$id,
-        ": current leaf '",
         current_leaf,
-        "' is not a node in this record; the best-effort leaf '",
-        active_leaf,
-        "' was imported instead"
+        active_leaf
       )
     )
   }
 
-  imported <- V2Record(
+  imported <- HistV2Record(
     schema_version = 2L,
     id = record$id,
     title = record$title,
@@ -647,27 +624,27 @@ v2_import_v1_record <- function(record) {
     next_node_seq = 1L,
     active_leaf = active_leaf,
     bookmark_state_id = record$bookmark_state_id,
-    extra = v2_empty_extra()
+    extra = hist_v2_empty_extra()
   )
 
   # Walks the path root -> leaf, setting selected_child along it and
   # aborting on a cycle or a dangling parent, so the pointers on the
   # active path are consistent with the leaf (and the leaf's own pointer
   # is cleared, as v1 does).
-  imported <- v2_set_active_leaf(imported, active_leaf)
+  imported <- hist_v2_set_active_leaf(imported, active_leaf)
 
   # Released v1 kept one application-values object for the whole
   # conversation; v2 records values per exchange. The imported object
-  # lands on the active leaf -- the position v1 considered current --
+  # lands on the active leaf -- the selected node v1 considered current --
   # even when it is empty: an empty object is an explicit value. Built
-  # directly on the node (v2_set_state_entry would bump updated_at).
+  # directly on the node (hist_v2_set_state_entry would bump updated_at).
   leaf_id <- imported@active_leaf
   leaf <- imported@nodes[[leaf_id]]
-  leaf@state[["shinychat:values"]] <- new_v2_state_entry(
+  leaf@state[["shinychat:values"]] <- new_hist_v2_state_entry(
     "shinychat:values",
     version = 1L,
     mode = "snapshot",
-    data = v2_canonical_values(record$values %||% list())
+    data = hist_v2_canonical_values(record$values %||% list())
   )
   imported@nodes[[leaf_id]] <- leaf
 

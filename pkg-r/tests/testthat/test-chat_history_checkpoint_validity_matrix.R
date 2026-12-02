@@ -4,7 +4,7 @@
 # test_history_checkpoint_validity.py::test_portable_checkpoint_classification_fixture.
 #
 # Two things run here:
-# - the matrix cases: `v2_node_from_list()` must classify a node whose
+# - the matrix cases: `hist_v2_node_from_list()` must classify a node whose
 #   stored data has no `checkpoint` field exactly like Python's
 #   `ExchangeNode.checkpoint_state` (explicit value wins; a non-pending
 #   status is `valid`; a pending, empty, parentless node is `valid`; else
@@ -32,11 +32,11 @@ test_that("checkpoint validity matrix shape", {
 
 check_validity_case <- function(case) {
   data <- c(list(created_at = "2026-10-22T00:00:00Z"), case$node)
-  node <- v2_node_from_list(data, node_id = case$name)
+  node <- hist_v2_node_from_list(data, node_id = case$name)
   # The production serializer plus the JSON round trip every store write
   # goes through: the derived checkpoint persists like an explicit one.
-  again <- v2_node_from_list(
-    v2_json_roundtrip(v2_node_to_list(node)),
+  again <- hist_v2_node_from_list(
+    hist_v2_json_roundtrip(hist_v2_node_to_list(node)),
     node_id = case$name
   )
   expect_identical(
@@ -52,9 +52,9 @@ for (case in validity_matrix$cases) {
 }
 
 test_that("checkpoint validity matrix: record-level root and open exchange", {
-  record <- new_v2_record("new writes")
-  record <- v2_open_exchange(record)
-  detached <- v2_detach_record(record)
+  record <- new_hist_v2_record("new writes")
+  record <- hist_v2_open_exchange(record)
+  detached <- hist_v2_detach_record(record)
   expect_identical(detached$schema_version, 2L)
   expect_identical(detached$nodes$n_0000$checkpoint, "valid")
   expect_identical(detached$nodes$n_0001$checkpoint, "candidate")

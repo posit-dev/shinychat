@@ -79,13 +79,12 @@ build_stored_message_from_content <- function(
 ) {
   parts <- content_to_parts(content)
   all_deps <- list()
-  has_blocks <- any(vapply(parts, inherits, logical(1), "shinychat_block"))
-  has_thinking <- any(vapply(
+  has_blocks <- any(map_lgl(parts, inherits, "shinychat_block"))
+  has_thinking <- any(map_lgl(
     parts,
     function(p) {
       is.character(p) && inherits(p, "shinychat_thinking")
-    },
-    logical(1)
+    }
   ))
 
   if (!has_blocks) {
@@ -93,12 +92,11 @@ build_stored_message_from_content <- function(
       # Fast path: no thinking parts, so all character parts can be pasted
       # into a single segment (existing behavior).
       text <- paste(unlist(parts), collapse = "\n\n")
-      is_html <- any(vapply(
+      is_html <- any(map_lgl(
         parts,
         function(p) {
           is.character(p) && inherits(p, "html")
-        },
-        logical(1)
+        }
       ))
       content_type <- if (is_html) "html" else "markdown"
 
@@ -242,10 +240,9 @@ build_stored_message_from_content <- function(
     # Blocks-only (no string segments): add an empty string segment so
     # htmlDeps can ride on it and the wire always carries at least one
     # string segment.
-    has_string_segment <- any(vapply(
+    has_string_segment <- any(map_lgl(
       segments,
-      function(seg) !"type" %in% names(seg),
-      logical(1)
+      function(seg) !"type" %in% names(seg)
     ))
     if (!has_string_segment) {
       segments <- c(
@@ -283,10 +280,9 @@ segments_with_html_deps <- function(segments, deps) {
   if (length(deps) == 0) {
     return(segments)
   }
-  is_string <- vapply(
+  is_string <- map_lgl(
     segments,
-    function(seg) !"type" %in% names(seg),
-    logical(1)
+    function(seg) !"type" %in% names(seg)
   )
   if (!any(is_string)) {
     segments <- c(list(list(content = "", content_type = "markdown")), segments)
@@ -394,18 +390,16 @@ strip_stored_attachment_content <- function(message) {
     }
   }
 
-  keep <- vapply(
+  keep <- map_lgl(
     segments,
     function(segment) {
       "type" %in% names(segment) || nzchar(segment$content %||% "")
-    },
-    logical(1)
+    }
   )
   segments <- segments[keep]
-  has_string_segment <- any(vapply(
+  has_string_segment <- any(map_lgl(
     segments,
-    function(segment) !"type" %in% names(segment),
-    logical(1)
+    function(segment) !"type" %in% names(segment)
   ))
   if (!has_string_segment) {
     segments <- c(
@@ -484,14 +478,11 @@ check_schema_version <- function(version) {
   ) {
     version_label <- paste(utils::capture.output(dput(version)), collapse = " ")
     rlang::abort(
-      paste0(
-        "Unsupported conversation record schema version: ",
+      sprintf(
+        "Unsupported conversation record schema version: %s (supported: %d-%d)",
         version_label,
-        " (supported: ",
         MIN_SCHEMA_VERSION,
-        "-",
-        MAX_SCHEMA_VERSION,
-        ")"
+        MAX_SCHEMA_VERSION
       ),
       class = "shinychat_error_unsupported_schema_version"
     )

@@ -1046,19 +1046,12 @@ chat_append <- function(
   role <- match.arg(role)
 
   owner <- resolve_history_owner(session, id)
-  # An active stream refuses a complete append, so it must not take either
-  # direct path to the wire. The slash display and an open exchange's
-  # out-of-band UI each display the message and capture it for the exchange.
+  # When a stream holds the display, let the normal reservation reject the
+  # append before it can reach the wire or history.
   if (
     inherits(owner, "HistoryOwnerV2") && !display_stream_active(id, session)
   ) {
-    display <- owner$append_slash_display(response, role, icon)
-    if (is.null(display)) {
-      display <- owner$append_pending_ui(response, role, icon)
-    }
-    if (is.null(display)) {
-      display <- owner$append_inputless_ui(response, role, icon)
-    }
+    display <- owner$append_ui(response, role, icon)
     if (!is.null(display)) {
       return(display)
     }
@@ -1974,7 +1967,7 @@ chat_append_stream <- function(
     # The caller may already have bound this stream to an exchange. Settle it
     # as a failed start, or the exchange stays pending and refuses all input.
     if (!is.null(ownership) && ownership$current()) {
-      settle_failed_ownership(ownership, V2_ERROR_STREAM_START)
+      settle_failed_ownership(ownership, HIST_V2_ERROR_STREAM_START)
     }
     return(report_refused_append(id, result, session))
   }
@@ -2013,9 +2006,9 @@ chat_append_stream <- function(
       settle_failed_ownership(
         ownership,
         if (ownership$streamed()) {
-          V2_ERROR_STREAM_TERMINAL
+          HIST_V2_ERROR_STREAM_TERMINAL
         } else {
-          V2_ERROR_STREAM_START
+          HIST_V2_ERROR_STREAM_START
         }
       )
     }

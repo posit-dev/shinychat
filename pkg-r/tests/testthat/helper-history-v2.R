@@ -75,11 +75,9 @@ only_record <- function(store, partition) {
   store$get(partition, metas[[1]]$id)
 }
 
-# Run `code` in a testServer where the chat is registered the way an app
-# does: one `chat_server()` call with `history = history_options(...)`,
-# which boots the v2 owner itself, before the greeting and client-swap
-# wiring. All input is correlated (completion-v2 wire admission).
-with_v2_chat <- function(
+# Run `code` in a testServer with a public `chat_server()` registration.
+# All input is correlated (completion-v2 wire admission).
+with_hist_v2_chat <- function(
   client,
   store,
   code,
@@ -94,7 +92,7 @@ with_v2_chat <- function(
 ) {
   if (!is.null(restore_id) && identical(restore_mode, "bookmark")) {
     stop(
-      "with_v2_chat(restore_id = , restore_mode = 'bookmark') is not ",
+      "with_hist_v2_chat(restore_id = , restore_mode = 'bookmark') is not ",
       "supported: bookmark mode has no input-bound restore. Give the test ",
       "a caller-provided session whose $restoreContext carries a ",
       "chat_history_exchange_pointer (pattern in test-chat_history_v2_bookmark.R)."

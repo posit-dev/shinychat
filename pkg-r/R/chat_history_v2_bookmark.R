@@ -3,28 +3,20 @@
 # list(conversation_id, node_id)`; a bookmark written by a v1 server
 # carries only the legacy `<id>_history_conversation_id` string and is read
 # only. This file is the pure seam that parses one bookmark's values and
-# stamps one out; deciding what to restore from the stamp at boot is
-# `boot_history_owner_v2()` in `chat_history_v2.R`.
+# stamps one out; deciding what to restore from the stamp at attachment is
+# `hist_v2_attach_owner()` in `chat_history_v2.R`.
 
-# Extract the conversation pointer from one bookmark's saved values.
+# Parse a v2 pointer (`list(conversation_id, node_id)`) or, if absent,
+# fall back to the legacy v1 conversation ID. A present but malformed value
+# marks the result invalid instead of falling back. NULL counts as absent.
 #
-# A v2 stamp is a `list(conversation_id, node_id)` under `stamp_key`; when
-# it is absent, fall back to the legacy v1 conversation stamp under
-# `legacy_key` (its pointer carries no node; the caller resolves it).
-# A present-but-malformed value of either kind marks the outcome invalid
-# instead of silently falling back. Ports Python's `_parse_bookmark_pointer`
-# exactly: a present v2 value never reads the legacy key, and `NULL` under
-# either key counts as absent.
-#
-# @param values The bookmark's saved values (a named list).
-# @param stamp_key The v2 stamp key (`<id>_history_exchange_pointer`).
-# @param legacy_key The v1 stamp key (`<id>_history_conversation_id`).
+# @param pointer The v2 stamp value (`<id>_history_exchange_pointer`).
+# @param legacy The v1 stamp value (`<id>_history_conversation_id`).
 # @return A `list(pointer, invalid)`: `pointer` is a named
 #   `list(conversation_id, node_id)` (a legacy pointer has a `NULL`
 #   `node_id`) or `NULL`; `invalid` is TRUE only for a present-but-malformed
 #   value, and it never co-occurs with a pointer.
-v2_parse_bookmark_pointer <- function(values, stamp_key, legacy_key) {
-  pointer <- values[[stamp_key]]
+hist_v2_parse_bookmark_pointer <- function(pointer, legacy) {
   if (!is.null(pointer)) {
     if (
       is.list(pointer) &&
@@ -49,7 +41,6 @@ v2_parse_bookmark_pointer <- function(values, stamp_key, legacy_key) {
   # stamp. The v2 pointer above keeps precedence when both keys exist; a
   # present-but-invalid v2 pointer still fails loudly rather than silently
   # falling back.
-  legacy <- values[[legacy_key]]
   if (!is.null(legacy)) {
     if (rlang::is_string(legacy) && nzchar(legacy)) {
       return(list(
@@ -72,7 +63,7 @@ v2_parse_bookmark_pointer <- function(values, stamp_key, legacy_key) {
 # @param stamp_key The v2 stamp key (`<id>_history_exchange_pointer`).
 # @param state The bookmark state Shiny hands to an `onBookmark` callback;
 #   its `values` is written in place.
-v2_stamp_bookmark_pointer <- function(owner, stamp_key, state) {
+hist_v2_stamp_bookmark_pointer <- function(owner, stamp_key, state) {
   pointer <- owner$bookmark_pointer()
   if (is.null(pointer)) {
     return(invisible())

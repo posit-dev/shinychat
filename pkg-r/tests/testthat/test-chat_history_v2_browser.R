@@ -127,7 +127,7 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
   record <- store$get(partition, metas[[1]]$id)
   expect_identical(record$schema_version, 2L)
   expect_identical(record$nodes$n_0001$checkpoint, "valid")
-  expect_length(v2_resolve_turns(v2_record_from_list(record)), 2L)
+  expect_length(hist_v2_resolve_turns(hist_v2_record_from_list(record)), 2L)
 
   submit("refused")
   app$run_js(
@@ -183,7 +183,7 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
     "n_0002"
   )
   expect_identical(record$nodes$n_0002$checkpoint, "valid")
-  turns <- v2_resolve_turns(v2_record_from_list(record))
+  turns <- hist_v2_resolve_turns(hist_v2_record_from_list(record))
   expect_length(turns, 4L)
 
   fresh <- shinytest2::AppDriver$new(app_dir)
@@ -300,11 +300,11 @@ test_that("a new browser continues the exact saved provider context", {
   terminal <- read_record()
   expect_identical(terminal$nodes$n_0001$checkpoint, "valid")
   expect_equal(terminal$response_count, 1)
-  terminal <- v2_record_from_list(terminal)
-  expect_identical(v2_resolve_system_prompt(terminal), "Be terse.")
+  terminal <- hist_v2_record_from_list(terminal)
+  expect_identical(hist_v2_resolve_system_prompt(terminal), "Be terse.")
   expect_identical(
     vapply(
-      v2_resolve_turns(terminal),
+      hist_v2_resolve_turns(terminal),
       function(turn) {
         turn$props$contents[[1]]$props$text
       },
@@ -496,12 +496,12 @@ test_that("synchronous echoed slash commands capture only real client state", {
     ))
   }
   expect_frame <- function(record, id, prompt) {
-    parsed <- v2_record_from_list(record)
+    parsed <- hist_v2_record_from_list(record)
     expect_equal(
-      lapply(v2_resolve_turns(parsed, id), ellmer_record_from_json),
+      lapply(hist_v2_resolve_turns(parsed, id), ellmer_record_from_json),
       app$get_value(export = "turns")
     )
-    expect_identical(v2_resolve_system_prompt(parsed, id), prompt)
+    expect_identical(hist_v2_resolve_system_prompt(parsed, id), prompt)
     expect_identical(record$nodes[[id]]$status, "ok")
     expect_identical(record$nodes[[id]]$checkpoint, "valid")
   }
@@ -669,12 +669,12 @@ test_that("a restored record without model turns does not greet over its transcr
     full.names = TRUE
   )
   expect_length(files, 1L)
-  record <- v2_record_from_list(jsonlite::fromJSON(
+  record <- hist_v2_record_from_list(jsonlite::fromJSON(
     files[[1]],
     simplifyVector = FALSE
   ))
   expect_identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
-  expect_length(v2_resolve_turns(record), 0L)
+  expect_length(hist_v2_resolve_turns(record), 0L)
   expect_equal(app$get_value(export = "provider_calls"), 0)
 
   withr::local_envvar(SHINYCHAT_TEST_GREETING = "Unexpected greeting")
@@ -787,11 +787,14 @@ test_that("client replacement retains ownership through a held terminal", {
     "replacement"
   )
   expect_identical(saved$nodes$n_0003$checkpoint, "valid")
-  restored <- v2_record_from_list(saved)
-  expect_identical(v2_resolve_system_prompt(restored), "Replacement prompt")
+  restored <- hist_v2_record_from_list(saved)
+  expect_identical(
+    hist_v2_resolve_system_prompt(restored),
+    "Replacement prompt"
+  )
   expect_identical(
     vapply(
-      v2_resolve_turns(restored),
+      hist_v2_resolve_turns(restored),
       function(turn) {
         turn$props$contents[[1]]$props$text
       },
@@ -887,7 +890,7 @@ for (prompt_edit in c("Disconnect prompt", "", "failed save")) {
       saved <- jsonlite::fromJSON(files[[1]], simplifyVector = FALSE)
       prompt <- if (fail_save) "Be terse." else prompt_edit
       expect_identical(
-        v2_resolve_system_prompt(v2_record_from_list(saved)),
+        hist_v2_resolve_system_prompt(hist_v2_record_from_list(saved)),
         prompt
       )
       expect_match(
@@ -1218,13 +1221,13 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
   expect_identical(tail(readLines(events), 3L), c("cleaned", "boot", "ready"))
   expect_equal(sum(readLines(events) == "disconnect-put"), 0L)
   expect_identical(readLines(files[[1]]), saved)
-  record <- v2_record_from_list(jsonlite::fromJSON(
+  record <- hist_v2_record_from_list(jsonlite::fromJSON(
     files[[1]],
     simplifyVector = FALSE
   ))
-  expect_identical(v2_resolve_system_prompt(record), "Be terse.")
+  expect_identical(hist_v2_resolve_system_prompt(record), "Be terse.")
   expect_identical(
-    lapply(v2_resolve_turns(record), function(turn) {
+    lapply(hist_v2_resolve_turns(record), function(turn) {
       turn$props$contents[[1]]$props$text
     }),
     list("original", "echo: original")
@@ -1472,7 +1475,10 @@ exercise_claimed_slash_swap <- function(mode) {
     "replacement"
   )
   expect_equal(terminal$response_count, 1)
-  expect_length(v2_resolve_turns(v2_record_from_list(terminal), "n_0001"), 3L)
+  expect_length(
+    hist_v2_resolve_turns(hist_v2_record_from_list(terminal), "n_0001"),
+    3L
+  )
   submit("after held slash")
   app$wait_for_js(
     "document.querySelector('#chat [role=log]').innerText.includes('replacement: after held slash')"
@@ -1600,12 +1606,12 @@ test_that("idle slash can swap immediately and capture display with the live cli
     ))
   }
   expect_frame <- function(record, id, prompt) {
-    parsed <- v2_record_from_list(record)
+    parsed <- hist_v2_record_from_list(record)
     expect_equal(
-      lapply(v2_resolve_turns(parsed, id), ellmer_record_from_json),
+      lapply(hist_v2_resolve_turns(parsed, id), ellmer_record_from_json),
       app$get_value(export = "turns")
     )
-    expect_identical(v2_resolve_system_prompt(parsed, id), prompt)
+    expect_identical(hist_v2_resolve_system_prompt(parsed, id), prompt)
     expect_identical(record$nodes[[id]]$status, "ok")
     expect_identical(record$nodes[[id]]$checkpoint, "valid")
   }
@@ -1664,10 +1670,13 @@ test_that("idle slash can swap immediately and capture display with the live cli
   )
   expect_identical(tail(metadata_keys(), 1), "6")
   expect_identical(
-    v2_resolve_system_prompt(v2_record_from_list(streamed), "n_0004"),
+    hist_v2_resolve_system_prompt(hist_v2_record_from_list(streamed), "n_0004"),
     "Replacement prompt"
   )
-  expect_length(v2_resolve_turns(v2_record_from_list(streamed), "n_0004"), 3L)
+  expect_length(
+    hist_v2_resolve_turns(hist_v2_record_from_list(streamed), "n_0004"),
+    3L
+  )
 
   submit("after streamed swap")
   expect_equal(
@@ -1680,7 +1689,10 @@ test_that("idle slash can swap immediately and capture display with the live cli
   expect_identical(message_text(quiet_swap, "n_0006"), "/swap quiet")
   expect_identical(quiet_swap$nodes$n_0006$checkpoint, "valid")
   expect_identical(
-    v2_resolve_system_prompt(v2_record_from_list(quiet_swap), "n_0006"),
+    hist_v2_resolve_system_prompt(
+      hist_v2_record_from_list(quiet_swap),
+      "n_0006"
+    ),
     "Replacement prompt"
   )
   submit("after quiet swap")
@@ -1710,7 +1722,7 @@ test_that("idle slash can swap immediately and capture display with the live cli
   expect_equal(
     restored$get_value(export = "live_turns"),
     lapply(
-      v2_resolve_turns(v2_record_from_list(saved_record)),
+      hist_v2_resolve_turns(hist_v2_record_from_list(saved_record)),
       ellmer_record_from_json
     )
   )

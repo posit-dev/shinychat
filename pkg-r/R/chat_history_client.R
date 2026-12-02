@@ -13,7 +13,7 @@ turn_fallback_markdown <- function(recorded_turn) {
     return("")
   }
 
-  texts <- vapply(
+  texts <- map_chr(
     contents,
     function(item) {
       if (grepl("ContentText$", item$class %||% "")) {
@@ -21,8 +21,7 @@ turn_fallback_markdown <- function(recorded_turn) {
       } else {
         ""
       }
-    },
-    character(1)
+    }
   )
 
   paste0(texts, collapse = "")
@@ -42,11 +41,7 @@ ellmer_record_from_json <- function(x) {
     } else if (
       is.list(value) &&
         length(value) &&
-        all(vapply(
-          value,
-          is_recorded,
-          logical(1)
-        ))
+        all(map_lgl(value, is_recorded))
     ) {
       lapply(value, ellmer_record_from_json)
     } else {

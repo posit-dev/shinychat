@@ -1,8 +1,8 @@
 # The owner's one read gate. Every stored record read by
 # HistoryOwnerV2 -- boot restore, the browser/url restore effect,
-# switch_to, rename's write_title, and stored_unresolved -- passes through
-# read_raw(), which lazily imports a v1 record into a detached v2 plain
-# list in memory (Python's _get_record): a released conversation restores,
+# switch_to, rename, and delete -- passes through
+# the typed repository, which imports a v1 record in memory (Python's
+# _get_record): a released conversation restores,
 # continues, saves, and re-opens through the already tested v2 flow. Reads
 # never write; the first write is the upgrade (the Python reference is
 # test_history_controller.py's
@@ -10,7 +10,7 @@
 
 # The released-writer fixture matrix, and the fixture's three files
 # written into a temp FileConversationStore directory in the store's own
-# on-disk layout -- pinned to the u1 scope with_v2_chat() boots its owner
+# on-disk layout -- pinned to the u1 scope with_hist_v2_chat() boots its owner
 # with. Its helpers are file-local to test-chat_history_v1_import.R, so
 # the small ones this file needs are re-created here.
 
@@ -62,7 +62,7 @@ b2_recorded <- function(case) {
   lapply(entries, function(e) jsonlite::unserializeJSON(e$data))
 }
 
-b2_canon <- function(turns) lapply(turns, v2_canonical_turn_json)
+b2_canon <- function(turns) lapply(turns, hist_v2_canonical_turn_json)
 
 # The display the client receives for restored history, as role/content
 # pairs (the shape of the matrix's expected display).
@@ -101,9 +101,9 @@ b2_expected_display <- function(case) {
 # only for a not-sent row, whose messages are empty.
 b2_projection <- function(record) {
   projected <- list()
-  for (nid in v2_path_node_ids(record)) {
+  for (nid in hist_v2_path_node_ids(record)) {
     node <- record@nodes[[nid]]
-    if (v2_node_not_sent(node)) {
+    if (hist_v2_node_not_sent(node)) {
       projected[[length(projected) + 1L]] <- b2_project_message(
         node@input@role,
         node@input@segments,
@@ -168,8 +168,6 @@ b2_collect_lossy_warnings <- function(code) {
 b2_expect_no_lossy_warnings <- function(code) {
   expect_length(b2_collect_lossy_warnings(code), 0L)
 }
-
-b2_private <- function(owner) owner$.__enclos_env__$private
 
 # --- Synthetic v1 plain lists ---------------------------------------------
 #
@@ -381,7 +379,7 @@ test_that("A released v1 conversation restores, continues, and re-opens", {
   restored_values <- NULL
 
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(client, fx$store, restore_id = fx$id, {
+    with_hist_v2_chat(client, fx$store, restore_id = fx$id, {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@id, fx$id)
 
@@ -394,7 +392,7 @@ test_that("A released v1 conversation restores, continues, and re-opens", {
       )
 
       # Values flow through on_restore. The boot restore's dispatch
-      # settled on with_v2_chat()'s first flush, before this block could
+      # settled on with_hist_v2_chat()'s first flush, before this block could
       # register a callback, so observe the values on a restore the block
       # controls.
       chat$history$on_restore(function(values) restored_values <<- values)
@@ -438,7 +436,7 @@ test_that("A released v1 conversation restores, continues, and re-opens", {
   restored_values <- NULL
   fresh <- deterministic_chat()
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(fresh, reader, restore_id = fx$id, {
+    with_hist_v2_chat(fresh, reader, restore_id = fx$id, {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(b2_display(spy), expected_display)
       expect_identical(
@@ -459,7 +457,7 @@ test_that("Reads never rewrite the v1 directory", {
   dir <- withr::local_tempdir()
   fx <- b2_v1_fixture(case, dir)
   partition <- conversation_partition("chat", "u1")
-  live <- v2_detach_record(new_v2_record("Live"))
+  live <- hist_v2_detach_record(new_hist_v2_record("Live"))
   fx$store$put(partition, live)
   live_dir <- file.path(
     dir,
@@ -472,7 +470,7 @@ test_that("Reads never rewrite the v1 directory", {
   live_before <- b2_bytes(live_dir, "record.json")
   client <- deterministic_chat()
 
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     fx$store,
     restore_mode = "browser",
@@ -566,7 +564,7 @@ test_that("Lossy imports warn once per conversation per owner", {
   store$put(partition, b2_lossy_v1_record("c_lossy_2"))
 
   caught <- b2_collect_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_lossy", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_lossy", {
       owner <- resolve_history_owner(session, "chat")
       # The lossy display still restores: one re-derived message per node.
       expect_identical(
@@ -603,7 +601,7 @@ test_that("Lossy imports warn once per conversation per owner", {
   # Per owner, not once ever: a fresh owner over the same store warns
   # again for the same conversation.
   fresh <- b2_collect_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_lossy", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_lossy", {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@id, "c_lossy")
     })
@@ -625,7 +623,7 @@ test_that("Rename, delete, and list treat v1 conversations like v2", {
   second <- b2_v1_fixture(case, dir, id = "c_second")
   store <- FileConversationStore$new(dir)
 
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     ids <- sort(vapply(
       store$list(partition),
       function(meta) meta$id,
@@ -651,10 +649,10 @@ test_that("Rename, delete, and list treat v1 conversations like v2", {
     expect_setequal(list.files(primary$cdir), "record.json")
 
     # The upgraded record kept the recorded display and turns.
-    record <- v2_record_from_list(raw)
+    record <- hist_v2_record_from_list(raw)
     expect_identical(b2_projection(record), case$expect$display)
     expect_identical(
-      b2_canon(v2_resolve_turns(record, record@active_leaf)),
+      b2_canon(hist_v2_resolve_turns(record, record@active_leaf)),
       b2_canon(b2_recorded(case))
     )
 
@@ -685,7 +683,7 @@ test_that("A custom plain-list store upgrades on read and receives only v2", {
   })
   restored_values <- NULL
 
-  with_v2_chat(client, store, restore_id = "c_custom", {
+  with_hist_v2_chat(client, store, restore_id = "c_custom", {
     owner <- resolve_history_owner(session, "chat")
     expect_identical(owner$record@id, "c_custom")
     expected_display <- list(
@@ -744,7 +742,7 @@ test_that("A custom plain-list store upgrades on read and receives only v2", {
   restored_values <- NULL
   fresh <- deterministic_chat()
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(fresh, store, restore_id = "c_custom", {
+    with_hist_v2_chat(fresh, store, restore_id = "c_custom", {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(
         b2_display(spy),
@@ -767,6 +765,25 @@ test_that("A custom plain-list store upgrades on read and receives only v2", {
   })
 })
 
+test_that("V1 restore rejects a cycle in an inactive branch", {
+  skip_if_not_installed("ellmer")
+  v1 <- b2_v1_text_record("c_cycle", "Cyclic")
+  v1$nodes$a <- b2_v1_node("b", "b", list(), list())
+  v1$nodes$b <- b2_v1_node("a", "a", list(), list())
+  store <- B2PlainListStore$new(v1)
+
+  with_hist_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_error(
+      owner$restore("c_cycle"),
+      "Cycle detected in conversation nodes",
+      class = "shinychat_error_invalid_record"
+    )
+    expect_null(owner$record)
+    expect_length(store$puts, 0L)
+  })
+})
+
 test_that("An imported v1 record is an ordinary resolved record", {
   skip_if_not_installed("ellmer")
   case <- b2_case("r_0_5_0")
@@ -786,17 +803,12 @@ test_that("An imported v1 record is an ordinary resolved record", {
   # restore and the delete each send a navigation update that lists the
   # partition, and the schema-3 fixture is skipped with the designed
   # warning each time (an incompatible conversation never hides the
-  # others). The read gate still reports it as NULL, never unresolved.
+  # others). A read error does not prevent deleting the incompatible record.
   expect_warning(
-    with_v2_chat(deterministic_chat(), fx$store, restore_id = fx$id, {
+    with_hist_v2_chat(deterministic_chat(), fx$store, restore_id = fx$id, {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@id, fx$id)
 
-      # stored_unresolved reads through the gate: an imported record is
-      # never unresolved, and a record whose read errors is not unresolved
-      # either (the existing rule -- the error surfaces as NULL).
-      expect_false(b2_private(owner)$stored_unresolved(fx$id))
-      expect_false(b2_private(owner)$stored_unresolved("c_future"))
       expect_identical(b2_bytes(fx$cdir), before)
 
       # Writable like any resolved record: the first write is the upgrade.
@@ -815,6 +827,9 @@ test_that("An imported v1 record is an ordinary resolved record", {
       expect_false(dir.exists(fx$cdir))
       expect_null(owner$record)
       expect_null(fx$store$get(partition, fx$id))
+
+      owner$delete("c_future")
+      expect_false(dir.exists(bad_dir))
     }),
     "Skipping unreadable conversation c_future"
   )
@@ -960,7 +975,7 @@ test_that("an imported record keeps cleaned user text matching a PDF filename", 
   store$put(partition, record)
 
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_pdf", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_pdf", {
       expect_identical(
         resolve_history_owner(session, "chat")$record@id,
         "c_pdf"
@@ -1022,7 +1037,7 @@ test_that("an imported record discards old-format stored UI and re-derives from 
   # Unversioned UI is discarded silently when the turns can re-derive it:
   # the import is not lossy.
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_old_ui", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_old_ui", {
       expect_identical(
         resolve_history_owner(session, "chat")$record@id,
         "c_old_ui"
@@ -1078,7 +1093,7 @@ test_that("an imported record replays current-version stored UI verbatim", {
   store$put(partition, record)
 
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_verbatim", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_verbatim", {
       expect_identical(
         resolve_history_owner(session, "chat")$record@id,
         "c_verbatim"
@@ -1125,7 +1140,7 @@ test_that("an imported record displays a node with neither UI nor turns as text-
   # No stored UI to lose and no turns to re-derive: the fallback is a
   # text-only message, not a lossy import.
   b2_expect_no_lossy_warnings(function() {
-    with_v2_chat(deterministic_chat(), store, restore_id = "c_bare", {
+    with_hist_v2_chat(deterministic_chat(), store, restore_id = "c_bare", {
       expect_identical(
         resolve_history_owner(session, "chat")$record@id,
         "c_bare"

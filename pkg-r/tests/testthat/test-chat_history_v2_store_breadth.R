@@ -18,7 +18,8 @@ sb_case <- function(name) {
 sb_private <- function(owner) owner$.__enclos_env__$private
 
 # The fixture's three files written into `dir` in FileConversationStore's own
-# on-disk layout, pinned to the u1 scope with_v2_chat() boots its owner with.
+# on-disk layout, pinned to the u1 scope with_hist_v2_chat() boots its
+# owner with.
 sb_v1_fixture <- function(case, dir, store_class = FileConversationStore) {
   id <- jsonlite::fromJSON(case$files[["record.json"]])$id
   cdir <- file.path(
@@ -206,7 +207,7 @@ sb_last_update <- function(spy) {
 # notify_error() plus a New chat, never an abort.
 sb_browser_boot <- function(client, store, code) {
   code <- rlang::enquo(code)
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     restore_mode = "browser",
@@ -423,7 +424,7 @@ test_that("A cancelled bare-exchange leaf restores and continues with the unansw
       character(1)
     )
   }
-  with_v2_chat(client, store, restore_id = "c_cancelled", {
+  with_hist_v2_chat(client, store, restore_id = "c_cancelled", {
     owner <- resolve_history_owner(session, "chat")
     expect_null(sb_private(owner)$restriction)
     expect_identical(owner$record@active_leaf, "n_0003")
@@ -440,14 +441,14 @@ test_that("A cancelled bare-exchange leaf restores and continues with the unansw
     # The provider saw the whole unanswered context before the new input.
     expect_identical(turn_texts(seen), c("Hello", "Hi there", "Second"))
     # The continuation hangs under the cancelled leaf.
-    saved <- v2_record_from_list(store$get(NULL, "c_cancelled"))
+    saved <- hist_v2_record_from_list(store$get(NULL, "c_cancelled"))
     expect_identical(saved@nodes[[saved@active_leaf]]@parent_id, "n_0003")
     expect_identical(saved@nodes$n_0003@status, "cancelled")
   })
 
   # Re-opens from the written v2 record through the ordinary path.
   fresh <- deterministic_chat()
-  with_v2_chat(fresh, store, restore_id = "c_cancelled", {
+  with_hist_v2_chat(fresh, store, restore_id = "c_cancelled", {
     expect_identical(
       sb_displayed(spy),
       c("Hello", "Hi there", "Second", "Third", "echo: Third")
@@ -604,7 +605,7 @@ test_that("A v1 record without nodes imports as an empty conversation, unwritten
   client <- deterministic_chat()
   lossy <- 0L
   withCallingHandlers(
-    with_v2_chat(client, store, restore_id = "c_empty", {
+    with_hist_v2_chat(client, store, restore_id = "c_empty", {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@id, "c_empty")
       expect_length(sb_displayed(spy), 0L)
@@ -624,7 +625,7 @@ test_that("A v1 record without nodes imports as an empty conversation, unwritten
 
 test_that("The importer rejects mistyped v1 containers as invalid records", {
   good <- sb_good_v1_record()
-  expect_no_error(v2_import_v1_record(good))
+  expect_no_error(hist_v2_import_v1_record(good))
   mutate <- function(f) {
     record <- good
     f(record)
@@ -665,7 +666,7 @@ test_that("The importer rejects mistyped v1 containers as invalid records", {
   )
   for (name in names(cases)) {
     expect_error(
-      v2_import_v1_record(cases[[name]]),
+      hist_v2_import_v1_record(cases[[name]]),
       class = "shinychat_error_invalid_record",
       label = name
     )
@@ -682,30 +683,30 @@ sb_text_segments <- function(text) {
 # JSON shape a store hands back.
 sb_good_v2_list <- function(id = "c_good", title = "Good v2") {
   segments <- sb_text_segments("hi")
-  record <- new_v2_record(title, id = id)
-  record <- v2_set_state_entry(
+  record <- new_hist_v2_record(title, id = id)
+  record <- hist_v2_set_state_entry(
     record,
     "n_0000",
-    new_v2_state_entry("shinychat:turns", 1L, "snapshot", list())
+    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", list())
   )
-  record <- v2_open_exchange(
+  record <- hist_v2_open_exchange(
     record,
-    new_v2_stored_message("user", segments)
+    new_hist_v2_stored_message("user", segments)
   )
   node <- record@nodes$n_0001
   node@messages <- list(
-    new_v2_captured_message("user", segments),
-    new_v2_captured_message("assistant", sb_text_segments("hello"))
+    new_hist_v2_captured_message("user", segments),
+    new_hist_v2_captured_message("assistant", sb_text_segments("hello"))
   )
   node@status <- "ok"
   node@checkpoint <- "valid"
   record@nodes$n_0001 <- node
-  record <- v2_set_state_entry(
+  record <- hist_v2_set_state_entry(
     record,
     "n_0001",
-    new_v2_state_entry("shinychat:turns", 1L, "delta", list())
+    new_hist_v2_state_entry("shinychat:turns", 1L, "delta", list())
   )
-  v2_detach_record(record)
+  hist_v2_detach_record(record)
 }
 
 sb_malformed_v2_lists <- function() {
@@ -786,14 +787,14 @@ sb_malformed_v2_lists <- function() {
 }
 
 test_that("A good v2 plain list is accepted by the typed reader", {
-  record <- v2_record_from_list(sb_good_v2_list())
-  expect_identical(v2_detach_record(record), sb_good_v2_list(record@id))
+  record <- hist_v2_record_from_list(sb_good_v2_list())
+  expect_identical(hist_v2_detach_record(record), sb_good_v2_list(record@id))
 })
 
 test_that("Every malformed v2 shape is an invalid record from the typed reader", {
   for (name in names(sb_malformed_v2_lists())) {
     expect_error(
-      v2_record_from_list(sb_malformed_v2_lists()[[name]]),
+      hist_v2_record_from_list(sb_malformed_v2_lists()[[name]]),
       class = "shinychat_error_invalid_record",
       label = name
     )
@@ -802,7 +803,7 @@ test_that("Every malformed v2 shape is an invalid record from the typed reader",
   future <- sb_good_v2_list()
   future$schema_version <- 3L
   expect_error(
-    v2_record_from_list(future),
+    hist_v2_record_from_list(future),
     class = "shinychat_error_unsupported_schema_version"
   )
 })
@@ -896,7 +897,7 @@ sb_send <- function(owner, session, text, count) {
 sb_write_branching <- function(store) {
   id <- NULL
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     sb_send(owner, session, "X", 1L)
     sb_send(owner, session, "B", 2L)
@@ -963,7 +964,7 @@ sb_without_nulls <- function(x) {
   lapply(x, sb_without_nulls)
 }
 
-test_that("An inactive rename keeps every unknown field on every node", {
+test_that("An inactive rename keeps non-null unknown fields on every node", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
@@ -971,7 +972,7 @@ test_that("An inactive rename keeps every unknown field on every node", {
   expect_identical(stamped$nodes$n_0002$future_flag, FALSE)
   puts_before <- length(store$puts)
 
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     expect_null(owner$record)
     owner$rename(id, "Renamed")
@@ -980,15 +981,49 @@ test_that("An inactive rename keeps every unknown field on every node", {
   renamed <- store$get(NULL, id)
   expect_identical(renamed$title, "Renamed")
   expect_identical(renamed$title_source, "user")
-  # Everything but the title is byte-for-byte what the store held, nulls
-  # included (a rename rewrites no node).
+  expect_false("future_null" %in% names(renamed))
+  expect_false("future_null" %in% names(renamed$nodes$n_0002))
+  # A title write uses the same null-as-absent rule as other record writes.
+  # State data:null and non-null unknown fields must still be preserved.
   untouched <- c("title", "title_source")
   expect_identical(
-    renamed[setdiff(names(renamed), untouched)],
-    stamped[setdiff(names(stamped), untouched)]
+    sb_without_nulls(renamed[setdiff(names(renamed), untouched)]),
+    sb_without_nulls(stamped[setdiff(names(stamped), untouched)])
   )
   expect_length(store$puts, puts_before + 1L)
 })
+
+for (version in list(2L, 2)) {
+  test_that(
+    paste(
+      "Delete cleans up the bookmark for a malformed v2 record with a",
+      typeof(version),
+      "version"
+    ),
+    {
+      skip_if_not_installed("ellmer")
+      store <- SbJsonStore$new()
+      raw <- hist_v2_detach_record(new_hist_v2_record("Damaged"))
+      raw$schema_version <- version
+      raw$active_leaf <- "missing"
+      raw$bookmark_state_id <- "old-bookmark"
+      # Seed the plain list directly so JSON does not normalize the double.
+      store$records[[raw$id]] <- raw
+      deleted_bookmarks <- character()
+      local_mocked_bindings(delete_bookmark_state = function(state_id) {
+        deleted_bookmarks <<- c(deleted_bookmarks, state_id)
+      })
+
+      with_hist_v2_chat(deterministic_chat(), store, {
+        owner <- resolve_history_owner(session, "chat")
+        owner$delete(raw$id)
+      })
+
+      expect_null(store$get(NULL, raw$id))
+      expect_identical(deleted_bookmarks, "old-bookmark")
+    }
+  )
+}
 
 # Every untouched node, as the typed writer re-emits it.
 sb_expect_node_preserved <- function(after, before, nid) {
@@ -1005,7 +1040,7 @@ test_that("Restore, continue, and save keep unknown fields; nulls drop compactly
   id <- sb_write_branching(store)
   stamped <- sb_stamp_future(store, id)
 
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_id = id,
@@ -1060,7 +1095,7 @@ test_that("A recaptured state entry is replaced whole", {
   expect_identical(entry_before$future_note, "kept")
 
   client <- deterministic_chat()
-  with_v2_chat(client, store, restore_id = id, {
+  with_hist_v2_chat(client, store, restore_id = id, {
     owner <- resolve_history_owner(session, "chat")
     # The live context drifted from the record (a rewritten last reply), so
     # the active leaf's turns entry is recaptured on save.
@@ -1111,7 +1146,7 @@ test_that("An unknown entry on the active path round-trips but restore refuses i
   # A typed get/put round trip keeps the entry byte-identical.
   store$put(
     sb_partition(),
-    v2_record_to_list(v2_record_from_list(stamped))
+    hist_v2_record_to_list(hist_v2_record_from_list(stamped))
   )
   after_put <- store$get(NULL, id)
   expect_identical(
@@ -1121,7 +1156,7 @@ test_that("An unknown entry on the active path round-trips but restore refuses i
   puts <- length(store$puts)
 
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     expect_error(
       owner$restore(id),
@@ -1141,7 +1176,7 @@ test_that("Editing an earlier message keeps the original descendants' fields", {
   id <- sb_write_branching(store)
   stamped <- sb_stamp_future(store, id)
 
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_id = id,
@@ -1283,13 +1318,13 @@ test_that("A failing eviction delete never fails the save or leaves the view beh
   store$fail_delete <- "o_old"
   client <- deterministic_chat()
   warned <- sb_warnings(
-    with_v2_chat(client, store, max_store_mb = 1, {
+    with_hist_v2_chat(client, store, max_store_mb = 1, {
       owner <- resolve_history_owner(session, "chat")
       submit_chat_input(session, "hello")
       wait_for(session, function() identical(owner$record@response_count, 1L))
       # The save went through and the in-memory record is what was stored.
       stored <- store$get(sb_partition(), owner$record@id)
-      expect_identical(v2_detach_record(owner$record), stored)
+      expect_identical(hist_v2_detach_record(owner$record), stored)
       # The undeletable record is still there, untouched.
       expect_identical(store$get(sb_partition(), "o_old")$title, "o_old")
       expect_length(store$deletes, 0L)
@@ -1359,7 +1394,9 @@ test_that("An unknown non-null top-level record field survives get() and put()",
   partition <- conversation_partition("chat", "u1")
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  raw <- v2_detach_record(v2_open_exchange(new_v2_record("Saved")))
+  raw <- hist_v2_detach_record(hist_v2_open_exchange(new_hist_v2_record(
+    "Saved"
+  )))
   raw$future_note <- "kept by a newer writer"
   store$put(partition, raw)
 

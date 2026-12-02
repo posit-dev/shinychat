@@ -5,7 +5,7 @@ test_that("switching captures only the model and restore dispatches saved values
   state <- new.env()
   state$value <- "saved A"
 
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     {
@@ -64,11 +64,45 @@ test_that("switching captures only the model and restore dispatches saved values
   )
 })
 
+test_that("restore dispatches saved app values despite a failed history list read", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  state <- new.env()
+
+  with_hist_v2_chat(
+    client,
+    store,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      submit_chat_input(session, "hello")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      id <- chat$history$conversation_id()
+      owner$new_chat()
+      chat$history$on_restore(function(values) state$restored <- values)
+      store$fail_list <- TRUE
+
+      warning <- expect_warning(
+        owner$restore(id),
+        "Could not send history navigation update"
+      )
+      session$flushReact()
+
+      expect_identical(
+        conditionMessage(warning$parent),
+        "injected list failure"
+      )
+      expect_identical(chat$history$conversation_id(), id)
+      expect_identical(state$restored, list(value = "saved"))
+    },
+    on_save = function(values) list(value = "saved")
+  )
+})
+
 test_that("generated titles and rename only change metadata", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
   saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     {
@@ -103,7 +137,7 @@ test_that("rename collapses Unicode whitespace like Python's str.split()", {
   # whitespace character; the old [[:space:]]+ pattern was NBSP-blind, so
   # an NBSP between words survived where Python stores a plain space.
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -127,7 +161,7 @@ test_that("a rename of only NBSP is a noop, like a blank rename", {
   # Python's rename returns early when the collapsed title has no words
   # left; the NBSP-blind pattern stored a whitespace title instead.
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -155,7 +189,7 @@ test_that("a generated title longer than 80 characters is cut flat at the call s
   # `normalize_title()` in isolation.
   store <- LoggingStore$new()
   long_title <- paste(rep("word", 30L), collapse = " ")
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -188,7 +222,7 @@ test_that("auto titling uses a cloned model and the stream is stamped before wor
     "reply"
   })
   with_mocked_bindings(
-    with_v2_chat(
+    with_hist_v2_chat(
       client,
       store,
       {
@@ -215,7 +249,7 @@ test_that("rename does not settle a pending response or capture app values", {
   client <- deterministic_chat()
   state <- new.env()
   state$saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     {
@@ -244,7 +278,7 @@ test_that("rename does not settle a pending response or capture app values", {
 test_that("New chat retains the saved record when outgoing model capture fails", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     submit_chat_input(session, "saved question")
     owner <- resolve_history_owner(session, "chat")
     wait_for(session, function() identical(owner$record@response_count, 1L))
@@ -261,7 +295,7 @@ test_that("New chat retains the saved record when outgoing model capture fails",
 
 test_that("busy New chat emits its fixed refusal and completes the request", {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -298,7 +332,7 @@ test_that("busy New chat emits its fixed refusal and completes the request", {
 
 test_that("an empty generated title is not retried on subsequent responses", {
   calls <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     LoggingStore$new(),
     {
@@ -319,7 +353,7 @@ test_that("an empty generated title is not retried on subsequent responses", {
 
 test_that("discarding a cancelled draft through New chat clears reactive history identity", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("draft")
     expect_identical(chat$history$conversation_id(), owner$record@id)
@@ -337,7 +371,7 @@ test_that("discarding a cancelled draft through New chat clears reactive history
 
 test_that("wire input waits for the initial browser history decision", {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_mode = "browser",

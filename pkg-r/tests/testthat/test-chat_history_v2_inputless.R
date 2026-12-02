@@ -25,11 +25,11 @@ add_app_turns <- function(client, user = "app question", reply = "app answer") {
   )
 }
 
-test_that("v2_open_inputless_exchange() links, selects and collision-checks the node", {
-  record <- new_v2_record("t")
+test_that("hist_v2_open_inputless_exchange() links, selects and collision-checks the node", {
+  record <- new_hist_v2_record("t")
   # A stale sequence number must not overwrite an existing node.
   record@next_node_seq <- 0L
-  record <- v2_open_inputless_exchange(record)
+  record <- hist_v2_open_inputless_exchange(record)
   expect_identical(record@active_leaf, "n_0001")
   child <- record@nodes[["n_0001"]]
   expect_null(child@input)
@@ -45,7 +45,9 @@ test_that("v2_open_inputless_exchange() links, selects and collision-checks the 
   child_node@status <- "ok"
   child_node@checkpoint <- "valid"
   record@nodes[["n_0001"]] <- child_node
-  again <- v2_record_from_list(v2_json_roundtrip(v2_detach_record(record)))
+  again <- hist_v2_record_from_list(hist_v2_json_roundtrip(hist_v2_detach_record(
+    record
+  )))
   expect_null(again@nodes[["n_0001"]]@input)
   expect_identical(again@nodes[["n_0000"]]@selected_child, "n_0001")
   expect_identical(again@active_leaf, "n_0001")
@@ -53,7 +55,7 @@ test_that("v2_open_inputless_exchange() links, selects and collision-checks the 
 
 test_that("fresh standalone UI lives on the root and later UI on selected inputless children", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     expect_equal(
       sync(chat_append("chat", "first assistant", session = session)),
@@ -100,11 +102,9 @@ test_that("fresh standalone UI lives on the root and later UI on selected inputl
         "assistant: then assistant"
       )
     )
-    # Positions without input offer no direct Edit or Retry.
-    private <- inputless_private(owner)
-    for (id in c("n_0000", "n_0001", "n_0002")) {
-      expect_false(private$can_resubmit(id))
-    }
+    # Positions without input have no row metadata for Edit or Retry.
+    actions <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_false("update_exchange_metadata" %in% actions)
     # The announced conversation and its bookmark name the selected position.
     expect_identical(owner$bookmark_pointer()$node_id, "n_0002")
     expect_identical(shiny::isolate(owner$conversation_id()), record$id)
@@ -115,7 +115,7 @@ test_that("fresh standalone UI lives on the root and later UI on selected inputl
 test_that("standalone UI restores from a fresh file reader and the chat continues", {
   dir <- withr::local_tempdir()
   id <- NULL
-  with_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
+  with_hist_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
     sync(chat_append("chat", "root note", session = session))
     sync(chat_append("chat", "user note", role = "user", session = session))
     id <<- resolve_history_owner(session, "chat")$record@id
@@ -123,7 +123,7 @@ test_that("standalone UI restores from a fresh file reader and the chat continue
   client <- deterministic_chat()
   restored <- NULL
   store <- FileConversationStore$new(dir)
-  with_v2_chat(client, store, restore_id = id, {
+  with_hist_v2_chat(client, store, restore_id = id, {
     session$flushReact()
     restored <<- vapply(
       Filter(
@@ -158,10 +158,45 @@ test_that("standalone UI restores from a fresh file reader and the chat continue
   })
 })
 
+test_that("standalone messages shift the indices for edit and sibling browsing", {
+  with_hist_v2_chat(deterministic_chat(), LoggingStore$new(), {
+    owner <- resolve_history_owner(session, "chat")
+    settled <- function() {
+      node <- owner$record@nodes[[owner$record@active_leaf]]
+      identical(node@checkpoint, "valid")
+    }
+    sync(chat_append("chat", "root note", session = session))
+    sync(chat_append("chat", "user note", role = "user", session = session))
+    submit_chat_input(session, "original")
+    wait_for(session, settled)
+    original <- owner$record@active_leaf
+    expect_true(owner$edit(2L, "replacement", "edit"))
+    wait_for(session, settled)
+
+    spy$messages <- list()
+    expect_true(owner$navigate(2L, "prev", "browse"))
+    expect_identical(owner$record@active_leaf, original)
+    actions <- wire_actions(spy)
+    metadata <- Filter(
+      function(x) identical(x$type, "update_exchange_metadata"),
+      actions
+    )
+    siblings <- Filter(
+      function(x) identical(x$type, "update_siblings"),
+      actions
+    )
+    expect_named(metadata[[1]]$data, "2")
+    expect_identical(
+      siblings[[1]]$data,
+      list("2" = list(index = 0L, total = 2L))
+    )
+  })
+})
+
 test_that("assistant UI records an empty turns delta, or the delta the app added", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     submit_chat_input(session, "question")
     wait_for(session, function() length(store$puts) == 2L)
     # No turns between: the recorded context is unchanged.
@@ -192,7 +227,7 @@ test_that("assistant UI records an empty turns delta, or the delta the app added
 
 test_that("a concluded exchange never reopens for later UI", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     submit_chat_input(session, "question")
     wait_for(session, function() length(store$puts) == 2L)
     before <- store$puts[[2]]$nodes$n_0001
@@ -214,7 +249,7 @@ test_that("a concluded exchange never reopens for later UI", {
 test_that("assistant UI settles app values like a response; user UI captures nothing", {
   store <- LoggingStore$new()
   saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     on_save = function(values) {
@@ -255,7 +290,7 @@ test_that("assistant UI settles app values like a response; user UI captures not
 test_that("moving off a finished candidate invalidates it for good", {
   store <- LoggingStore$new()
   saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     on_save = function(values) {
@@ -295,6 +330,31 @@ test_that("moving off a finished candidate invalidates it for good", {
   )
 })
 
+test_that("assistant UI deltas use the recorded context of an invalid parent", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_hist_v2_chat(
+    client,
+    store,
+    on_save = function(values) list(settled = TRUE),
+    {
+      add_app_turns(client)
+      sync(chat_append("chat", "first note", session = session))
+      expect_identical(store$puts[[1]]$nodes$n_0000$checkpoint, "candidate")
+
+      # The next position leaves the candidate before its app values settle.
+      sync(chat_append("chat", "second note", session = session))
+
+      record <- store$puts[[2]]
+      expect_identical(record$nodes$n_0000$checkpoint, "invalid")
+      entry <- record$nodes$n_0001$state[["shinychat:turns"]]
+      expect_identical(entry$mode, "delta")
+      expect_length(entry$data, 0L)
+      expect_length(hist_v2_resolve_turns(hist_v2_parse_record(record)), 2L)
+    }
+  )
+})
+
 test_that("the first accepted input after standalone UI captures the starting frame", {
   store <- LoggingStore$new()
   client <- deterministic_chat(system_prompt = "P0")
@@ -302,7 +362,7 @@ test_that("the first accepted input after standalone UI captures the starting fr
   app <- new.env()
   app$value <- "V0"
   saves <- 0L
-  with_v2_chat(
+  with_hist_v2_chat(
     client,
     store,
     on_save = function(values) {
@@ -340,10 +400,10 @@ test_that("the first accepted input after standalone UI captures the starting fr
         function(put) !is.null(put$nodes$n_0002),
         logical(1)
       )
-      adm <- v2_record_from_list(store$puts[[which(has_exchange)[[1]]]])
-      expect_identical(v2_resolve_values(adm, "n_0002"), list(v = "V1"))
-      expect_identical(v2_resolve_system_prompt(adm, "n_0002"), "P1")
-      expect_length(v2_resolve_turns(adm, "n_0002"), live_turns)
+      adm <- hist_v2_record_from_list(store$puts[[which(has_exchange)[[1]]]])
+      expect_identical(hist_v2_resolve_values(adm, "n_0002"), list(v = "V1"))
+      expect_identical(hist_v2_resolve_system_prompt(adm, "n_0002"), "P1")
+      expect_length(hist_v2_resolve_turns(adm, "n_0002"), live_turns)
       # The inputless position holds the captured frame; the root keeps its
       # own saved frame.
       expect_identical(
@@ -355,15 +415,15 @@ test_that("the first accepted input after standalone UI captures the starting fr
         list(v = "V1")
       )
       expect_identical(
-        v2_resolve_values(record, "n_0000"),
+        hist_v2_resolve_values(record, "n_0000"),
         list(v = "V0")
       )
-      expect_length(v2_resolve_turns(record, "n_0000"), 0L)
+      expect_length(hist_v2_resolve_turns(record, "n_0000"), 0L)
     }
   )
   # A fresh session restores the whole path and the model context.
   fresh <- deterministic_chat()
-  with_v2_chat(fresh, store, restore_id = id, {
+  with_hist_v2_chat(fresh, store, restore_id = id, {
     session$flushReact()
     owner <- resolve_history_owner(session, "chat")
     expect_identical(owner$record@active_leaf, "n_0002")
@@ -384,7 +444,7 @@ test_that("the first accepted input after standalone UI captures the starting fr
 
 test_that("a first accepted input with no standalone UI still captures the starting frame", {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(system_prompt = "be brief"),
     store,
     on_save = function(values) list(seen = TRUE),
@@ -406,23 +466,21 @@ test_that("a first accepted input with no standalone UI still captures the start
 
 test_that("views that must not record display the append and leave the record alone", {
   conditions <- list(
-    replaying = function(owner, private) owner$is_replaying <- TRUE,
+    replaying = function(owner, private) private$phases$replaying <- TRUE,
     restricted = function(owner, private) {
       private$restriction <- "model_unavailable"
     },
-    interrupted = function(owner, private) {
-      private$restriction <- "interrupted"
-    },
+    interrupted = function(owner, private) private$isolated <- TRUE,
     initializing = function(owner, private) {
-      private$awaiting_initial_decision <- TRUE
+      private$phases$initializing <- TRUE
     },
     restoring = function(owner, private) {
-      private$restore_operation <- list(record_id = "x")
+      private$phases$restoring_values <- list(record_id = "x")
     }
   )
   for (name in names(conditions)) {
     store <- LoggingStore$new()
-    with_v2_chat(deterministic_chat(), store, {
+    with_hist_v2_chat(deterministic_chat(), store, {
       owner <- resolve_history_owner(session, "chat")
       conditions[[name]](owner, inputless_private(owner))
       shown <- length(spy$messages)
@@ -440,7 +498,7 @@ test_that("views that must not record display the append and leave the record al
 
 test_that("an unusable selected leaf displays the append without recording it", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     sync(chat_append("chat", "recorded", session = session))
     puts <- length(store$puts)
@@ -455,18 +513,41 @@ test_that("an unusable selected leaf displays the append without recording it", 
   })
 })
 
+test_that("a fresh assistant position captures turns despite an unrelated missing child link", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(deterministic_chat(), store, {
+    sync(chat_append("chat", "first note", session = session))
+    sync(chat_append("chat", "second note", session = session))
+  })
+  partition <- conversation_partition("chat", "u1")
+  record <- store$puts[[2]]
+  # Restore follows parent pointers even when a reverse link is missing.
+  record$nodes$n_0000$children <- NULL
+  store$put(partition, record)
+
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = record$id, {
+    add_app_turns(client)
+    sync(chat_append("chat", "third note", session = session))
+
+    saved <- store$get(partition, record$id)
+    node <- saved$nodes$n_0002
+    expect_identical(saved$active_leaf, "n_0002")
+    expect_identical(node$checkpoint, "valid")
+    expect_identical(inputless_display(node), "assistant: third note")
+    expect_length(hist_v2_resolve_turns(hist_v2_parse_record(saved)), 2L)
+  })
+})
+
 test_that("a failed model capture keeps the displayed UI and marks it invalid", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
-    owner <- resolve_history_owner(session, "chat")
-    private <- inputless_private(owner)
-    unlockBinding("capture_inputless_model", private)
-    private$capture_inputless_model <- function(record, node_id) {
-      stop("capture exploded")
-    }
-    suppressMessages(suppressWarnings(
-      sync(chat_append("chat", "kept", session = session))
-    ))
+  with_hist_v2_chat(deterministic_chat(), store, {
+    testthat::with_mocked_bindings(
+      suppressMessages(suppressWarnings(
+        sync(chat_append("chat", "kept", session = session))
+      )),
+      get_turns_recorded = function(client) stop("capture exploded")
+    )
     record <- store$puts[[1]]
     expect_identical(record$nodes$n_0000$checkpoint, "invalid")
     expect_identical(inputless_display(record$nodes$n_0000), "assistant: kept")
@@ -476,7 +557,7 @@ test_that("a failed model capture keeps the displayed UI and marks it invalid", 
 
 test_that("a failed save is reported without failing the append", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     unlockBinding("put", store)
     store$put <- function(partition, record) stop("disk full")
@@ -491,7 +572,7 @@ test_that("a failed save is reported without failing the append", {
 
 test_that("the first typed message names a conversation standalone UI created", {
   store <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store, {
+  with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
     sync(chat_append("chat", "note", session = session))
     expect_identical(owner$record@title, "New chat")
@@ -503,7 +584,7 @@ test_that("the first typed message names a conversation standalone UI created", 
 
   # A title the user or the model chose is never overwritten.
   store2 <- LoggingStore$new()
-  with_v2_chat(deterministic_chat(), store2, {
+  with_hist_v2_chat(deterministic_chat(), store2, {
     owner <- resolve_history_owner(session, "chat")
     sync(chat_append("chat", "note", session = session))
     owner$record@title <- "Chosen"

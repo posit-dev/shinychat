@@ -109,7 +109,7 @@ ri_bytes <- function(fx, id) {
 }
 
 ri_parsed <- function(fx, id) {
-  v2_record_from_list(
+  hist_v2_record_from_list(
     jsonlite::fromJSON(ri_file(fx, id), simplifyVector = FALSE)
   )
 }
@@ -161,7 +161,7 @@ ri_notifications <- function(env = parent.frame()) {
 # Returns the conversation ID.
 ri_write <- function(fx, shape = "stopped") {
   id <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_quiet({
@@ -219,7 +219,7 @@ ri_write <- function(fx, shape = "stopped") {
 # A fresh session over the same file. `code` runs with `owner` bound.
 ri_session <- function(fx, code, ...) {
   code <- rlang::enquo(code)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -279,9 +279,9 @@ ri_node <- function(
   checkpoint = "valid",
   text = "q"
 ) {
-  record <- v2_open_exchange(
+  record <- hist_v2_open_exchange(
     record,
-    new_v2_stored_message(
+    new_hist_v2_stored_message(
       "user",
       list(list(content = text, content_type = "markdown"))
     ),
@@ -291,14 +291,17 @@ ri_node <- function(
   node <- record@nodes[[id]]
   node@status <- status
   node@checkpoint <- checkpoint
-  node@messages <- list(new_v2_captured_message("user", node@input@segments))
+  node@messages <- list(new_hist_v2_captured_message(
+    "user",
+    node@input@segments
+  ))
   record@nodes[[id]] <- node
   record
 }
 
 test_that("the unresolved predicate, coherent leaf and isolated view are pure", {
-  record <- new_v2_record("t")
-  root <- v2_root_id(record)
+  record <- new_hist_v2_record("t")
+  root <- hist_v2_root_id(record)
   record <- ri_node(record, root) # n_0001 valid
   record <- ri_node(record, "n_0001") # n_0002 valid
   record <- ri_node(record, "n_0001", "pending", "candidate") # n_0003
@@ -308,20 +311,29 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
   record@nodes$n_0006@not_sent <- TRUE
   record <- ri_node(record, "n_0002", "ok", "invalid") # n_0007
 
-  expect_false(v2_unresolved_record(v2_set_active_leaf(record, "n_0002")))
-  expect_false(v2_unresolved_record(v2_set_active_leaf(record, "n_0006")))
+  expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
+    record,
+    "n_0002"
+  )))
+  expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
+    record,
+    "n_0006"
+  )))
   for (leaf in c("n_0003", "n_0005", "n_0007")) {
-    expect_true(v2_unresolved_record(v2_set_active_leaf(record, leaf)))
+    expect_true(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
+      record,
+      leaf
+    )))
   }
-  expect_identical(v2_coherent_leaf(record, "n_0005"), "n_0002")
-  expect_identical(v2_coherent_leaf(record, "n_0006"), "n_0006")
-  expect_identical(v2_coherent_leaf(record, "n_0003"), "n_0001")
+  expect_identical(hist_v2_nearest_restorable(record, "n_0005"), "n_0002")
+  expect_identical(hist_v2_nearest_restorable(record, "n_0006"), "n_0006")
+  expect_identical(hist_v2_nearest_restorable(record, "n_0003"), "n_0001")
 
-  record <- v2_set_active_leaf(record, "n_0005")
-  before <- v2_record_to_list(record)
-  view <- v2_isolated_view(record)
+  record <- hist_v2_set_active_leaf(record, "n_0005")
+  before <- hist_v2_record_to_list(record)
+  view <- hist_v2_isolated_view(record)
   # The source is untouched; only the view is pruned.
-  expect_identical(v2_record_to_list(record), before)
+  expect_identical(hist_v2_record_to_list(record), before)
   expect_setequal(
     names(view@nodes),
     c(root, "n_0001", "n_0002", "n_0003", "n_0004", "n_0006")
@@ -334,16 +346,16 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
   expect_length(record@nodes$n_0003@messages, 1L)
   expect_identical(view@nodes$n_0001@children, c("n_0002", "n_0003"))
   expect_identical(
-    names(v2_checkpoint_siblings(view, "n_0002")),
+    names(hist_v2_checkpoint_siblings(view, "n_0002")),
     c("n_0002", "n_0003")
   )
 
   # A record with nothing coherent restores the root alone.
-  only_root <- new_v2_record("t")
+  only_root <- new_hist_v2_record("t")
   only_root <- ri_node(only_root, root, "pending", "candidate")
   only_root@nodes[[root]]@checkpoint <- "invalid"
-  expect_true(v2_unresolved_record(only_root))
-  empty <- v2_isolated_view(only_root)
+  expect_true(hist_v2_record_requires_isolation(only_root))
+  empty <- hist_v2_isolated_view(only_root)
   expect_identical(names(empty@nodes), root)
   expect_identical(empty@active_leaf, root)
   expect_length(empty@nodes[[root]]@children, 0L)
@@ -354,7 +366,7 @@ test_that("A stopped stream reloads as an interrupted viewer at its checkpoint",
   id <- ri_write(fx, "branch")
   stored <- ri_parsed(fx, id)
   expect_identical(stored@nodes$n_0004@status, "pending")
-  expect_true(v2_unresolved_record(stored))
+  expect_true(hist_v2_record_requires_isolation(stored))
   before <- ri_snapshot(fx)
   seen <- ri_notifications()
 
@@ -417,7 +429,7 @@ test_that("A stopped stream reloads as an interrupted viewer at its checkpoint",
     expect_true(owner$navigate(2L, "prev", "p1"))
     expect_identical(owner$record@active_leaf, "n_0002")
     expect_identical(tail(ri_displayed(spy), 2L), c("B", "echo: B"))
-    expect_identical(ri_private(owner)$restriction, "interrupted")
+    expect_true(ri_private(owner)$isolated)
     expect_equal(
       ri_last(spy, "update_siblings")$data[["2"]],
       list(index = 0L, total = 2L)
@@ -442,7 +454,7 @@ test_that("An interrupted record with no checkpoint restores an empty view", {
   id <- ri_write(fx, "root")
   stored <- ri_parsed(fx, id)
   expect_identical(stored@active_leaf, "n_0001")
-  expect_true(v2_unresolved_record(stored))
+  expect_true(hist_v2_record_requires_isolation(stored))
   before <- ri_snapshot(fx)
 
   ri_session(fx, {
@@ -490,10 +502,10 @@ test_that("New chat from an interrupted root-only view starts a normal chat", {
   before <- ri_snapshot(fx)
   ri_session(fx, {
     ri_restore(owner, session, id)
-    expect_identical(ri_private(owner)$restriction, "interrupted")
+    expect_true(ri_private(owner)$isolated)
     owner$new_chat()
     expect_null(owner$record)
-    expect_null(ri_private(owner)$restriction)
+    expect_false(ri_private(owner)$isolated)
     expect_identical(ri_snapshot(fx), before)
 
     ri_send(owner, session, "fresh", 1L)
@@ -523,14 +535,51 @@ test_that("an interrupted record whose coherent context is unusable stays interr
       ri_restore(owner, session, id),
       "model context is unavailable"
     )
-    # The first reason stays: the record is isolated, not merely incompatible.
-    expect_identical(ri_private(owner)$restriction, "interrupted")
+    # The source is isolated and the model is unavailable, but isolation
+    # takes precedence in the wire reason.
+    expect_true(ri_private(owner)$isolated)
+    expect_identical(ri_private(owner)$restriction, "model_unavailable")
     expect_identical(
       ri_last(spy, "history_update")$active_read_only_reason,
       "interrupted"
     )
     expect_length(fx$client$get_turns(), 0L)
     owner$save_on_disconnect()
+  })
+  expect_identical(ri_snapshot(fx), before)
+})
+
+test_that("Completing model recovery after browsing never clears isolation", {
+  fx <- ri_fixture()
+  id <- ri_write(fx, "branch")
+  partition <- conversation_partition("chat", "u1")
+  raw <- fx$store$get(partition, id)
+  raw$nodes$n_0003$state[["shinychat:turns"]]$version <- 2L
+  fx$store$put(partition, raw)
+  before <- ri_snapshot(fx)
+
+  ri_session(fx, {
+    expect_warning(
+      ri_restore(owner, session, id),
+      "model context is unavailable"
+    )
+    private <- ri_private(owner)
+    expect_true(owner$navigate(2L, "prev", "to-compatible"))
+    expect_identical(owner$record@active_leaf, "n_0002")
+    expect_identical(fx$values, list(label = "b"))
+    expect_length(fx$client$get_turns(), 0L)
+    expect_identical(private$restriction, "model_unavailable")
+
+    # Isolated browsing never rewinds the model. Exercise recovery directly
+    # to verify that even clearing the restriction cannot authorize writes.
+    private$apply_model(owner$record, "n_0002")
+    expect_true(private$finish_recovery())
+    expect_null(private$restriction)
+    private$send_navigation_update()
+    update <- ri_last(spy, "history_update")
+    expect_true(update$active_read_only)
+    expect_identical(update$active_read_only_reason, "interrupted")
+    expect_null(owner$bookmark_pointer())
   })
   expect_identical(ri_snapshot(fx), before)
 })
@@ -555,7 +604,7 @@ test_that("an interrupted record can restore at a not-sent position", {
     spy$messages <- list()
     ri_restore(owner, session, id)
     expect_identical(owner$record@active_leaf, "n_0002")
-    expect_identical(ri_private(owner)$restriction, "interrupted")
+    expect_true(ri_private(owner)$isolated)
     expect_true(owner$navigate(2L, "next", "to-not-sent"))
     expect_identical(owner$record@active_leaf, "n_0004")
     expect_false(ri_last(spy, "history_update")$active_can_resubmit)
@@ -591,7 +640,7 @@ ri_viewer <- function(fx, session, store, partition) {
 test_that("A viewer never overwrites a producer that is still streaming", {
   fx <- ri_fixture()
   seen <- ri_notifications()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     producer <- resolve_history_owner(session, "chat")
     fx$label <- "x"
@@ -612,7 +661,7 @@ test_that("A viewer never overwrites a producer that is still streaming", {
     viewer$restore(id)
     session$flushReact()
     viewer_private <- ri_private(viewer)
-    expect_identical(viewer_private$restriction, "interrupted")
+    expect_true(viewer_private$isolated)
     expect_identical(viewer$record@active_leaf, "n_0001")
     # The app changes the viewer's live model after the restore, so an
     # unguarded capture would have something to write over the producer.
@@ -651,7 +700,7 @@ test_that("A viewer never overwrites a producer that is still streaming", {
       "echo: held"
     )
     expect_identical(
-      v2_resolve_values(final, "n_0002"),
+      hist_v2_resolve_values(final, "n_0002"),
       list(label = "held")
     )
   })
@@ -665,7 +714,7 @@ ri_viewer_session <- function(fx, id, code) {
   code <- rlang::enquo(code)
   ri_session(fx, {
     ri_restore(owner, session, id)
-    expect_identical(ri_private(owner)$restriction, "interrupted")
+    expect_true(ri_private(owner)$isolated)
     rlang::eval_tidy(
       code,
       data = list(
@@ -751,24 +800,24 @@ test_that("Save, disconnect, outgoing and New chat captures are no-ops", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-test_that("The persist chokepoint refuses an interrupted source", {
+test_that("The repository refuses writes to an interrupted source", {
   fx <- ri_fixture()
   id <- ri_write(fx, "branch")
   before <- ri_snapshot(fx)
   ri_viewer_session(fx, id, {
     private <- ri_private(owner)
     expect_error(
-      private$persist(),
+      private$put_record(),
       class = "shinychat_error_source_isolated"
     )
     expect_error(
-      private$persist(owner$record),
+      private$put_record(owner$record),
       "interrupted read-only conversation"
     )
     # The settlement-style writers all go through it.
     node <- owner$record@active_leaf
     expect_error(
-      private$persist(v2_finish_exchange(owner$record, node, "ok")),
+      private$put_record(hist_v2_finish_exchange(owner$record, node, "ok")),
       class = "shinychat_error_source_isolated"
     )
     expect_identical(ri_snapshot(fx), before)
@@ -832,7 +881,7 @@ test_that("Rename and delete of an inactive unresolved record are refused", {
   stopped <- ri_write(fx, "stopped")
   # A second, healthy record in the same drawer.
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "healthy", 1L)
@@ -856,7 +905,7 @@ test_that("Rename and delete of an inactive unresolved record are refused", {
     # The same holds with another record active, and the isolated one is
     # only ever read.
     ri_restore(owner, session, healthy)
-    expect_null(ri_private(owner)$restriction)
+    expect_false(ri_private(owner)$isolated)
     expect_error(
       owner$rename(stopped, "Renamed"),
       class = "shinychat_history_rejected"
@@ -880,12 +929,12 @@ test_that("Rename and delete of an inactive unresolved record are refused", {
 
 test_that("Delete of a healthy active record refuses a stored unresolved leaf", {
   fx <- ri_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "H", 1L)
     id <- owner$record@id
-    expect_null(ri_private(owner)$restriction)
+    expect_false(ri_private(owner)$isolated)
 
     # Another tab's producer leaves a pending candidate leaf in the file.
     stored <- ri_node(
@@ -894,8 +943,8 @@ test_that("Delete of a healthy active record refuses a stored unresolved leaf", 
       "pending",
       "candidate"
     )
-    expect_true(v2_unresolved_record(stored))
-    fx$store$put(partition, v2_record_to_list(stored))
+    expect_true(hist_v2_record_requires_isolation(stored))
+    fx$store$put(partition, hist_v2_record_to_list(stored))
     before <- ri_snapshot(fx)
 
     expect_error(owner$delete(id), class = "shinychat_history_rejected")
@@ -906,7 +955,7 @@ test_that("Delete of a healthy active record refuses a stored unresolved leaf", 
 
 test_that("A writable pending record of this session still renames", {
   fx <- ri_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$hold <- TRUE
@@ -936,7 +985,7 @@ test_that("Bookmark pointers are never written by a viewer", {
 test_that("New chat after a queued restore keeps the old values out", {
   fx <- ri_fixture()
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "old record"
@@ -949,9 +998,9 @@ test_that("New chat after a queued restore keeps the old values out", {
     provider <- fx$provider
     owner$restore(healthy)
     # The flush has not run: the restore is queued.
-    expect_false(is.null(private$restore_operation))
+    expect_false(is.null(private$phases$restoring_values))
     private$reset_chat()
-    expect_null(private$restore_operation)
+    expect_null(private$phases$restoring_values)
     session$flushReact()
     expect_identical(fx$restore_calls, 0L)
     expect_null(fx$values)
@@ -968,7 +1017,7 @@ test_that("New chat after a queued restore keeps the old values out", {
 test_that("A queued restore is refused for a different selected record", {
   fx <- ri_fixture()
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     ri_send(owner, session, "healthy", 1L)
@@ -978,7 +1027,7 @@ test_that("A queued restore is refused for a different selected record", {
   ri_session(fx, {
     private <- ri_private(owner)
     owner$restore(healthy)
-    operation <- private$restore_operation
+    operation <- private$phases$restoring_values
     expect_identical(operation$record_id, healthy)
     # The operation is still the owner's current one, but another record is
     # now selected: it must not deliver the first record's values.
@@ -992,7 +1041,7 @@ test_that("Interrupted never leaks into a healthy switch", {
   fx <- ri_fixture()
   stopped <- ri_write(fx, "stopped")
   healthy <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "healthy"
@@ -1005,11 +1054,11 @@ test_that("Interrupted never leaks into a healthy switch", {
   ri_session(fx, {
     private <- ri_private(owner)
     ri_restore(owner, session, healthy)
-    expect_null(private$restriction)
+    expect_false(private$isolated)
 
     owner$switch_to(stopped)
     session$flushReact()
-    expect_identical(private$restriction, "interrupted")
+    expect_true(private$isolated)
     expect_true(ri_last(spy, "history_update")$active_read_only)
     # Switching away wrote nothing for the healthy record either: it was
     # saved from an unchanged model.
@@ -1020,7 +1069,7 @@ test_that("Interrupted never leaks into a healthy switch", {
     puts <- fx$store$puts
     owner$switch_to(healthy)
     session$flushReact()
-    expect_null(private$restriction)
+    expect_false(private$isolated)
     expect_identical(fx$store$puts, puts)
     update <- ri_last(spy, "history_update")
     expect_false(update$active_read_only)
@@ -1032,10 +1081,10 @@ test_that("Interrupted never leaks into a healthy switch", {
     # Each record keeps its own state on the way back.
     owner$switch_to(stopped)
     session$flushReact()
-    expect_identical(private$restriction, "interrupted")
+    expect_true(private$isolated)
     expect_identical(ri_bytes(fx, stopped), before$files[[stopped]])
     owner$new_chat()
-    expect_null(private$restriction)
+    expect_false(private$isolated)
   })
   expect_identical(ri_bytes(fx, stopped), before$files[[stopped]])
   expect_identical(ri_parsed(fx, healthy)@response_count, 2L)

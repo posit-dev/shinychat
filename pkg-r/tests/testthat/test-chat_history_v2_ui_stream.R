@@ -91,7 +91,7 @@ ui_dependency <- function(name, env = parent.frame()) {
 # non-root inputless child.
 with_settled_exchange <- function(client, store, code, ...) {
   code <- rlang::enquo(code)
-  with_v2_chat(client, store, ..., {
+  with_hist_v2_chat(client, store, ..., {
     submit_chat_input(session, "question")
     wait_for(session, function() length(store$puts) >= 2L)
     rlang::eval_tidy(
@@ -147,14 +147,14 @@ test_that("a non-root inputless stream persists a marker, never its chunks", {
     expect_identical(final$checkpoint, "valid")
     expect_null(final$input)
     expect_identical(store$puts[[puts + 2L]]$active_leaf, "n_0002")
-    expect_null(ui_private(owner)$ui_stream)
+    expect_null(ui_private(owner)$phases$ui_streaming)
   })
 })
 
 test_that("a fresh root stream is not published until it ends and holds input off", {
   store <- LoggingStore$new()
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     ui <- gated_stream(2)
     app <- chat_append("chat", ui$stream, session = session)
@@ -265,7 +265,7 @@ test_that("terminal stream content with HTML dependencies survives a fresh resto
   dep <- ui_dependency("ui-stream-dep")
   dir <- withr::local_tempdir()
   id <- NULL
-  with_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
+  with_hist_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
     owner <- resolve_history_owner(session, "chat")
     ui <- gated_stream(2)
     app <- chat_append("chat", ui$stream, session = session)
@@ -277,7 +277,7 @@ test_that("terminal stream content with HTML dependencies survives a fresh resto
     id <<- owner$record@id
   })
   envelopes <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     FileConversationStore$new(dir),
     restore_id = id,
@@ -311,7 +311,7 @@ test_that("a pre-reply UI stream joins the open exchange without concluding it",
     }
   })
   store <- LoggingStore$new()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     ctx$session <- session
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "question")
@@ -333,7 +333,7 @@ test_that("a pre-reply UI stream joins the open exchange without concluding it",
     expect_identical(node$status, "ok")
     expect_identical(node$checkpoint, "valid")
     expect_identical(store$puts[[2]]$response_count, 1L)
-    expect_null(ui_private(owner)$ui_stream)
+    expect_null(ui_private(owner)$phases$ui_streaming)
     expect_null(ui_private(owner)$pending_ui)
   })
 })
@@ -361,10 +361,10 @@ test_that("a stream error keeps representable content, a projected error and rel
     node <- record$nodes$n_0002
     expect_identical(node_texts(node), "assistant: some text")
     expect_identical(node$status, "error")
-    expect_identical(node$error$message, V2_ERROR_STREAM_TERMINAL)
+    expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
     expect_false(grepl("secret provider", stored_text(store), fixed = TRUE))
     expect_identical(node$checkpoint, "valid")
-    expect_null(private$ui_stream)
+    expect_null(private$phases$ui_streaming)
 
     # The reservation is free: the next append is accepted and recorded.
     sync(chat_append("chat", "after", session = session))
@@ -386,8 +386,8 @@ test_that("a stream error keeps representable content, a projected error and rel
     node <- store$puts[[length(store$puts)]]$nodes$n_0004
     expect_length(node$messages, 0L)
     expect_identical(node$status, "error")
-    expect_identical(node$error$message, V2_ERROR_STREAM_START)
-    expect_null(private$ui_stream)
+    expect_identical(node$error$message, HIST_V2_ERROR_STREAM_START)
+    expect_null(private$phases$ui_streaming)
   })
 })
 
@@ -409,7 +409,7 @@ test_that("a failed user stream is retained as a usable error position", {
     node <- store$puts[[length(store$puts)]]$nodes$n_0002
     expect_identical(node_texts(node), "user: partial user ui")
     expect_identical(node$status, "error")
-    expect_identical(node$error$message, V2_ERROR_STREAM_TERMINAL)
+    expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
     expect_identical(node$checkpoint, "valid")
     expect_length(node$state, 0L)
     # It does not strand the next input.
@@ -424,22 +424,21 @@ test_that("a failed model capture or save at the end keeps the display and relea
     owner <- resolve_history_owner(session, "chat")
     private <- ui_private(owner)
 
-    unlockBinding("capture_inputless_model", private)
-    real <- private$capture_inputless_model
-    private$capture_inputless_model <- function(record, node_id) {
-      stop("capture exploded")
-    }
     ui <- gated_stream(1)
     app <- chat_append("chat", ui$stream, session = session)
     pump(session)
-    ui$resolve(1, "kept")
-    suppressMessages(suppressWarnings(sync(app)))
+    testthat::with_mocked_bindings(
+      {
+        ui$resolve(1, "kept")
+        suppressMessages(suppressWarnings(sync(app)))
+      },
+      get_turns_recorded = function(client) stop("capture exploded")
+    )
     node <- store$puts[[length(store$puts)]]$nodes$n_0002
     expect_identical(node_texts(node), "assistant: kept")
     expect_identical(node$checkpoint, "invalid")
     expect_identical(node$status, "ok")
-    expect_null(private$ui_stream)
-    private$capture_inputless_model <- real
+    expect_null(private$phases$ui_streaming)
 
     # A failed terminal save is reported and never wedges the next append.
     # The chat cannot continue from the invalid leaf, so UI after it is
@@ -458,11 +457,11 @@ test_that("a failed model capture or save at the end keeps the display and relea
     pump(session)
     ui$resolve(1, "unsaved")
     expect_equal(suppressMessages(suppressWarnings(sync(app))), "unsaved")
-    expect_null(private$ui_stream)
+    expect_null(private$phases$ui_streaming)
     expect_true(any(grepl("unsaved", unlist(spy$messages))))
     store$put <- real_put
     sync(chat_append("chat", "later", session = session))
-    expect_null(private$ui_stream)
+    expect_null(private$phases$ui_streaming)
   })
 })
 
@@ -493,7 +492,7 @@ test_that("a failed marker write is reported and the terminal write retries it",
     # The marker did not reach the store; the failure was reported, and the
     # stream stays associated and displayed.
     expect_length(store$puts, puts)
-    expect_false(is.null(private$ui_stream))
+    expect_false(is.null(private$phases$ui_streaming))
     expect_identical(owner$record@nodes[["n_0002"]]@status, "pending")
 
     store$put <- real_put
@@ -504,7 +503,7 @@ test_that("a failed marker write is reported and the terminal write retries it",
     expect_identical(node_texts(final), "assistant: retried")
     expect_identical(final$status, "ok")
     expect_identical(final$checkpoint, "valid")
-    expect_null(private$ui_stream)
+    expect_null(private$phases$ui_streaming)
     # The next append is not wedged.
     sync(chat_append("chat", "later", session = session))
     expect_length(store$puts, puts + 2L)
@@ -546,7 +545,7 @@ test_that("the single-stream guard refuses a competing append before any history
 test_that("an unfinished marker restores as an interrupted view with no partial UI", {
   dir <- withr::local_tempdir()
   id <- NULL
-  with_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
+  with_hist_v2_chat(deterministic_chat(), FileConversationStore$new(dir), {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "question")
     wait_for(session, function() identical(owner$record@response_count, 1L))
@@ -557,7 +556,7 @@ test_that("an unfinished marker restores as an interrupted view with no partial 
     pump(session)
     id <<- owner$record@id
     # The session ends mid-stream: the marker is all that was stored.
-    owner$cancel()
+    owner$detach()
     ui$resolve(2, " tail")
     suppressWarnings(try(sync(app), silent = TRUE))
     stored <- FileConversationStore$new(dir)$get(owner$partition, id)
@@ -566,7 +565,7 @@ test_that("an unfinished marker restores as an interrupted view with no partial 
   })
   store <- FileConversationStore$new(dir)
   before <- store$get(conversation_partition("chat", "u1"), id)
-  with_v2_chat(deterministic_chat(), store, restore_id = id, {
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = id, {
     session$flushReact()
     owner <- resolve_history_owner(session, "chat")
     shown <- vapply(
@@ -578,41 +577,41 @@ test_that("an unfinished marker restores as an interrupted view with no partial 
       character(1)
     )
     expect_identical(shown, c("question", "echo: question"))
-    expect_identical(ui_private(owner)$restriction, "interrupted")
+    expect_true(ui_private(owner)$isolated)
     # Source isolation: a new stream here is display-only and writes nothing.
     ui <- gated_stream(1)
     app <- chat_append("chat", ui$stream, session = session)
     pump(session)
     ui$resolve(1, "unsaved")
     sync(app)
-    expect_null(ui_private(owner)$ui_stream)
+    expect_null(ui_private(owner)$phases$ui_streaming)
   })
   expect_identical(store$get(conversation_partition("chat", "u1"), id), before)
 })
 
 test_that("streams in views that must not record are display-only and never write", {
   conditions <- list(
-    replaying = function(owner, private) owner$is_replaying <- TRUE,
+    replaying = function(owner, private) private$phases$replaying <- TRUE,
     restricted = function(owner, private) {
       private$restriction <- "model_unavailable"
     },
     initializing = function(owner, private) {
-      private$awaiting_initial_decision <- TRUE
+      private$phases$initializing <- TRUE
     },
     restoring = function(owner, private) {
-      private$restore_operation <- list(record_id = "x")
+      private$phases$restoring_values <- list(record_id = "x")
     }
   )
   for (name in names(conditions)) {
     store <- LoggingStore$new()
-    with_v2_chat(deterministic_chat(), store, {
+    with_hist_v2_chat(deterministic_chat(), store, {
       owner <- resolve_history_owner(session, "chat")
       conditions[[name]](owner, ui_private(owner))
       shown <- length(spy$messages)
       ui <- gated_stream(2)
       app <- chat_append("chat", ui$stream, session = session)
       pump(session)
-      expect_null(ui_private(owner)$ui_stream, info = name)
+      expect_null(ui_private(owner)$phases$ui_streaming, info = name)
       ui$resolve(1, "a")
       pump(session)
       ui$resolve(2, "b")
@@ -642,6 +641,6 @@ test_that("a stale association writes nothing into a replaced record", {
     expect_equal(sync(app), "orphan")
     expect_length(store$puts, puts)
     expect_null(owner$record)
-    expect_null(private$ui_stream)
+    expect_null(private$phases$ui_streaming)
   })
 })

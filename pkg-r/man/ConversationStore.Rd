@@ -25,7 +25,7 @@ is the lightweight summary returned by \code{list()}: \code{id}, \code{title},
 footprint for that conversation, e.g. on-disk bytes).
 
 \code{schema_version} compatibility is enforced by the framework's history
-owner (\code{boot_history_owner_v2()} in \code{chat_history_v2.R}), not by this
+owner (\code{hist_v2_attach_owner()} in \code{chat_history_v2.R}), not by this
 class -- its read gate, which lazily imports a v1-shaped record through
 the v1 importer (\code{chat_history_v1_import.R}), calls
 \code{check_schema_version()} on every record it reads from a store and every

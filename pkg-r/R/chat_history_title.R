@@ -43,14 +43,13 @@ generate_title <- function(title_fn, client, recorded_turns) {
       titler$set_system_prompt(TITLE_SYSTEM_PROMPT)
 
       excerpt_turns <- utils::head(recorded_turns, 2)
-      excerpt <- vapply(
+      excerpt <- map_chr(
         excerpt_turns,
         function(t) {
           role <- sub("^ellmer::", "", sub("Turn$", "", t$class %||% "unknown"))
           text <- substr(turn_fallback_markdown(t), 1, 500)
           paste0(tolower(role), ": ", text)
-        },
-        character(1)
+        }
       )
       excerpt_text <- paste(excerpt, collapse = "\n\n")
 
@@ -86,7 +85,7 @@ normalize_title <- function(title) {
     return(NULL)
   }
   # Python's generate_title() cuts flat at MAX_TITLE_LEN with no
-  # ellipsis; only the fallback title (v2_fallback_title) keeps the
+  # ellipsis; only the fallback title (hist_v2_fallback_title) keeps the
   # "..." suffix in either language.
   substr(title, 1L, MAX_TITLE_LEN)
 }

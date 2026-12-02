@@ -77,7 +77,7 @@ bk_file <- function(fx, id, partition = NULL) {
 }
 
 bk_parsed <- function(fx, id, partition = NULL) {
-  v2_record_from_list(
+  hist_v2_record_from_list(
     jsonlite::fromJSON(bk_file(fx, id, partition), simplifyVector = FALSE)
   )
 }
@@ -112,7 +112,7 @@ bk_produce <- function(
   fx$release <- NULL
   fx$setting <- shiny::reactiveVal("initial")
   fx$client <- bk_client(fx)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     on_save = function(values) {
@@ -146,7 +146,7 @@ bk_produce <- function(
       if (identical(shape, "branch") && stamp) {
         owner$navigate(2L, "prev", "nav-back")
         fx$stamp <- bk_stamp_state()
-        v2_stamp_bookmark_pointer(
+        hist_v2_stamp_bookmark_pointer(
           owner,
           "chat_history_exchange_pointer",
           fx$stamp
@@ -312,22 +312,21 @@ test_that("the bookmark pointer parser covers every stamp case", {
     )
   )
   for (case in cases) {
-    parsed <- v2_parse_bookmark_pointer(case$values, stamp, legacy)
+    parsed <- hist_v2_parse_bookmark_pointer(
+      case$values[[stamp]],
+      case$values[[legacy]]
+    )
     expect_identical(parsed$pointer, case$pointer, label = case$name)
     expect_identical(parsed$invalid, case$invalid, label = case$name)
     expect_false(!is.null(parsed$pointer) && isTRUE(parsed$invalid))
   }
-  # Neither key is required to exist in the values at all.
-  parsed <- v2_parse_bookmark_pointer(NULL, stamp, legacy)
-  expect_null(parsed$pointer)
-  expect_false(parsed$invalid)
 })
 
 # --- bookmark_pointer() ---------------------------------------------------
 
 test_that("bookmark_pointer() snapshots the record and its leaf", {
   store <- InMemoryConversationStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -369,7 +368,7 @@ test_that("bookmark_pointer() snapshots the record and its leaf", {
 
 test_that("an interrupted viewer never exposes a stamp pointer", {
   fx <- bk_produce("stopped")
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_id = fx$id,
@@ -383,9 +382,9 @@ test_that("an interrupted viewer never exposes a stamp pointer", {
 
 # --- Stamping -------------------------------------------------------------
 
-test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
+test_that("hist_v2_stamp_bookmark_pointer() writes the pointer and only that", {
   store <- InMemoryConversationStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -393,7 +392,7 @@ test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
       state <- bk_stamp_state()
       # No record yet: nothing is written, and an existing key is untouched.
       state$values$chat_history_exchange_pointer <- "stale"
-      v2_stamp_bookmark_pointer(
+      hist_v2_stamp_bookmark_pointer(
         owner,
         "chat_history_exchange_pointer",
         state
@@ -401,7 +400,7 @@ test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
       expect_identical(state$values$chat_history_exchange_pointer, "stale")
 
       bk_send(owner, session, "X", 1L)
-      v2_stamp_bookmark_pointer(
+      hist_v2_stamp_bookmark_pointer(
         owner,
         "chat_history_exchange_pointer",
         state
@@ -421,7 +420,7 @@ test_that("v2_stamp_bookmark_pointer() writes the pointer and only that", {
 test_that("boot registers the stamp only under bookmarkStore = 'server'", {
   store <- InMemoryConversationStore$new()
   bm <- bk_session(server = TRUE)
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     session = bm$session,
@@ -444,7 +443,7 @@ test_that("boot registers the stamp only under bookmarkStore = 'server'", {
   expect_length(bm$calls$funs, 0L)
 
   unset <- bk_session()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     session = unset$session,
@@ -457,7 +456,7 @@ test_that("boot registers the stamp only under bookmarkStore = 'server'", {
 test_that("a viewer never stamps a bookmark pointer", {
   fx <- bk_produce("stopped")
   bm <- bk_session(server = TRUE)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_id = fx$id,
@@ -479,10 +478,10 @@ test_that("a viewer never stamps a bookmark pointer", {
 test_that("restore() selects a sibling position and persists it once", {
   fx <- bk_produce("branch")
   partition <- conversation_partition("chat", "u1")
-  before <- v2_record_from_list(fx$store$get(partition, fx$id))
+  before <- hist_v2_record_from_list(fx$store$get(partition, fx$id))
   restored <- new.env(parent = emptyenv())
   restored$values <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -499,8 +498,14 @@ test_that("restore() selects a sibling position and persists it once", {
         c("X", "echo: X", "B", "echo: B")
       )
       expect_identical(
-        lapply(get_turns_recorded(owner$get_client()), v2_canonical_turn_json),
-        lapply(v2_resolve_turns(before, "n_0002"), v2_canonical_turn_json)
+        lapply(
+          get_turns_recorded(owner$get_client()),
+          hist_v2_canonical_turn_json
+        ),
+        lapply(
+          hist_v2_resolve_turns(before, "n_0002"),
+          hist_v2_canonical_turn_json
+        )
       )
       expect_identical(restored$values, list(setting = "two"))
       # The moved selection is persisted exactly once, and the published
@@ -513,7 +518,7 @@ test_that("restore() selects a sibling position and persists it once", {
 
 test_that("restore() at the stored leaf persists nothing", {
   fx <- bk_produce("branch")
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -529,7 +534,7 @@ test_that("restore() at the stored leaf persists nothing", {
 
 test_that("restore() refuses a missing or non-position node without writing", {
   fx <- bk_produce("branch")
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -544,15 +549,15 @@ test_that("restore() refuses a missing or non-position node without writing", {
 
       # A node that exists but is neither a valid checkpoint nor a known
       # not-sent position is never selectable, even mid-record.
-      record <- v2_record_from_list(fx$store$get(partition, fx$id))
-      record <- v2_finish_exchange(
+      record <- hist_v2_record_from_list(fx$store$get(partition, fx$id))
+      record <- hist_v2_finish_exchange(
         record,
         "n_0002",
         "error",
-        V2_ERROR_GENERIC
+        HIST_V2_ERROR_GENERIC
       )
       record@nodes$n_0002@checkpoint <- "invalid"
-      fx$store$put(partition, v2_detach_record(record))
+      fx$store$put(partition, hist_v2_detach_record(record))
       fx$store$puts <- 0L
       expect_error(
         owner$restore(fx$id, node_id = "n_0002"),
@@ -566,7 +571,7 @@ test_that("restore() refuses a missing or non-position node without writing", {
 test_that("an interrupted viewer selects in memory and never persists", {
   fx <- bk_produce("stopped")
   bytes <- bk_bytes(fx, fx$id)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_id = fx$id,
@@ -598,7 +603,7 @@ test_that("a failed publish of the moved selection fails loudly", {
   partition <- conversation_partition("chat", "u1")
   restored <- new.env(parent = emptyenv())
   restored$values <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -616,7 +621,7 @@ test_that("a failed publish of the moved selection fails loudly", {
       expect_identical(owner$record@active_leaf, "n_0002")
       expect_null(restored$values)
       expect_identical(
-        v2_record_from_list(fx$store$get(partition, fx$id))@active_leaf,
+        hist_v2_record_from_list(fx$store$get(partition, fx$id))@active_leaf,
         "n_0003"
       )
     }
@@ -664,7 +669,7 @@ bk_seen_client <- function(seen) {
   client <- deterministic_chat(reply_for = function(prompt, seq) {
     seen$turns <<- lapply(
       get_turns_recorded(client),
-      v2_canonical_turn_json
+      hist_v2_canonical_turn_json
     )
     bk_reply(prompt, seq)
   })
@@ -679,21 +684,26 @@ test_that("a bookmark pointer to a not-sent node restores its display without ad
   partition <- conversation_partition("chat", "u1")
   # A failed edit of B: a not-sent sibling under the same parent as B,
   # stored as the selected leaf the way a real failed edit leaves it.
-  record <- v2_record_from_list(fx$store$get(partition, fx$id))
-  record <- v2_open_exchange(
+  record <- hist_v2_record_from_list(fx$store$get(partition, fx$id))
+  record <- hist_v2_open_exchange(
     record,
-    new_v2_stored_message(
+    new_hist_v2_stored_message(
       "user",
       list(list(content = "B prime", content_type = "markdown"))
     ),
     parent_id = "n_0001"
   )
   failed <- record@active_leaf
-  record <- v2_finish_exchange(record, failed, "error", V2_ERROR_NOT_SENT)
+  record <- hist_v2_finish_exchange(
+    record,
+    failed,
+    "error",
+    HIST_V2_ERROR_NOT_SENT
+  )
   record@nodes[[failed]]@checkpoint <- "invalid"
   record@nodes[[failed]]@not_sent <- TRUE
-  record <- v2_set_active_leaf(record, failed)
-  fx$store$put(partition, v2_detach_record(record))
+  record <- hist_v2_set_active_leaf(record, failed)
+  fx$store$put(partition, hist_v2_detach_record(record))
   fx$store$puts <- 0L
   bytes <- bk_bytes(fx, fx$id)
 
@@ -705,7 +715,7 @@ test_that("a bookmark pointer to a not-sent node restores its display without ad
       node_id = failed
     )
   ))
-  with_v2_chat(
+  with_hist_v2_chat(
     bk_seen_client(seen),
     fx$store,
     session = boot$session,
@@ -745,7 +755,7 @@ test_that("a bookmark pointer to a not-sent node restores its display without ad
 })
 
 # The released-writer v1 fixture matrix, pinned to the u1 scope
-# with_v2_chat() boots its owner with -- the small file-local fixture
+# with_hist_v2_chat() boots its owner with -- the small file-local fixture
 # helper (the import tests re-create the same ones).
 d2_matrix <- jsonlite::fromJSON(
   test_path("fixtures", "history-v1-import-matrix.json"),
@@ -815,14 +825,14 @@ test_that("A bookmark pointer restores its node at boot in every mode", {
     before <- bk_parsed(fx, fx$id)
     expect_identical(before@active_leaf, "n_0003")
     expected_context <- lapply(
-      v2_resolve_turns(before, "n_0002"),
-      v2_canonical_turn_json
+      hist_v2_resolve_turns(before, "n_0002"),
+      hist_v2_canonical_turn_json
     )
     fx$store$puts <- 0L
     restored_values <- NULL
     seen <- new.env(parent = emptyenv())
     boot <- bk_restore_session(fx$stamp$values)
-    with_v2_chat(
+    with_hist_v2_chat(
       bk_seen_client(seen),
       fx$store,
       restore_mode = mode,
@@ -854,7 +864,7 @@ test_that("A bookmark pointer restores its node at boot in every mode", {
         expect_identical(
           lapply(
             get_turns_recorded(owner$get_client()),
-            v2_canonical_turn_json
+            hist_v2_canonical_turn_json
           ),
           expected_context
         )
@@ -895,7 +905,7 @@ test_that("A namespaced stamp restores its node in a module", {
     )
   )
   # bk_displayed() reads spy$messages, so the capture is the same
-  # env-based shape with_v2_chat() uses.
+  # env-based shape with_hist_v2_chat() uses.
   spy <- new.env(parent = emptyenv())
   spy$messages <- list()
   server <- function(input, output, session) {
@@ -908,17 +918,13 @@ test_that("A namespaced stamp restores its node in a module", {
     chat_server(
       "chat",
       client,
-      greeting = NULL,
-      history = FALSE,
+      history = history_options(
+        store = fx$store,
+        scope = "u1",
+        title = NULL,
+        restore_mode = "browser"
+      ),
       session = mod_session
-    )
-    boot_history_owner_v2(
-      "chat",
-      client,
-      fx$store,
-      scope = "u1",
-      session = mod_session,
-      restore_mode = "browser"
     )
   }
   fx$store$puts <- 0L
@@ -935,9 +941,9 @@ test_that("A namespaced stamp restores its node in a module", {
     # holds two on-disk copies of the record (the module re-seed), so read
     # the module's partition.
     expect_identical(
-      lapply(get_turns_recorded(client), v2_canonical_turn_json),
+      lapply(get_turns_recorded(client), hist_v2_canonical_turn_json),
       lapply(
-        v2_resolve_turns(
+        hist_v2_resolve_turns(
           bk_parsed(
             fx,
             fx$id,
@@ -945,7 +951,7 @@ test_that("A namespaced stamp restores its node in a module", {
           ),
           "n_0002"
         ),
-        v2_canonical_turn_json
+        hist_v2_canonical_turn_json
       )
     )
     expect_identical(fx$store$puts, 1L)
@@ -962,7 +968,7 @@ test_that("A legacy stamp opens a v1 record at its active leaf", {
   boot <- bk_restore_session(list(chat_history_conversation_id = fx$id))
   stamp <- bk_stamp_state()
   d2_expect_no_lossy_warnings(function() {
-    with_v2_chat(
+    with_hist_v2_chat(
       deterministic_chat(reply_for = bk_reply),
       fx$store,
       restore_mode = "none",
@@ -1003,7 +1009,7 @@ test_that("A legacy stamp opens a v1 record at its active leaf", {
 
         # This session stamps a v2 pointer now (the record is v2 and this
         # view is writable).
-        v2_stamp_bookmark_pointer(
+        hist_v2_stamp_bookmark_pointer(
           owner,
           "chat_history_exchange_pointer",
           stamp
@@ -1029,7 +1035,7 @@ test_that("A legacy stamp opens a v1 record at its active leaf", {
     "echo: one more"
   )
   d2_expect_no_lossy_warnings(function() {
-    with_v2_chat(
+    with_hist_v2_chat(
       deterministic_chat(reply_for = bk_reply),
       FileConversationStore$new(dir = dir),
       restore_mode = "none",
@@ -1054,7 +1060,7 @@ test_that("A malformed stamp fails loudly with no fallback", {
   partition <- conversation_partition("chat", "u1")
   # A valid decoy conversation the browser input offers: a fallback bug
   # would restore it instead of leaving the chat empty.
-  decoy <- v2_detach_record(new_v2_record("Live"))
+  decoy <- hist_v2_detach_record(new_hist_v2_record("Live"))
   fx$store$put(partition, decoy)
 
   cases <- list(
@@ -1113,7 +1119,7 @@ test_that("A malformed stamp fails loudly with no fallback", {
     })
     fx$store$puts <- 0L
     boot <- bk_restore_session(case$values)
-    with_v2_chat(
+    with_hist_v2_chat(
       fx$client,
       fx$store,
       restore_mode = "browser",
@@ -1144,12 +1150,12 @@ test_that("A malformed stamp fails loudly with no fallback", {
     )
     # The failed boot left every stored byte alone.
     expect_identical(
-      v2_record_from_list(fx$store$get(partition, fx$id))@active_leaf,
+      hist_v2_record_from_list(fx$store$get(partition, fx$id))@active_leaf,
       "n_0003",
       label = case$name
     )
     expect_identical(
-      v2_record_from_list(fx$store$get(partition, decoy$id))@id,
+      hist_v2_record_from_list(fx$store$get(partition, decoy$id))@id,
       decoy$id,
       label = case$name
     )
@@ -1161,10 +1167,15 @@ test_that("A node that is not a position fails loudly at boot", {
   partition <- conversation_partition("chat", "u1")
   # A node that exists but is neither a valid checkpoint nor a known
   # not-sent position is never selectable.
-  record <- v2_record_from_list(fx$store$get(partition, fx$id))
-  record <- v2_finish_exchange(record, "n_0002", "error", V2_ERROR_GENERIC)
+  record <- hist_v2_record_from_list(fx$store$get(partition, fx$id))
+  record <- hist_v2_finish_exchange(
+    record,
+    "n_0002",
+    "error",
+    HIST_V2_ERROR_GENERIC
+  )
   record@nodes$n_0002@checkpoint <- "invalid"
-  fx$store$put(partition, v2_detach_record(record))
+  fx$store$put(partition, hist_v2_detach_record(record))
   fx$store$puts <- 0L
 
   notifications <- list()
@@ -1180,7 +1191,7 @@ test_that("A node that is not a position fails loudly at boot", {
       node_id = "n_0002"
     )
   ))
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "browser",
@@ -1335,7 +1346,7 @@ test_that("A failed publish of the boot selection resets the chat", {
   })
   boot <- bk_restore_session(fx$stamp$values)
   store$fail_once <- TRUE
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(reply_for = bk_reply),
     store,
     restore_mode = "browser",
@@ -1394,7 +1405,7 @@ test_that("A still-failing store never keeps the failed restore", {
       node_id = "n_0002"
     )
   ))
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(
       system_prompt = "You are a test assistant.",
       reply_for = bk_reply
@@ -1448,7 +1459,7 @@ test_that("An interrupted record opened by pointer stays a read-only view", {
     ),
     server = TRUE
   )
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "browser",
@@ -1496,7 +1507,7 @@ test_that("An interrupted record opened by pointer stays a read-only view", {
 test_that("Without a stamp the browser input still decides", {
   fx <- bk_produce("branch")
   boot <- bk_restore_session(list(unrelated_key = "x"))
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "browser",
@@ -1521,7 +1532,7 @@ test_that("A legacy stamp on an interrupted record opens the read-only view", {
     notifications[[length(notifications) + 1L]] <<- title
   })
   boot <- bk_restore_session(list(chat_history_conversation_id = fx$id))
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "none",

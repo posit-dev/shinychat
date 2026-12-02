@@ -6,7 +6,7 @@
 # minted state id onto the still-active record at the same leaf, the
 # address-bar navigation table, and the state-directory cleanup for
 # evicted and deleted conversations. The fixtures are file-local on
-# purpose: each test file is self-sufficient; `with_v2_chat()`,
+# purpose: each test file is self-sufficient; `with_hist_v2_chat()`,
 # `wire_actions()`, `wait_for()` and `LoggingStore` come from the shared
 # v2 helpers.
 
@@ -103,8 +103,6 @@ bm_send <- function(owner, session, text, count) {
   wait_for(session, function() identical(owner$record@response_count, count))
 }
 
-# The bookmark-mode boots used by the tests below, with their private
-# state reachable for the `awaiting_initial_decision` gate.
 bm_private <- function(owner) owner$.__enclos_env__$private
 
 bm_navigates <- function(spy) {
@@ -127,7 +125,7 @@ bm_file <- function(fx, id) {
 }
 
 bm_parsed <- function(fx, id) {
-  v2_record_from_list(
+  hist_v2_record_from_list(
     jsonlite::fromJSON(bm_file(fx, id), simplifyVector = FALSE)
   )
 }
@@ -172,7 +170,7 @@ bm_produce <- function(
   fx$hold <- FALSE
   fx$release <- NULL
   fx$client <- bm_client(fx)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -182,7 +180,7 @@ bm_produce <- function(
       bm_send(owner, session, "X", 1L)
       bm_send(owner, session, "B", 2L)
       if (!is.null(settle_id)) {
-        settled <- owner$settle_bookmark_state_id(
+        settled <- bm_private(owner)$settle_bookmark_state_id(
           owner$record@id,
           "n_0002",
           settle_id
@@ -262,7 +260,7 @@ test_that("Bookmark mode requires bookmarkStore = 'server'", {
   # test expression ever runs (testServer propagates server-function
   # errors), and nothing is registered.
   expect_error(
-    with_v2_chat(
+    with_hist_v2_chat(
       deterministic_chat(),
       store,
       restore_mode = "bookmark",
@@ -273,7 +271,7 @@ test_that("Bookmark mode requires bookmarkStore = 'server'", {
     "restore_mode = 'bookmark' requires bookmarkStore = 'server' in the Shiny app options."
   )
   expect_error(
-    with_v2_chat(
+    with_hist_v2_chat(
       deterministic_chat(),
       store,
       restore_mode = "bookmark",
@@ -287,7 +285,7 @@ test_that("Bookmark mode requires bookmarkStore = 'server'", {
   # With it, the boot succeeds: the owner is registered, empty, and the
   # bookmark pointer (not a browser/url input) owns the initial decision,
   # so nothing is awaited and the empty chat is announced up front.
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_mode = "bookmark",
@@ -295,7 +293,7 @@ test_that("Bookmark mode requires bookmarkStore = 'server'", {
     {
       owner <- resolve_history_owner(session, "chat")
       expect_null(owner$record)
-      expect_false(bm_private(owner)$awaiting_initial_decision)
+      expect_false(bm_private(owner)$in_phase("initializing"))
       announced <- Filter(
         function(action) identical(action$type, "history_update"),
         wire_actions(spy)
@@ -313,7 +311,7 @@ test_that("Bookmark mode requires bookmarkStore = 'server'", {
 
 test_that("Settle persists the state id and returns the replaced one", {
   fx <- bm_produce("branch")
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -326,16 +324,28 @@ test_that("Settle persists the state id and returns the replaced one", {
       expect_identical(owner$record@active_leaf, "n_0003")
 
       # No prior state id: nothing is replaced.
-      settled <- owner$settle_bookmark_state_id(fx$id, "n_0003", "stA")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        fx$id,
+        "n_0003",
+        "stA"
+      )
       expect_identical(settled, list(updated = TRUE, delete_state_id = NULL))
       expect_identical(bm_parsed(fx, fx$id)@bookmark_state_id, "stA")
 
       # Repeating the same id replaces nothing.
-      settled <- owner$settle_bookmark_state_id(fx$id, "n_0003", "stA")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        fx$id,
+        "n_0003",
+        "stA"
+      )
       expect_identical(settled, list(updated = TRUE, delete_state_id = NULL))
 
       # A fresh mint returns the replaced id for the caller to delete.
-      settled <- owner$settle_bookmark_state_id(fx$id, "n_0003", "stB")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        fx$id,
+        "n_0003",
+        "stB"
+      )
       expect_identical(
         settled,
         list(updated = TRUE, delete_state_id = "stA")
@@ -347,9 +357,9 @@ test_that("Settle persists the state id and returns the replaced one", {
       # the address bar, so no navigation is sent from here.
       expect_length(bm_navigates(spy), 0L)
 
-      # The public seam the mint trigger calls after a settle sends the already
-      # formatted url as the address-bar action, without a reload.
-      owner$navigate_to_bookmark("?_state_id_=stB", fx$id)
+      # After a settle, the mint trigger sends the formatted URL as an
+      # address-bar action without a reload.
+      bm_private(owner)$navigate_to_bookmark("?_state_id_=stB", fx$id)
       nav <- bm_navigates(spy)
       expect_length(nav, 1L)
       expect_identical(nav[[1]]$url, "?_state_id_=stB")
@@ -366,7 +376,7 @@ test_that("A settle that is no longer current returns the offered id", {
   partition <- conversation_partition("chat", "u1")
 
   # A different conversation id.
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -376,7 +386,7 @@ test_that("A settle that is no longer current returns the offered id", {
       # cycle; drive it once before the assertions.
       session$flushReact()
       owner <- resolve_history_owner(session, "chat")
-      settled <- owner$settle_bookmark_state_id(
+      settled <- bm_private(owner)$settle_bookmark_state_id(
         "other-conversation",
         "n_0003",
         "stX"
@@ -391,7 +401,7 @@ test_that("A settle that is no longer current returns the offered id", {
 
   # A moved active leaf: the bookmark was minted for n_0003, but a sibling
   # navigation has since moved the selection to n_0002.
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -403,7 +413,11 @@ test_that("A settle that is no longer current returns the offered id", {
       owner <- resolve_history_owner(session, "chat")
       owner$navigate(2L, "prev", "nav-prev")
       expect_identical(owner$record@active_leaf, "n_0002")
-      settled <- owner$settle_bookmark_state_id(fx$id, "n_0003", "stX")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        fx$id,
+        "n_0003",
+        "stX"
+      )
       expect_identical(
         settled,
         list(updated = FALSE, delete_state_id = "stX")
@@ -413,14 +427,18 @@ test_that("A settle that is no longer current returns the offered id", {
   )
 
   # No record at all (an empty chat).
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     InMemoryConversationStore$new(),
     restore_mode = "bookmark",
     session = bm_session(),
     {
       owner <- resolve_history_owner(session, "chat")
-      settled <- owner$settle_bookmark_state_id("c1", "n_0001", "stX")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        "c1",
+        "n_0001",
+        "stX"
+      )
       expect_identical(
         settled,
         list(updated = FALSE, delete_state_id = "stX")
@@ -437,7 +455,7 @@ test_that("An interrupted viewer never settles a bookmark state id", {
   bytes <- bm_bytes(fx, fx$id)
   app_dir <- withr::local_tempdir()
   bm_state_dir(app_dir, "stS")
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -451,7 +469,11 @@ test_that("An interrupted viewer never settles a bookmark state id", {
       expect_null(owner$bookmark_pointer())
 
       # The offered id comes back for deletion; nothing is written.
-      settled <- owner$settle_bookmark_state_id(fx$id, "n_0002", "stV")
+      settled <- bm_private(owner)$settle_bookmark_state_id(
+        fx$id,
+        "n_0002",
+        "stV"
+      )
       expect_identical(
         settled,
         list(updated = FALSE, delete_state_id = "stV")
@@ -465,7 +487,7 @@ test_that("An interrupted viewer never settles a bookmark state id", {
 
 test_that("A persist failure during settle rolls back and propagates", {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     store,
     restore_mode = "bookmark",
@@ -474,7 +496,7 @@ test_that("A persist failure during settle rolls back and propagates", {
       owner <- resolve_history_owner(session, "chat")
       bm_send(owner, session, "X", 1L)
       id <- owner$record@id
-      settled <- owner$settle_bookmark_state_id(id, "n_0001", "st1")
+      settled <- bm_private(owner)$settle_bookmark_state_id(id, "n_0001", "st1")
       expect_identical(settled$updated, TRUE)
       expect_identical(
         store$get(partition, id)$bookmark_state_id,
@@ -485,7 +507,7 @@ test_that("A persist failure during settle rolls back and propagates", {
       # keeps its last persisted state id.
       store$fail_put <- id
       expect_error(
-        owner$settle_bookmark_state_id(id, "n_0001", "st2"),
+        bm_private(owner)$settle_bookmark_state_id(id, "n_0001", "st2"),
         "injected put failure"
       )
       expect_identical(owner$record@bookmark_state_id, "st1")
@@ -503,7 +525,7 @@ test_that("Switch restores and New chat navigate the address bar", {
   # Conversation A carries a settled state id; B does not.
   fx_a <- bm_produce("branch", settle_id = "stA")
   fx_b <- bm_produce("branch", store = fx_a$store)
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx_a$store,
     restore_mode = "bookmark",
@@ -575,7 +597,7 @@ test_that("A failed restore clears the query without a reload", {
   # The boot restore's moved-selection publish is this session's first
   # put: it must fail, and only it.
   fx$store$fail_once <- TRUE
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx$store,
     restore_mode = "bookmark",
@@ -625,26 +647,60 @@ bm_other <- function(store, partition, id, days, state_id = NULL) {
   record
 }
 
-test_that("Evicting a conversation deletes its bookmark state directory", {
-  skip_if_not_installed("ellmer")
+for (restore_mode in c("bookmark", "none")) {
+  test_that(
+    paste("Eviction cleans up stored bookmarks in", restore_mode, "mode"),
+    {
+      skip_if_not_installed("ellmer")
 
+      app_dir <- withr::local_tempdir()
+      bm_state_dir(app_dir, "st_old_1")
+      bm_state_dir(app_dir, "st_keep")
+      store <- LoggingStore$new()
+      partition <- conversation_partition("chat", "u1")
+      bm_other(store, partition, "o_old_1", 0, state_id = "st_old_1")
+      # Evicted too, but it names no state id: nothing to delete, and the
+      # eviction itself still succeeds.
+      bm_other(store, partition, "o_old_2", 1)
+      bm_other(store, partition, "o_keep", 2, state_id = "st_keep")
+      store$sizes <- list(
+        o_old_1 = 3 * 1024^2,
+        o_old_2 = 3 * 1024^2,
+        o_keep = 64 * 1024
+      )
+
+      with_hist_v2_chat(
+        deterministic_chat(),
+        store,
+        restore_mode = restore_mode,
+        max_store_mb = 1,
+        session = bm_session(app_dir = app_dir),
+        {
+          owner <- resolve_history_owner(session, "chat")
+          bm_send(owner, session, "hello", 1L)
+          wait_for(session, function() length(store$deletes) >= 2L)
+
+          expect_identical(store$deletes, list("o_old_1", "o_old_2"))
+          # The evicted conversation's state directory is gone; a surviving
+          # record's is untouched.
+          expect_false(bm_has_state_dir(app_dir, "st_old_1"))
+          expect_true(bm_has_state_dir(app_dir, "st_keep"))
+        }
+      )
+    }
+  )
+}
+
+test_that("An unsuccessful eviction retains the stored record's bookmark", {
   app_dir <- withr::local_tempdir()
-  bm_state_dir(app_dir, "st_old_1")
   bm_state_dir(app_dir, "st_keep")
   store <- LoggingStore$new()
   partition <- conversation_partition("chat", "u1")
-  bm_other(store, partition, "o_old_1", 0, state_id = "st_old_1")
-  # Evicted too, but it names no state id: nothing to delete, and the
-  # eviction itself still succeeds.
-  bm_other(store, partition, "o_old_2", 1)
-  bm_other(store, partition, "o_keep", 2)
-  store$sizes <- list(
-    o_old_1 = 3 * 1024^2,
-    o_old_2 = 3 * 1024^2,
-    o_keep = 64 * 1024
-  )
+  bm_other(store, partition, "o_keep", 0, state_id = "st_keep")
+  store$sizes$o_keep <- 3 * 1024^2
+  store$fail_delete <- "o_keep"
 
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     restore_mode = "bookmark",
@@ -652,13 +708,14 @@ test_that("Evicting a conversation deletes its bookmark state directory", {
     session = bm_session(app_dir = app_dir),
     {
       owner <- resolve_history_owner(session, "chat")
-      bm_send(owner, session, "hello", 1L)
-      wait_for(session, function() length(store$deletes) >= 2L)
-
-      expect_identical(store$deletes, list("o_old_1", "o_old_2"))
-      # The evicted conversation's state directory is gone; a surviving
-      # record's is untouched.
-      expect_false(bm_has_state_dir(app_dir, "st_old_1"))
+      expect_warning(
+        owner$on_user_input("hello"),
+        "Could not evict conversation o_keep: injected delete failure"
+      )
+      expect_identical(
+        store$get(partition, "o_keep")$bookmark_state_id,
+        "st_keep"
+      )
       expect_true(bm_has_state_dir(app_dir, "st_keep"))
     }
   )
@@ -670,7 +727,7 @@ test_that("Deleting a conversation deletes its bookmark state directory", {
   bm_state_dir(app_dir, "st_orphan")
   fx_a <- bm_produce("branch", settle_id = "stA")
   fx_b <- bm_produce("branch", store = fx_a$store)
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx_a$store,
     restore_mode = "bookmark",
@@ -705,7 +762,7 @@ test_that("A viewer cannot delete an unresolved source's state directory", {
   bm_state_dir(app_dir, "stS")
   fx <- bm_produce("stopped", settle_id = "stS")
   bytes <- bm_bytes(fx, fx$id)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -752,7 +809,7 @@ test_that("A settled response mints exactly one bookmark and settles it", {
     fx$dir <- withr::local_tempdir()
     store <- FileConversationStore$new(dir = fx$dir)
     session <- bm_session(app_dir = app_dir, mint = TRUE)
-    with_v2_chat(
+    with_hist_v2_chat(
       bm_client(fx),
       store,
       restore_mode = "bookmark",
@@ -809,7 +866,7 @@ test_that("A failed response and a non-bookmark mode mint nothing", {
     reply_for = function(prompt, seq) stop("provider down")
   )
   session <- bm_session(mint = TRUE)
-  with_v2_chat(
+  with_hist_v2_chat(
     failing,
     store,
     restore_mode = "bookmark",
@@ -835,7 +892,7 @@ test_that("A failed response and a non-bookmark mode mint nothing", {
   session <- shiny::MockShinySession$new()
   session$bm <- bm_fake_bookmark(session, NULL, TRUE)
   fx$hold <- FALSE
-  with_v2_chat(
+  with_hist_v2_chat(
     bm_client(fx),
     InMemoryConversationStore$new(),
     restore_mode = "none",
@@ -853,7 +910,7 @@ test_that("An interrupted viewer mints nothing", {
   fx <- bm_produce("stopped")
   before <- bm_bytes(fx, fx$id)
   session <- bm_session(values = bm_pointer_values(fx), mint = TRUE)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     restore_mode = "bookmark",
@@ -888,7 +945,7 @@ test_that("A stale mint deletes the new state and changes nothing", {
     fx$dir <- withr::local_tempdir()
     store <- FileConversationStore$new(dir = fx$dir)
     session <- bm_session(app_dir = app_dir, mint = TRUE)
-    with_v2_chat(
+    with_hist_v2_chat(
       bm_client(fx),
       store,
       restore_mode = "bookmark",
@@ -918,7 +975,7 @@ test_that("A settle persist failure is contained", {
   fx <- new.env(parent = emptyenv())
   store <- LoggingStore$new()
   session <- bm_session(app_dir = app_dir, mint = TRUE)
-  with_v2_chat(
+  with_hist_v2_chat(
     bm_client(fx),
     store,
     restore_mode = "bookmark",

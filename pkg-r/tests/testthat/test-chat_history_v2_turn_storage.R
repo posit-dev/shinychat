@@ -6,16 +6,16 @@ ts_turn <- function(role, text) {
   ellmer::Turn(role, list(ellmer::ContentText(text)))
 }
 
-ts_canon <- function(turns) lapply(turns, v2_canonical_turn_json)
+ts_canon <- function(turns) lapply(turns, hist_v2_canonical_turn_json)
 
 ts_entry <- function(raw, id) raw$nodes[[id]]$state[["shinychat:turns"]]
 
 ts_resolved <- function(raw, id) {
-  ts_canon(v2_resolve_turns(v2_record_from_list(raw), id))
+  ts_canon(hist_v2_resolve_turns(hist_v2_record_from_list(raw), id))
 }
 
 ts_prompt <- function(raw, id) {
-  v2_resolve_system_prompt(v2_record_from_list(raw), id)
+  hist_v2_resolve_system_prompt(hist_v2_record_from_list(raw), id)
 }
 
 ts_text_of <- function(recorded_turn) {
@@ -48,7 +48,7 @@ test_that("turn storage follows the exact-prefix policy across the whole lifecyc
   expected <- NULL
   conversation_id <- NULL
 
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     exchange <- function(text) {
       ts_exchange(owner, store, partition, session, text)
@@ -121,11 +121,11 @@ test_that("turn storage follows the exact-prefix policy across the whole lifecyc
 
     # A prompt-only change retains the node's existing turn state (here a
     # snapshot, which a recapture would have rewritten as a delta).
-    pinned <- v2_resolve_turns(owner$record, "n_0003")
-    owner$record <- v2_set_state_entry(
+    pinned <- hist_v2_resolve_turns(owner$record, "n_0003")
+    owner$record <- hist_v2_set_state_entry(
       owner$record,
       "n_0003",
-      new_v2_state_entry("shinychat:turns", 1L, "snapshot", pinned)
+      new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", pinned)
     )
     client$set_system_prompt("p1")
     expect_true(owner$save())
@@ -206,7 +206,7 @@ test_that("turn storage follows the exact-prefix policy across the whole lifecyc
     seen <<- ts_canon(get_turns_recorded(fresh))
     paste0("echo: ", p[[1]])
   })
-  with_v2_chat(fresh, store, restore_id = conversation_id, {
+  with_hist_v2_chat(fresh, store, restore_id = conversation_id, {
     owner <- resolve_history_owner(session, "chat")
     expect_identical(ts_canon(get_turns_recorded(fresh)), expected)
     expect_identical(fresh$get_system_prompt(), "p1")
@@ -227,32 +227,32 @@ test_that("a recorded empty context permits a delta but an entryless parent path
   for (recorded in c(TRUE, FALSE)) {
     store <- FileConversationStore$new(withr::local_tempdir())
     partition <- conversation_partition("chat", "u1")
-    record <- new_v2_record("Saved")
-    root <- v2_root_id(record)
+    record <- new_hist_v2_record("Saved")
+    root <- hist_v2_root_id(record)
     if (recorded) {
-      record <- v2_set_state_entry(
+      record <- hist_v2_set_state_entry(
         record,
         root,
-        new_v2_state_entry("shinychat:turns", 1L, "snapshot", list())
+        new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", list())
       )
     }
-    record <- v2_open_exchange(
+    record <- hist_v2_open_exchange(
       record,
-      input = new_v2_stored_message(
+      input = new_hist_v2_stored_message(
         "user",
         list(list(content = "hi", content_type = "markdown"))
       )
     )
-    record <- v2_finish_exchange(record, "n_0001", "ok")
+    record <- hist_v2_finish_exchange(record, "n_0001", "ok")
     record@nodes$n_0001@checkpoint <- "valid"
-    record@nodes$n_0001@messages <- list(new_v2_captured_message(
+    record@nodes$n_0001@messages <- list(new_hist_v2_captured_message(
       role = "assistant",
       segments = list(list(content = "hello", content_type = "markdown"))
     ))
-    store$put(partition, v2_detach_record(record))
+    store$put(partition, hist_v2_detach_record(record))
 
     client <- deterministic_chat()
-    with_v2_chat(client, store, restore_id = record@id, {
+    with_hist_v2_chat(client, store, restore_id = record@id, {
       owner <- resolve_history_owner(session, "chat")
       expect_identical(owner$record@active_leaf, "n_0001")
       rec <- ts_exchange(owner, store, partition, session, "next")
@@ -279,7 +279,7 @@ test_that("a shrink below the admitted context is rejected without a new valid c
       "tail"
     }
   )
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     rec <- ts_exchange(owner, store, partition, session, "one")
     submit_chat_input(session, "two")
@@ -313,11 +313,11 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     ts_turn("assistant", "starting answer")
   ))
   id <- NULL
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     id <<- ts_exchange(owner, store, partition, session, "shared")$id
   })
-  record <- v2_record_from_list(store$get(partition, id))
+  record <- hist_v2_record_from_list(store$get(partition, id))
   pair <- function(label) {
     lapply(
       list(
@@ -336,9 +336,9 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     child_prompt = NULL,
     not_sent = FALSE
   ) {
-    record <- v2_open_exchange(
+    record <- hist_v2_open_exchange(
       record,
-      input = new_v2_stored_message(
+      input = new_hist_v2_stored_message(
         "user",
         list(list(content = label, content_type = "markdown"))
       ),
@@ -346,7 +346,7 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     )
     node_id <- record@active_leaf
     if (!identical(status, "pending")) {
-      record <- v2_finish_exchange(
+      record <- hist_v2_finish_exchange(
         record,
         node_id,
         status,
@@ -364,11 +364,11 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     node@not_sent <- not_sent
     if (identical(status, "ok")) {
       node@messages <- list(
-        new_v2_captured_message(
+        new_hist_v2_captured_message(
           role = "user",
           segments = list(list(content = label, content_type = "markdown"))
         ),
-        new_v2_captured_message(
+        new_hist_v2_captured_message(
           role = "assistant",
           segments = list(list(
             content = paste(label, "answer"),
@@ -379,10 +379,10 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     }
     record@nodes[[node_id]] <- node
     if (!is.null(turns)) {
-      record <- v2_set_state_entry(
+      record <- hist_v2_set_state_entry(
         record,
         node_id,
-        new_v2_state_entry(
+        new_hist_v2_state_entry(
           "shinychat:turns",
           1L,
           turns$mode,
@@ -391,10 +391,10 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
       )
     }
     if (!is.null(child_prompt)) {
-      record <- v2_set_state_entry(
+      record <- hist_v2_set_state_entry(
         record,
         node_id,
-        new_v2_state_entry(
+        new_hist_v2_state_entry(
           "shinychat:system_prompt",
           1L,
           "snapshot",
@@ -443,8 +443,8 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
     status = "error",
     not_sent = TRUE
   )
-  record <- v2_set_active_leaf(record, shared)
-  store$put(partition, v2_detach_record(record))
+  record <- hist_v2_set_active_leaf(record, shared)
+  store$put(partition, hist_v2_detach_record(record))
   id
 }
 
@@ -470,12 +470,14 @@ for (via in c("explicit", "disconnect")) {
         expect_length(ts_resolved(before, "n_0006"), 6L)
         values_before <- lapply(
           ts_descendants,
-          function(node) v2_resolve_values(v2_record_from_list(before), node)
+          function(node) {
+            hist_v2_resolve_values(hist_v2_record_from_list(before), node)
+          }
         )
 
         client <- deterministic_chat()
         live <- NULL
-        with_v2_chat(
+        with_hist_v2_chat(
           client,
           store,
           restore_id = id,
@@ -508,7 +510,7 @@ for (via in c("explicit", "disconnect")) {
         )
 
         after <- store$get(partition, id)
-        parsed <- v2_record_from_list(after)
+        parsed <- hist_v2_record_from_list(after)
         for (node in ts_descendants) {
           expect_identical(
             ts_resolved(after, node),
@@ -542,16 +544,16 @@ for (via in c("explicit", "disconnect")) {
         expect_identical(ts_prompt(after, "n_0007"), "live prompt")
         values_after <- lapply(
           ts_descendants,
-          function(node) v2_resolve_values(parsed, node)
+          function(node) hist_v2_resolve_values(parsed, node)
         )
         expect_identical(values_after, values_before)
         if (identical(via, "explicit")) {
           expect_identical(
-            v2_resolve_values(parsed, "n_0001"),
+            hist_v2_resolve_values(parsed, "n_0001"),
             list(setting = "live")
           )
           expect_identical(
-            v2_resolve_values(parsed, "n_0007"),
+            hist_v2_resolve_values(parsed, "n_0007"),
             list(setting = "live")
           )
         } else {
@@ -570,7 +572,7 @@ test_that("descendants restore and continue exactly after a shared parent is rec
   before <- store$get(partition, id)
 
   client <- deterministic_chat()
-  with_v2_chat(client, store, restore_id = id, {
+  with_hist_v2_chat(client, store, restore_id = id, {
     owner <- resolve_history_owner(session, "chat")
     turns <- client$get_turns()
     turns[[1]] <- ts_turn("user", "starting question (rewritten)")
@@ -592,11 +594,11 @@ test_that("descendants restore and continue exactly after a shared parent is rec
   expect_identical(ts_resolved(saved, "n_0002"), ts_resolved(before, "n_0002"))
 
   select <- function(leaf) {
-    record <- v2_set_active_leaf(
-      v2_record_from_list(store$get(partition, id)),
+    record <- hist_v2_set_active_leaf(
+      hist_v2_record_from_list(store$get(partition, id)),
       leaf
     )
-    store$put(partition, v2_detach_record(record))
+    store$put(partition, hist_v2_detach_record(record))
   }
 
   # Growth after the pinned fallback is a delta against the pinned snapshot.
@@ -606,7 +608,7 @@ test_that("descendants restore and continue exactly after a shared parent is rec
     seen <<- ts_canon(get_turns_recorded(fresh))
     paste0("echo: ", p[[1]])
   })
-  with_v2_chat(fresh, store, restore_id = id, {
+  with_hist_v2_chat(fresh, store, restore_id = id, {
     owner <- resolve_history_owner(session, "chat")
     expect_identical(
       ts_canon(get_turns_recorded(fresh)),
@@ -638,7 +640,7 @@ test_that("descendants restore and continue exactly after a shared parent is rec
     seen <<- ts_canon(get_turns_recorded(other))
     paste0("echo: ", p[[1]])
   })
-  with_v2_chat(other, store, restore_id = id, {
+  with_hist_v2_chat(other, store, restore_id = id, {
     owner <- resolve_history_owner(session, "chat")
     expect_true(owner$navigate(2L, "next", "to-sparse"))
     expect_identical(
@@ -690,7 +692,7 @@ test_that("a preservation failure leaves the saved record and owner state untouc
       client <- deterministic_chat()
       # The session-end disconnect save hits the same failure and warns.
       expect_warning(
-        with_v2_chat(client, store, restore_id = id, {
+        with_hist_v2_chat(client, store, restore_id = id, {
           owner <- resolve_history_owner(session, "chat")
           owner_before <- owner$record
           if (identical(kind, "turns")) {
@@ -721,7 +723,7 @@ test_that("failed values capture keeps the terminal turns as an exact delta and 
   skip_if_not_installed("ellmer")
   store <- FileConversationStore$new(withr::local_tempdir())
   client <- deterministic_chat()
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     captures <- 0L
     owner$add_save_callback(function(values) {
@@ -775,7 +777,7 @@ test_that("a failed starting capture leaves the first exchange as a complete sna
   store <- FileConversationStore$new(withr::local_tempdir())
   client <- deterministic_chat("seed prompt")
   client$set_turns(list(ts_turn("user", "seed context")))
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     calls <- 0L
     chat$history$on_save(function(values) {
@@ -826,7 +828,7 @@ test_that("provider errors record the live turns and cancellation never leaks in
   client <- deterministic_chat(
     tail_for = function(seq) stop("provider failed")
   )
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "hello")
     expect_warning(
@@ -855,7 +857,7 @@ test_that("provider errors record the live turns and cancellation never leaks in
   client <- deterministic_chat(tail_for = function(seq) {
     if (seq == 1L) held else "fresh tail"
   })
-  with_v2_chat(client, store, {
+  with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     submit_chat_input(session, "held")
     wait_for(session, function() any(grepl("echo: held", unlist(spy$messages))))

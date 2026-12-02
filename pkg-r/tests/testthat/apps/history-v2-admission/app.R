@@ -235,7 +235,7 @@ server <- function(input, output, session) {
       chat$history$conversation_id()
       if (!is.null(original_owner$record)) {
         jsonlite::toJSON(
-          shinychat:::v2_detach_record(original_owner$record),
+          shinychat:::hist_v2_detach_record(original_owner$record),
           auto_unbox = TRUE
         )
       }

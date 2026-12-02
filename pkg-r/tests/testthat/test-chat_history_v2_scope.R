@@ -1,7 +1,7 @@
 # The scope resolves late, the settled decision is reported once, and
 # the partition is module-namespaced.
 #
-# Every test here boots through `with_v2_chat()`, which registers the
+# Every test here boots through `with_hist_v2_chat()`, which registers the
 # chat publicly (`chat_server(history = history_options(...))`, whose
 # `scope = ` feeds the owner boot). A deferred scope (`NULL` or a
 # function) keeps the owner without a partition until the one
@@ -19,10 +19,10 @@ skip_if_not_installed("ellmer")
 # admits through the direct owner call, as the bookmark tests' bk_send()
 # does; the setInputs() after it drives the wire path.
 scope_produce <- function(store) {
-  # testServer() (and so with_v2_chat()) returns invisible NULL: capture
+  # testServer() (and so with_hist_v2_chat()) returns invisible NULL: capture
   # the fixture through the closure instead of a return value.
   fx <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     scope = "tok",
@@ -41,7 +41,7 @@ scope_produce <- function(store) {
 
 test_that("A token scope defers the partition and rejects transitions until it resolves", {
   store <- LoggingStore$new()
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     scope = NULL,
@@ -108,7 +108,7 @@ test_that("A token scope defers the partition and rejects transitions until it r
 test_that("A deferred scope resolves from the signed-in user", {
   session <- shiny::MockShinySession$new()
   session$user <- "ann"
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     LoggingStore$new(),
     scope = NULL,
@@ -124,7 +124,7 @@ test_that("A deferred scope resolves from the signed-in user", {
 })
 
 test_that("A function scope resolves at the first flush", {
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     LoggingStore$new(),
     scope = function(session) "team",
@@ -138,28 +138,59 @@ test_that("A function scope resolves at the first flush", {
   )
 })
 
+with_scope_settled <- function(
+  store,
+  code,
+  scope = "u1",
+  restore_mode = "none",
+  session = shiny::MockShinySession$new()
+) {
+  code <- rlang::enquo(code)
+  reports <- logical()
+  shiny::testServer(
+    function(input, output, session) {
+      session$.__enclos_env__$private$nsPrefix <- NULL
+      hist_v2_attach_owner(
+        "chat",
+        deterministic_chat(),
+        store,
+        scope = scope,
+        restore_mode = restore_mode,
+        session = session,
+        settled_hook = function(restored) reports <<- c(reports, restored)
+      )
+    },
+    {
+      owner <- resolve_history_owner(session, "chat")
+      rlang::eval_tidy(
+        code,
+        list(
+          session = session,
+          owner = owner,
+          settled = function() reports
+        )
+      )
+    },
+    session = session
+  )
+}
+
 test_that("A browser restore with a token scope restores when the current id arrives first", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
-  settled <- logical()
-  with_v2_chat(
-    deterministic_chat(),
+  with_scope_settled(
     store,
     scope = NULL,
     restore_mode = "browser",
     {
-      owner <- resolve_history_owner(session, "chat")
-      owner$set_settled_hook(function(restored) {
-        settled <<- c(settled, restored)
-      })
       session$setInputs(chat_history_current_id = fx$id)
       expect_null(owner$record)
-      expect_length(settled, 0L)
+      expect_length(settled(), 0L)
       session$setInputs(chat_history_browser_token = "tok")
       expect_identical(owner$partition, conversation_partition("chat", "tok"))
       expect_identical(owner$record@id, fx$id)
       expect_true(owner$ready())
-      expect_identical(settled, TRUE)
+      expect_identical(settled(), TRUE)
     }
   )
 })
@@ -167,17 +198,11 @@ test_that("A browser restore with a token scope restores when the current id arr
 test_that("A browser restore with a token scope restores from one setInputs call", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
-  settled <- logical()
-  with_v2_chat(
-    deterministic_chat(),
+  with_scope_settled(
     store,
     scope = NULL,
     restore_mode = "browser",
     {
-      owner <- resolve_history_owner(session, "chat")
-      owner$set_settled_hook(function(restored) {
-        settled <<- c(settled, restored)
-      })
       session$setInputs(
         chat_history_current_id = fx$id,
         chat_history_browser_token = "tok"
@@ -185,7 +210,7 @@ test_that("A browser restore with a token scope restores from one setInputs call
       expect_identical(owner$partition, conversation_partition("chat", "tok"))
       expect_identical(owner$record@id, fx$id)
       expect_true(owner$ready())
-      expect_identical(settled, TRUE)
+      expect_identical(settled(), TRUE)
     }
   )
 })
@@ -203,48 +228,43 @@ test_that("A bookmark pointer with a token scope restores only after the token",
       )
     )
   )
-  settled <- logical()
-  with_v2_chat(
-    deterministic_chat(),
+  with_scope_settled(
     store,
     scope = NULL,
     session = boot,
     {
-      owner <- resolve_history_owner(session, "chat")
-      owner$set_settled_hook(function(restored) {
-        settled <<- c(settled, restored)
-      })
       session$flushReact()
       expect_null(owner$partition)
       expect_null(owner$record)
-      expect_length(settled, 0L)
+      expect_length(settled(), 0L)
       session$setInputs(chat_history_browser_token = "tok")
       expect_identical(owner$partition, conversation_partition("chat", "tok"))
       expect_identical(owner$record@id, fx$id)
       expect_identical(owner$record@active_leaf, fx$leaf)
-      expect_identical(settled, TRUE)
+      expect_identical(settled(), TRUE)
     }
   )
 })
 
+test_that("A failed synchronous startup leaves no registered owner", {
+  store <- LoggingStore$new()
+  store$fail_list <- TRUE
+  shiny::testServer(function(input, output, session) {}, {
+    expect_error(
+      hist_v2_attach_owner("chat", deterministic_chat(), store, scope = "u1"),
+      "injected list failure"
+    )
+    expect_null(resolve_history_owner(session, "chat"))
+  })
+})
+
 test_that("A string scope reports the initial decision once and again on New chat", {
-  with_v2_chat(
-    deterministic_chat(),
+  with_scope_settled(
     LoggingStore$new(),
     {
-      owner <- resolve_history_owner(session, "chat")
-      settled <- logical()
-      expect_error(
-        owner$set_settled_hook(1),
-        class = "shinychat_error_invalid_input"
-      )
-      owner$set_settled_hook(function(restored) {
-        settled <<- c(settled, restored)
-      })
-      # The initial decision already ran at boot: the report is latched.
-      expect_identical(settled, FALSE)
+      expect_identical(settled(), FALSE)
       owner$new_chat()
-      expect_identical(settled, c(FALSE, FALSE))
+      expect_identical(settled(), c(FALSE, FALSE))
     }
   )
 })
@@ -259,16 +279,10 @@ test_that("A browser-mode boot with a missing conversation id reports exactly on
     .package = "shiny",
     .env = environment()
   )
-  with_v2_chat(
-    deterministic_chat(),
+  with_scope_settled(
     LoggingStore$new(),
     restore_mode = "browser",
     {
-      owner <- resolve_history_owner(session, "chat")
-      settled <- logical()
-      owner$set_settled_hook(function(restored) {
-        settled <<- c(settled, restored)
-      })
       expect_warning(
         session$setInputs(chat_history_current_id = "missing-id"),
         "Could not restore conversation"
@@ -276,7 +290,7 @@ test_that("A browser-mode boot with a missing conversation id reports exactly on
       # One error notification, and one settled report: the New-chat
       # recovery inside the initial decision does not report twice.
       expect_length(seen$text, 1L)
-      expect_identical(settled, FALSE)
+      expect_identical(settled(), FALSE)
       expect_null(owner$record)
       expect_true(owner$ready())
     }
@@ -286,7 +300,7 @@ test_that("A browser-mode boot with a missing conversation id reports exactly on
 test_that("The partition uses the module-namespaced chat id", {
   store <- LoggingStore$new()
   fx <- NULL
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     {
@@ -297,7 +311,7 @@ test_that("The partition uses the module-namespaced chat id", {
       wait_for(session, function() {
         identical(owner$record@response_count, 1L)
       })
-      # with_v2_chat() returns invisible NULL (testServer): capture via
+      # with_hist_v2_chat() returns invisible NULL (testServer): capture via
       # the closure.
       fx <<- owner$record@id
     }
@@ -322,17 +336,13 @@ test_that("The partition uses the module-namespaced chat id", {
     chat_server(
       "chat",
       client,
-      greeting = NULL,
-      history = FALSE,
+      history = history_options(
+        store = store,
+        scope = "u1",
+        title = NULL,
+        restore_mode = "browser"
+      ),
       session = mod_session
-    )
-    boot_history_owner_v2(
-      "chat",
-      client,
-      store,
-      scope = "u1",
-      session = mod_session,
-      restore_mode = "browser"
     )
   }
   shiny::testServer(server, session = root_session, {
@@ -350,7 +360,7 @@ test_that("The partition uses the module-namespaced chat id", {
 test_that("Delete is rejected before the partition and proceeds once it is set", {
   store <- LoggingStore$new()
   fx <- scope_produce(store)
-  with_v2_chat(
+  with_hist_v2_chat(
     deterministic_chat(),
     store,
     scope = NULL,

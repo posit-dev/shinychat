@@ -149,11 +149,11 @@ test_that("browser browses and reloads branches with their model and app state",
       app$get_value(output = "restored_context"),
       paste0(dataset, ": ", prefix)
     )
-    record <- v2_record_from_list(jsonlite::fromJSON(
+    record <- hist_v2_record_from_list(jsonlite::fromJSON(
       files[[1]],
       simplifyVector = FALSE
     ))
-    expect_identical(v2_resolve_values(record)$dataset, dataset)
+    expect_identical(hist_v2_resolve_values(record)$dataset, dataset)
 
     # Continue from a copy so the other browser's later selection does not
     # overwrite this independent continuation.

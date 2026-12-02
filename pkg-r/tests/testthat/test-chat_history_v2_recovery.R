@@ -36,7 +36,7 @@ rc_client <- function(fx) {
 }
 
 rc_turns <- function(client) {
-  lapply(get_turns_recorded(client), v2_canonical_turn_json)
+  lapply(get_turns_recorded(client), hist_v2_canonical_turn_json)
 }
 
 rc_set_reader <- function(client, reader) {
@@ -102,7 +102,7 @@ rc_bytes <- function(fx, id = NULL) {
 
 # The record as parsed from the file, not as the owner holds it.
 rc_parsed <- function(fx, id) {
-  v2_record_from_list(
+  hist_v2_record_from_list(
     jsonlite::fromJSON(rc_file(fx, id), simplifyVector = FALSE)
   )
 }
@@ -138,7 +138,7 @@ rc_incompatible <- c(version = "rc_unsupported", replay = "rc_unreplayable")
 # file. Returns the conversation ID.
 rc_write_tree <- function(fx, not_sent = FALSE, select = "B") {
   id <- NULL
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     rc_add_callback(fx, chat)
     owner <- resolve_history_owner(session, "chat")
     fx$label <- "x"
@@ -168,12 +168,12 @@ rc_write_tree <- function(fx, not_sent = FALSE, select = "B") {
         ),
         "Could not edit the saved message"
       )
-      expect_true(v2_node_not_sent(owner$record@nodes$n_0004))
+      expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0004))
       fx$mode <- "none"
       rc_set_reader(fx$client, fx$reader)
     }
     target <- c(B = "n_0002", C = "n_0003", N = "n_0004")[[select]]
-    siblings <- names(v2_checkpoint_siblings(
+    siblings <- names(hist_v2_checkpoint_siblings(
       owner$record,
       owner$record@active_leaf
     ))
@@ -200,7 +200,7 @@ rc_write_tree <- function(fx, not_sent = FALSE, select = "B") {
 # A fresh session over the same file. `code` runs with `owner` bound.
 rc_session <- function(fx, code, ...) {
   code <- rlang::enquo(code)
-  with_v2_chat(
+  with_hist_v2_chat(
     fx$client,
     fx$store,
     {
@@ -237,55 +237,56 @@ rc_restore_unavailable <- function(owner, session, id) {
 # --- classification -------------------------------------------------------
 
 test_that("an unsupported turns version is a classified cause; malformed beats it", {
-  record <- new_v2_record("t")
-  root <- v2_root_id(record)
-  record <- v2_set_state_entry(
+  record <- new_hist_v2_record("t")
+  root <- hist_v2_root_id(record)
+  record <- hist_v2_set_state_entry(
     record,
     root,
-    new_v2_state_entry("shinychat:turns", 2L, "snapshot", list())
+    new_hist_v2_state_entry("shinychat:turns", 2L, "snapshot", list())
   )
   expect_error(
-    v2_resolve_turns(record),
+    hist_v2_resolve_turns(record),
     class = "shinychat_error_model_context_unsupported"
   )
   # A malformed entry anywhere on the path wins over an unsupported one.
-  record <- v2_open_exchange(record, new_v2_stored_message("user", list()))
+  record <- hist_v2_open_exchange(
+    record,
+    new_hist_v2_stored_message("user", list())
+  )
   child <- record@active_leaf
-  record <- v2_set_state_entry(
+  record <- hist_v2_set_state_entry(
     record,
     child,
-    new_v2_state_entry("shinychat:turns", 1L, "snapshot", "oops")
+    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", "oops")
   )
-  err <- tryCatch(v2_resolve_turns(record, child), error = identity)
+  err <- tryCatch(hist_v2_resolve_turns(record, child), error = identity)
   expect_s3_class(err, "error")
   expect_false(inherits(err, "shinychat_error_model_context_unsupported"))
   expect_match(conditionMessage(err), "Invalid shinychat:turns entry")
 })
 
-test_that("restriction helpers keep the first reason and gate resolvability by target", {
+test_that("continuation restrictions keep the first reason and gate resubmit by target", {
   fx <- rc_fixture()
-  with_v2_chat(fx$client, fx$store, {
+  with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
     private <- rc_private(owner)
-    expect_true(private$restriction_resolvable())
     expect_true(private$continuation_allowed())
-    expect_true(private$source_writable())
 
     private$mark_restriction("app_restore_failed")
     private$mark_restriction("model_unavailable")
     expect_identical(private$restriction, "app_restore_failed")
     expect_false(private$continuation_allowed())
+    expect_true(private$source_writable())
 
     private$restriction <- NULL
     private$mark_restriction("model_unavailable")
     private$mark_restriction("app_restore_failed")
     expect_identical(private$restriction, "model_unavailable")
     expect_error(private$mark_restriction("nonsense"))
-    # Browsing may resolve it; resubmit needs the selected not-sent leaf,
-    # and a missing target never resolves it.
-    expect_true(private$restriction_resolvable())
-    expect_false(private$restriction_resolvable(NULL))
-    expect_false(private$restriction_resolvable("n_0001"))
+    expect_error(private$mark_restriction("interrupted"))
+    # Resubmit under model_unavailable requires the selected not-sent leaf.
+    expect_false(private$restriction_allows_resubmit(NULL))
+    expect_false(private$restriction_allows_resubmit("n_0001"))
   })
 })
 
@@ -308,7 +309,7 @@ for (kind in names(rc_incompatible)) {
       before <- rc_bytes(fx, id)
       baseline <- fx$provider
 
-      with_v2_chat(
+      with_hist_v2_chat(
         fx$client,
         fx$store,
         restore_mode = "browser",
@@ -382,8 +383,8 @@ for (kind in names(rc_incompatible)) {
       id <- rc_write_tree(fx, select = "B")
       rc_rewrite(fx, id, "n_0003", get(rc_incompatible[[kind]]))
       b_turns <- lapply(
-        v2_resolve_turns(rc_parsed(fx, id), "n_0002"),
-        v2_canonical_turn_json
+        hist_v2_resolve_turns(rc_parsed(fx, id), "n_0002"),
+        hist_v2_canonical_turn_json
       )
 
       rc_session(fx, {
@@ -402,7 +403,10 @@ for (kind in names(rc_incompatible)) {
         expect_true(owner$navigate(2L, "next", "to-c"))
 
         saved <- rc_parsed(fx, id)
-        expect_identical(v2_resolve_system_prompt(saved, "n_0002"), "B edit")
+        expect_identical(
+          hist_v2_resolve_system_prompt(saved, "n_0002"),
+          "B edit"
+        )
         expect_identical(saved@active_leaf, "n_0003")
         expect_identical(rc_private(owner)$restriction, "model_unavailable")
         expect_identical(rc_displayed(spy), c("X", "echo: X", "C", "echo: C"))
@@ -508,8 +512,8 @@ test_that("A live-model validation failure marks model_unavailable without raisi
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "C")
   b_turns <- lapply(
-    v2_resolve_turns(rc_parsed(fx, id), "n_0002"),
-    v2_canonical_turn_json
+    hist_v2_resolve_turns(rc_parsed(fx, id), "n_0002"),
+    hist_v2_canonical_turn_json
   )
 
   rc_session(fx, {
@@ -598,10 +602,10 @@ for (action in c("retry", "edit")) {
           saved@nodes$n_0001@children,
           c("n_0002", "n_0003", "n_0004", "n_0005")
         )
-        expect_true(v2_node_not_sent(saved@nodes$n_0004))
+        expect_true(hist_v2_node_not_sent(saved@nodes$n_0004))
         # The parent's context, not the poisoned live prompt, was restored
         # and captured.
-        expect_identical(v2_resolve_system_prompt(saved, "n_0005"), "old")
+        expect_identical(hist_v2_resolve_system_prompt(saved, "n_0005"), "old")
         expect_false(grepl(
           "poisoned",
           rawToChar(rc_bytes(fx, id)),
@@ -677,13 +681,13 @@ test_that("A live producer, busy response or open edit blocks recovery", {
       )
     }
 
-    private$pending_node_id <- "n_0001"
+    private$phases$responding <- "n_0001"
     expect_identical(attempt(), rep("unavailable", 3L))
-    private$pending_node_id <- NULL
+    private$phases$responding <- NULL
 
-    private$editing <- TRUE
+    private$phases$staging <- list()
     expect_identical(attempt(), rep("unavailable", 3L))
-    private$editing <- FALSE
+    private$phases$staging <- NULL
 
     busy <- private$response_busy
     private$response_busy <- function() TRUE
@@ -731,7 +735,8 @@ test_that("A malformed entry (non-list data) fails preflight and is not model_un
     raw <- fx$store$get(partition, id)
     raw$active_leaf <- "n_0003"
     raw$nodes$n_0001$selected_child <- "n_0003"
-    expect_error(owner$restore(id, raw), "Invalid shinychat:turns entry")
+    record <- hist_v2_record_from_list(raw)
+    expect_error(owner$restore(id, record), "Invalid shinychat:turns entry")
     expect_null(rc_private(owner)$restriction)
     expect_identical(owner$record@active_leaf, "n_0002")
     expect_identical(rc_bytes(fx, id), before)
@@ -833,7 +838,7 @@ test_that("An unknown state entry refuses restore of an interrupted record too",
   # Without the unknown entry the record opens as a read-only view.
   rc_session(fx, {
     rc_restore(owner, session, id)
-    expect_identical(rc_private(owner)$restriction, "interrupted")
+    expect_true(rc_private(owner)$isolated)
   })
 
   rc_add_unknown_entry(fx, id, "n_0001")
@@ -845,6 +850,7 @@ test_that("An unknown state entry refuses restore of an interrupted record too",
       class = "shinychat_error_unknown_state_entry"
     )
     expect_null(owner$record)
+    expect_false(rc_private(owner)$isolated)
     expect_null(rc_private(owner)$restriction)
     expect_identical(rc_bytes(fx, id), before)
   })
@@ -866,7 +872,7 @@ test_that("An unknown state entry on the active path stops resubmit and navigati
     # Another client leaves an entry this one does not read on the path.
     healthy <- owner$record
     record <- healthy
-    record@nodes$n_0001@state[["x:future_entry"]] <- new_v2_state_entry(
+    record@nodes$n_0001@state[["x:future_entry"]] <- new_hist_v2_state_entry(
       "x:future_entry",
       1L,
       "snapshot",
@@ -942,14 +948,14 @@ test_that("the unavailable-context warning is raised after replay has finished",
     withCallingHandlers(
       owner$restore(id),
       warning = function(w) {
-        replaying <<- owner$is_replaying
+        replaying <<- rc_private(owner)$in_phase("replaying")
         restriction <<- rc_private(owner)$restriction
         invokeRestart("muffleWarning")
       }
     )
     expect_false(replaying)
     expect_identical(restriction, "model_unavailable")
-    expect_false(owner$is_replaying)
+    expect_false(rc_private(owner)$in_phase("replaying"))
   })
 })
 
@@ -1032,7 +1038,7 @@ test_that("A retry whose parent restore fails again never admits input", {
     # A NEW not-sent sibling, never a rewrite and never an admission.
     expect_identical(fx$provider, baseline)
     expect_identical(owner$record@active_leaf, "n_0005")
-    expect_true(v2_node_not_sent(owner$record@nodes$n_0005))
+    expect_true(hist_v2_node_not_sent(owner$record@nodes$n_0005))
     expect_identical(owner$record@nodes$n_0005@parent_id, "n_0001")
     expect_length(owner$record@nodes$n_0005@state, 0L)
     expect_identical(
@@ -1097,7 +1103,7 @@ test_that("An unusable parent context refuses the Retry before staging", {
     # have left it: resubmit can no longer restore that context.
     record <- owner$record
     entry <- record@nodes$n_0001@state[["shinychat:turns"]]
-    record@nodes$n_0001@state[["shinychat:turns"]] <- new_v2_state_entry(
+    record@nodes$n_0001@state[["shinychat:turns"]] <- new_hist_v2_state_entry(
       "unsupported",
       entry@version,
       entry@mode,
