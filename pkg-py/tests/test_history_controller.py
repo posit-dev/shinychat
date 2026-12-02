@@ -547,7 +547,6 @@ async def test_v2_history_update_advertises_completion_v2() -> None:
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
 
@@ -6124,7 +6123,6 @@ async def test_v2_navigation_persistence_failure_clears_to_fresh_draft():
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
     notifier.assert_awaited_once_with(
@@ -6259,7 +6257,6 @@ async def test_v2_navigation_cancellation_clears_to_fresh_draft(
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
     # Cancellation keeps the generic message: no detail to attribute.
@@ -6330,7 +6327,6 @@ async def test_v2_navigation_rewind_hook_failure_keeps_persisted_leaf() -> None:
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
     notifier.assert_awaited_once_with(

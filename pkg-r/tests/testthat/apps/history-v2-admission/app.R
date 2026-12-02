@@ -40,7 +40,7 @@ ui <- page_fillable(
     });
   "
   )),
-  # chat_ui() adds data-shinychat-history-transition-protocol itself.
+  # chat_ui() adds data-shinychat-history itself.
   chat_ui("chat", fill = TRUE, placeholder = "Type a message")
 )
 

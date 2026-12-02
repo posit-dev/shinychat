@@ -63,7 +63,7 @@ def test_initial_history_update_blocks_and_preserves_draft_until_release(
     expect(page.get_by_role("button", name="Send message")).to_be_disabled()
 
     # An attachment-only Enter cannot clear the staged upload or send while
-    # the held update keeps the v2 transition protocol unresolved.
+    # the held update leaves the history owner signal unresolved.
     chat.loc_input.click()
     page.keyboard.press("ControlOrMeta+A")
     page.keyboard.press("Backspace")

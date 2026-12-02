@@ -80,7 +80,6 @@ describe("read-only composer bar", () => {
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
       active_read_only_reason: "interrupted",
-      transition_protocol: "completion-v2",
     })
     expect(screen.getByRole("status")).toHaveTextContent(
       "This conversation was interrupted and can be viewed but not continued.",
@@ -146,9 +145,7 @@ describe("read-only composer bar", () => {
     const transport = createMockTransport()
     const elementId = renderChat(transport)
 
-    fireHistoryUpdate(transport, elementId, {
-      transition_protocol: "completion-v2",
-    })
+    fireHistoryUpdate(transport, elementId)
     act(() => {
       transport.fire(elementId, {
         type: "message",
@@ -185,7 +182,6 @@ describe("read-only composer bar", () => {
 
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
-      transition_protocol: "completion-v2",
     })
 
     expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
@@ -207,7 +203,6 @@ describe("read-only composer bar", () => {
 
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
-      transition_protocol: "completion-v2",
     })
 
     const newChat = screen.getByRole("button", { name: "New chat" })
@@ -311,8 +306,16 @@ describe("read-only focus transfer", () => {
     fireEvent.click(newChat)
     expect(transport.sendHistoryNew).toHaveBeenCalled()
 
-    // Server completes the New chat: writable again, input restored.
+    // Server completes the New chat: writable again, input restored. The
+    // history owner also releases the correlated transition.
+    const requestId = vi.mocked(transport.sendHistoryNew).mock.calls[0]![1]!
     fireHistoryUpdate(transport, elementId, { active_id: null })
+    act(() => {
+      transport.fire(elementId, {
+        type: "history_transition_complete",
+        requestId,
+      })
+    })
 
     const restored = screen.getByRole("textbox", { name: "Chat message" })
     expect(document.activeElement).toBe(restored)
@@ -437,7 +440,6 @@ describe("read-only composer copy for a selected cancelled exchange", () => {
     })
     fireHistoryUpdate(transport, elementId, {
       active_read_only: true,
-      transition_protocol: "completion-v2",
       ...history,
     })
     return { transport, elementId }

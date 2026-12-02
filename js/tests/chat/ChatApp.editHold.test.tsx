@@ -47,10 +47,7 @@ beforeEach(() => {
   }))
 })
 
-function setup(
-  protocol: "completion-v2" | "completion-v1" | undefined,
-  uploadAccept = ["image/png"],
-) {
+function setup(uploadAccept = ["image/png"]) {
   const id = `edit-hold-${++sequence}`
   const transport = createMockTransport()
   const view = render(
@@ -85,7 +82,6 @@ function setup(
     enabled: true,
     conversations: [],
     active_id: "conv",
-    transition_protocol: protocol,
   })
   fireEvent.click(screen.getByRole("button", { name: "Edit message" }))
   const editor = screen.getByPlaceholderText(
@@ -108,11 +104,11 @@ function reject(requestId: string): ChatAction {
   return { type: "history_transition_rejected", requestId, reason: "busy" }
 }
 
-describe("completion-v2 edit admission", () => {
+describe("history-owned edit admission", () => {
   it.each(["keyboard", "button"] as const)(
     "keeps the same draft mounted and locked after %s submit",
     (via) => {
-      const { editor, editBox, submit, transport } = setup("completion-v2")
+      const { editor, editBox, submit, transport } = setup()
       const requestId = submit(via)
       expect(requestId).toEqual(expect.any(String))
       expect(screen.getByPlaceholderText("Edit message")).toBe(editor)
@@ -173,8 +169,7 @@ describe("completion-v2 edit admission", () => {
   it.each(["rejected", "complete"] as const)(
     "ignores stale events and unlocks the mounted draft on matching %s",
     (kind) => {
-      const { id, fire, editor, editBox, submit, transport } =
-        setup("completion-v2")
+      const { id, fire, editor, editBox, submit, transport } = setup()
       const requestId = submit("keyboard")
       fire(reject("stale"))
       fire({ type: "history_transition_complete", requestId: "stale" })
@@ -210,7 +205,7 @@ describe("completion-v2 edit admission", () => {
   )
 
   it("keeps the draft mounted if history becomes read-only before rejection", () => {
-    const { fire, editor, editBox, submit } = setup("completion-v2")
+    const { fire, editor, editBox, submit } = setup()
     const requestId = submit("keyboard")
     fire({
       type: "history_update",
@@ -218,7 +213,6 @@ describe("completion-v2 edit admission", () => {
       conversations: [],
       active_id: "conv",
       active_read_only: true,
-      transition_protocol: "completion-v2",
     })
     expect(screen.getByPlaceholderText("Edit message")).toBe(editor)
     fire(reject(requestId))
@@ -237,8 +231,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("retains newly uploaded attachments along with the original on rejection", async () => {
-    const { id, fire, editor, editBox, submit, transport } =
-      setup("completion-v2")
+    const { id, fire, editor, editBox, submit, transport } = setup()
     vi.mocked(processFile).mockResolvedValueOnce({
       file: {
         id: "new",
@@ -286,8 +279,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("retains an attachments-only edit when it is rejected", () => {
-    const { id, fire, editor, editBox, submit, transport } =
-      setup("completion-v2")
+    const { id, fire, editor, editBox, submit, transport } = setup()
     fireEvent.change(editor, { target: { value: "" } })
     const requestId = submit("keyboard")
     expect(transport.sendMessageEdit).toHaveBeenCalledWith(
@@ -309,7 +301,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("ignores an older request's rejection, completion, and projection after retry", () => {
-    const { id, fire, editor, submit } = setup("completion-v2")
+    const { id, fire, editor, submit } = setup()
     const firstId = submit("button")
     fire(reject(firstId))
     fireEvent.change(editor, { target: { value: "second draft" } })
@@ -336,8 +328,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("waits for an in-flight upload before submitting and retains it on rejection", async () => {
-    const { id, editor, editBox, submit, fire, transport } =
-      setup("completion-v2")
+    const { id, editor, editBox, submit, fire, transport } = setup()
     let finish!: (value: Awaited<ReturnType<typeof processFile>>) => void
     vi.mocked(processFile).mockImplementationOnce(
       () =>
@@ -410,7 +401,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("waits for every concurrent upload and releases the guard after failures", async () => {
-    const { id, editor, editBox, submit, transport } = setup("completion-v2")
+    const { id, editor, editBox, submit, transport } = setup()
     let finishFirst!: (value: Awaited<ReturnType<typeof processFile>>) => void
     let failSecond!: (reason: Error) => void
     vi.mocked(processFile)
@@ -478,10 +469,10 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("keeps a long pasted text attachment until it can be submitted", async () => {
-    const { id, fire, editor, editBox, submit, transport } = setup(
-      "completion-v2",
-      ["image/png", "text/plain"],
-    )
+    const { id, fire, editor, editBox, submit, transport } = setup([
+      "image/png",
+      "text/plain",
+    ])
     const text = "x".repeat(PASTE_AS_FILE_MIN_CHARS + 1)
     let finish!: (value: Awaited<ReturnType<typeof processFile>>) => void
     vi.mocked(processFile).mockImplementationOnce(
@@ -551,7 +542,7 @@ describe("completion-v2 edit admission", () => {
   })
 
   it("accepts only a matching projection and replaces the draft with server content", () => {
-    const { fire, editor, submit, transport } = setup("completion-v2")
+    const { fire, editor, submit, transport } = setup()
     fire({
       type: "message",
       message: {
@@ -582,71 +573,4 @@ describe("completion-v2 edit admission", () => {
     expect(screen.getByText("server replacement")).toBeInTheDocument()
     expect(transport.sendInput).not.toHaveBeenCalled()
   })
-
-  it.each([undefined, "completion-v1"] as const)(
-    "waits for file processing before a legacy %s edit",
-    async (protocol) => {
-      const { id, editor, editBox, submit, transport } = setup(protocol)
-      let finish!: (value: Awaited<ReturnType<typeof processFile>>) => void
-      vi.mocked(processFile).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            finish = resolve
-          }),
-      )
-      fireEvent.change(editBox.querySelector("input[type=file]")!, {
-        target: {
-          files: [new File(["x"], "extra.png", { type: "image/png" })],
-        },
-      })
-      submit("keyboard")
-      expect(transport.sendMessageEdit).not.toHaveBeenCalled()
-      expect(screen.getByPlaceholderText("Edit message")).toBe(editor)
-      await act(async () => {
-        finish({
-          file: {
-            id: "extra",
-            type: "image/png",
-            family: "image",
-            dataUrl: "data:image/png;base64,eA==",
-            name: "extra.png",
-            size: 1,
-          },
-          wasDownscaled: false,
-          wasConverted: false,
-        })
-      })
-      submit("button")
-      expect(screen.queryByPlaceholderText("Edit message")).toBeNull()
-      expect(transport.sendMessageEdit).toHaveBeenCalledWith(
-        id,
-        0,
-        "my revised draft",
-        [
-          attachment,
-          {
-            mime: "image/png",
-            data_url: "data:image/png;base64,eA==",
-            name: "extra.png",
-            size: 1,
-          },
-        ],
-      )
-    },
-  )
-
-  it.each([undefined, "completion-v1"] as const)(
-    "keeps legacy %s submission optimistic",
-    (protocol) => {
-      const { submit, transport } = setup(protocol)
-      submit("keyboard")
-      expect(screen.queryByPlaceholderText("Edit message")).toBeNull()
-      expect(transport.sendMessageEdit).toHaveBeenCalledWith(
-        expect.any(String),
-        0,
-        "my revised draft",
-        [attachment],
-      )
-    },
-  )
 })

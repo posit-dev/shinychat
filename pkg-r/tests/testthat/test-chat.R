@@ -133,16 +133,12 @@ test_that("chat_ui() errors for an invalid tool_grouping value", {
   )
 })
 
-test_that("chat_ui() marks history-driven chats for startup unlock", {
-  # The mark holds the composer until the server's first `history_update`.
-  expect_equal(
-    chat_ui("chat")$attribs[["data-shinychat-history-transition-protocol"]],
-    "completion-v2"
-  )
+test_that("chat_ui() marks history-owned chats", {
+  # The bare attribute holds the composer until the server's first
+  # `history_update`.
+  expect_true(is.na(chat_ui("chat")$attribs[["data-shinychat-history"]]))
   expect_null(
-    chat_ui("chat", history = FALSE)$attribs[[
-      "data-shinychat-history-transition-protocol"
-    ]]
+    chat_ui("chat", history = FALSE)$attribs[["data-shinychat-history"]]
   )
 })
 

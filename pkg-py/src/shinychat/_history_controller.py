@@ -1820,7 +1820,6 @@ class HistoryController:
             "enabled": True,
             "conversations": [m.model_dump(mode="json") for m in metas],
             "active_id": self._active_id_now(),
-            "transition_protocol": "completion-v2",
         }
         if not self._exchange_recorder.continuation_allowed:
             # Emitted for either a record restriction or an ineligible

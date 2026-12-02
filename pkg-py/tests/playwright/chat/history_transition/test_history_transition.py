@@ -102,7 +102,7 @@ def test_remount_stale_completion_cannot_clear_new_marker(
     start_transition(page, "new")
     remount_chat(page)
 
-    # The first transition publishes completion-v2 to the remounted store.
+    # The first transition completes against the remounted store.
     controller.OutputText(page, "transition_events").expect_value(
         "new-started,new-finished", timeout=30_000
     )
@@ -133,40 +133,3 @@ def test_remount_stale_completion_cannot_clear_new_marker(
     chat.send_user_input(method="enter")
     controller.OutputText(page, "submissions").expect_value("3", timeout=30_000)
     chat.expect_latest_message("echo: blocked-by-new", timeout=30_000)
-
-
-@pytest.mark.parametrize(
-    ("control_id", "protocol_label"),
-    [
-        ("protocol_absent", "absent"),
-        ("protocol_unknown", "unknown"),
-        ("protocol_withdrawn", "withdrawn"),
-    ],
-)
-def test_legacy_transition_protocol_keeps_submission_usable(
-    page: Page,
-    local_app: ShinyAppProc,
-    control_id: str,
-    protocol_label: str,
-) -> None:
-    page.goto(local_app.url)
-    chat = ChatController(page, "chat")
-    expect(chat.loc).to_be_visible(timeout=30_000)
-
-    chat.set_user_input("seed")
-    expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
-    chat.send_user_input(method="enter")
-    chat.expect_latest_message("echo: seed", timeout=30_000)
-    controller.OutputText(page, "submissions").expect_value("1")
-
-    page.locator(f"#{control_id}").click()
-    controller.OutputText(page, "protocol_state").expect_value(protocol_label)
-
-    start_transition(page, "new")
-    chat.set_user_input(f"legacy-{protocol_label}")
-    chat.send_user_input(method="enter")
-
-    # Legacy New sends no request ID, so no client marker is persisted and
-    # submission remains usable while the server transition is pending.
-    controller.OutputText(page, "submissions").expect_value("2", timeout=30_000)
-    chat.expect_latest_message(f"echo: legacy-{protocol_label}", timeout=30_000)

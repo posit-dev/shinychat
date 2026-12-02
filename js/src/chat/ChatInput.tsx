@@ -133,9 +133,10 @@ export const ChatInput = memo(
       resetAll,
     } = staging
 
-    // `interactive` submits come from the composer itself. Under
-    // completion-v2 they return "retained": the content stays (locked) in the
-    // composer until the server accepts it, so a rejection loses nothing.
+    // `interactive` submits come from the composer itself. When a history
+    // owner is attached they return "retained": the content stays (locked) in
+    // the composer until the server accepts it, so a rejection loses
+    // nothing.
     const submitValue = useCallback(
       (content: string, interactive = true): SubmitResult => {
         // Read the live snapshot: history_update can arrive before React
@@ -151,10 +152,10 @@ export const ChatInput = memo(
         if (disabled) return false
 
         const client_message_id = uuid()
-        // Only history v2 can reject an accepted submission, and only it
-        // acknowledges acceptance, so only it needs the composer lock.
-        const awaitAcceptance =
-          historyStore.getSnapshot().transitionProtocol === "completion-v2"
+        // Only a history-owning server can reject an accepted submission,
+        // and only it acknowledges acceptance, so only it needs the
+        // composer lock.
+        const awaitAcceptance = historyStore.getSnapshot().holdsInputForServer
         const slashMatch = parseSlashCommand(content, slashCommands)
         let retained = false
         if (slashMatch) {
@@ -315,9 +316,7 @@ export const ChatInput = memo(
               id: client_message_id,
               content: submitContent,
               role: "user",
-              awaitAcceptance:
-                historyStore.getSnapshot().transitionProtocol ===
-                "completion-v2",
+              awaitAcceptance: historyStore.getSnapshot().holdsInputForServer,
               attachments: submitAttachments,
             })
             transport.sendInput(inputId, {

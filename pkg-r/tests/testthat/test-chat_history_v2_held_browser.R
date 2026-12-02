@@ -141,7 +141,7 @@ test_that("held edits retain files on refusal and replay accepted files", {
     accepted$input$attachments
   )
   app$run_js(sprintf(
-    "inject({type: 'history_update', enabled: true, conversations: [], active_id: '%s', active_read_only: true, transition_protocol: 'completion-v2'});",
+    "inject({type: 'history_update', enabled: true, conversations: [], active_id: '%s', active_read_only: true});",
     record$id
   ))
   app$wait_for_js(

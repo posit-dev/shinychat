@@ -81,12 +81,12 @@ test_that("chat_server() registers exactly one v2 owner", {
       expect_s3_class(userdata[["chat.history-owner"]], "HistoryOwnerV2")
 
       # The default browser restore waits for the client's pointer; once it
-      # arrives (nothing stored), the owner announces completion-v2.
+      # arrives (nothing stored), the history owner announces itself.
       expect_length(history_updates(spy), 0L)
       session$setInputs(chat_history_current_id = "")
       updates <- history_updates(spy)
       expect_gte(length(updates), 1L)
-      expect_identical(updates[[1]]$transition_protocol, "completion-v2")
+      expect_false("transition_protocol" %in% names(updates[[1]]))
       expect_true(updates[[1]]$enabled)
     }
   )
@@ -696,7 +696,7 @@ test_that("A history-enabled chat_server() never announces history as disabled",
         function(u) identical(u$enabled, FALSE),
         logical(1)
       )))
-      expect_identical(updates[[1]]$transition_protocol, "completion-v2")
+      expect_false("transition_protocol" %in% names(updates[[1]]))
     }
   )
 })

@@ -46,7 +46,6 @@ it("retains a real Tiptap edit on Enter and rejects document changes until rejec
       enabled: true,
       conversations: [],
       active_id: "conv",
-      transition_protocol: "completion-v2",
     })
   })
   fireEvent.click(screen.getByRole("button", { name: "Edit message" }))
@@ -129,7 +128,6 @@ it("does not clear a real Tiptap edit when Enter races an in-flight upload", asy
       enabled: true,
       conversations: [],
       active_id: "conv",
-      transition_protocol: "completion-v2",
     })
   })
   fireEvent.click(screen.getByRole("button", { name: "Edit message" }))

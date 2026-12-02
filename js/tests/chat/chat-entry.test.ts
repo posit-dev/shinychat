@@ -36,13 +36,10 @@ afterEach(async () => {
 })
 
 describe("chat-entry custom element boot", () => {
-  it("parses the exact static protocol before React mounts and leaves R markup unseeded", async () => {
+  it("reads the history attribute before React mounts and leaves unmarked markup unseeded", async () => {
     const seeded = document.createElement("shiny-chat-container")
     seeded.setAttribute("id", "seeded-entry")
-    seeded.setAttribute(
-      "data-shinychat-history-transition-protocol",
-      "completion-v2",
-    )
+    seeded.setAttribute("data-shinychat-history", "")
     seeded.innerHTML =
       "<shiny-chat-messages></shiny-chat-messages><shiny-chat-input></shiny-chat-input>"
 
@@ -71,12 +68,12 @@ describe("chat-entry custom element boot", () => {
       enabled: false,
       conversations: [],
       activeId: null,
-      transitionProtocol: "completion-v2",
+      holdsInputForServer: true,
       historyTransitionPending: null,
     })
     expect(snapshotsAtUnbind.get("unseeded-entry")).toMatchObject({
       initialized: false,
-      transitionProtocol: null,
+      holdsInputForServer: false,
     })
   })
 

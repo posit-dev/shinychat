@@ -1122,8 +1122,7 @@ export const ChatContainer = forwardRef<
                       history.busy ||
                       history.historyTransitionPending !== null ||
                       isHistorySubmissionBlocked(history) ||
-                      (history.transitionProtocol === "completion-v2" &&
-                        inputDisabled) ||
+                      (history.holdsInputForServer && inputDisabled) ||
                       isStreaming
                     }
                     inputId={inputId}

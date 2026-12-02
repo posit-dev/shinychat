@@ -76,7 +76,7 @@ only_record <- function(store, partition) {
 }
 
 # Run `code` in a testServer with a public `chat_server()` registration.
-# All input is correlated (completion-v2 wire admission).
+# All input is correlated (correlated wire admission).
 with_hist_v2_chat <- function(
   client,
   store,

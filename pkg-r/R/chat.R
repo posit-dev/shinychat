@@ -703,9 +703,9 @@ chat_ui <- function(
         format(show_thinking_after_s, scientific = FALSE)
       },
       `show-history` = if (!show_history) "false",
-      `data-shinychat-history-transition-protocol` = if (isTRUE(history)) {
-        "completion-v2"
-      },
+      # Boolean presence marks this chat as history-owned: the browser holds
+      # a submission in the composer until the server accepts or rejects it.
+      `data-shinychat-history` = if (isTRUE(history)) NA,
       `allow-attachments` = attachment_attrs$allow,
       `attachment-accept` = attachment_attrs$accept,
       `max-attachment-size` = max_attachment_size,

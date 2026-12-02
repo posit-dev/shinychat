@@ -40,7 +40,7 @@ ui <- fluidPage(
   selectInput("dataset", "Dataset", c("sales", "east")),
   textOutput("restore_count"),
   textOutput("provider_context"),
-  # chat_ui() adds data-shinychat-history-transition-protocol itself.
+  # chat_ui() adds data-shinychat-history itself.
   chat_ui("chat")
 )
 

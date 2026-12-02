@@ -90,7 +90,7 @@ test_that("A token scope defers the partition and rejects transitions until it r
       expect_length(updates, 1L)
       expect_identical(updates[[1L]]$enabled, TRUE)
       expect_null(updates[[1L]]$active_id)
-      expect_identical(updates[[1L]]$transition_protocol, "completion-v2")
+      expect_false("transition_protocol" %in% names(updates[[1L]]))
 
       # An admitted exchange stores under the resolved partition.
       # MockShinySession does not run the shinychat.userInput handler, so

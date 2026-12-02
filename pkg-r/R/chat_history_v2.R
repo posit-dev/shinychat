@@ -425,8 +425,7 @@ HistoryOwnerV2 <- R6::R6Class(
           type = "history_update",
           enabled = TRUE,
           conversations = private$list_records(),
-          active_id = NULL,
-          transition_protocol = "completion-v2"
+          active_id = NULL
         ),
         session = private$session
       )
@@ -2628,8 +2627,7 @@ HistoryOwnerV2 <- R6::R6Class(
             conversations = private$list_records(),
             active_id = active_id,
             active_read_only = !private$live_model_trustworthy(),
-            active_can_resubmit = private$can_resubmit(),
-            transition_protocol = "completion-v2"
+            active_can_resubmit = private$can_resubmit()
           )
           if (private$isolated) {
             update$active_read_only_reason <- "interrupted"

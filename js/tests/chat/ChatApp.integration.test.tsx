@@ -413,7 +413,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
 
     const historyStore = getHistoryStore("direct-submit-recheck")
     await act(async () => {
-      historyStore.seedCompletionV2TransitionProtocol()
+      historyStore.expectHistory()
       transport.fire("direct-submit-recheck", {
         type: "update_input",
         value: "blocked server submission",
@@ -490,6 +490,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
       0,
       "edited hello",
       [],
+      expect.any(String),
     )
   })
 
@@ -504,7 +505,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -562,7 +562,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
           enabled: true,
           conversations: [],
           active_id: null,
-          transition_protocol: "completion-v2",
         })
         transport.fire("test-chat", {
           type: "message",
@@ -641,7 +640,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -769,7 +767,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "update_upload",
@@ -939,7 +936,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         active_id: "conversation",
         active_read_only: true,
         active_can_resubmit: true,
-        transition_protocol: "completion-v2",
       })
     })
     expect(screen.queryByRole("button", { name: "Loading" })).toBeNull()
@@ -968,7 +964,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     expect(transport.sendInput).not.toHaveBeenCalled()
   })
 
-  it("clears a downgraded v2 edit transition and ignores its stale projection", async () => {
+  it("clears an edit transition when history ownership is withdrawn and ignores its stale projection", async () => {
     mockMatchMedia(false)
     const transport = createMockTransport()
     const { container } = renderChatApp(transport)
@@ -979,7 +975,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -999,7 +994,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     const editInput = targetUser.querySelector(
       ".shiny-chat-edit-box textarea",
     ) as HTMLTextAreaElement
-    fireEvent.change(editInput, { target: { value: "v2 replacement" } })
+    fireEvent.change(editInput, { target: { value: "owned replacement" } })
     fireEvent.click(
       targetUser.querySelector(".shiny-chat-btn-send") as HTMLElement,
     )
@@ -1010,10 +1005,9 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     await act(async () => {
       transport.fire("test-chat", {
         type: "history_update",
-        enabled: true,
+        enabled: false,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v1",
       })
       transport.fire("test-chat", {
         type: "history_edit_projection",
@@ -1025,25 +1019,14 @@ describe("ChatApp integration: editable messages gated by history state", () => 
       })
     })
 
-    expect(transport.sendInput).not.toHaveBeenCalled()
-    expect(editInput).toHaveValue("v2 replacement")
-    expect(editInput).not.toHaveAttribute("readonly")
-
-    // The marker was cleared with the capability change; the same draft can
-    // now use the legacy edit path without carrying the obsolete request ID.
-    const legacyEditInput = editInput
-    fireEvent.change(legacyEditInput, {
-      target: { value: "legacy replacement" },
+    // Withdrawing history ownership released the pending transition, so the
+    // stale projection from the old request is not applied.
+    expect(getHistoryStore("test-chat").getSnapshot()).toMatchObject({
+      holdsInputForServer: false,
+      historyTransitionPending: null,
     })
-    fireEvent.click(
-      targetUser.querySelector(".shiny-chat-btn-send") as HTMLElement,
-    )
-    expect(transport.sendMessageEdit).toHaveBeenLastCalledWith(
-      "test-chat",
-      0,
-      "legacy replacement",
-      [],
-    )
+    expect(transport.sendInput).not.toHaveBeenCalled()
+    expect(screen.queryByText("stale replacement")).toBeNull()
   })
 
   it("renders projected attachments when composer uploads are disabled", async () => {
@@ -1065,7 +1048,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -1120,7 +1102,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     ).toHaveAttribute("src", "data:image/png;base64,REPLACEMENT")
   })
 
-  it("sends an eligible restored retry through the v2 transition transport", async () => {
+  it("sends an eligible restored retry through the history-owner transition transport", async () => {
     mockMatchMedia(false)
     const transport = createMockTransport()
     renderChatApp(transport)
@@ -1131,7 +1113,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -1167,11 +1148,11 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     ).toHaveProperty("disabled", true)
   })
 
-  it("blocks restored retry, edit, and sibling navigation until completion-v2 initializes", async () => {
+  it("blocks restored retry, edit, and sibling navigation until the history owner initializes", async () => {
     mockMatchMedia(false)
     const transport = createMockTransport()
     const historyStore = getHistoryStore("test-chat")
-    historyStore.seedCompletionV2TransitionProtocol()
+    historyStore.expectHistory()
     renderChatApp(transport, false, [
       {
         id: "restored-user",
@@ -1214,7 +1195,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
     })
 
@@ -1267,125 +1247,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
       expect.any(String),
     )
   })
-
-  it.each([
-    ["retired completion-v1 (legacy)", "completion-v1"],
-    ["missing protocol", undefined],
-  ])(
-    "keeps %s history mutations available while ordinary input is pending",
-    async (_runtime, transitionProtocol) => {
-      mockMatchMedia(false)
-      const transport = createMockTransport()
-      const { container } = renderChatApp(transport)
-      const conversations = [
-        {
-          id: "legacy",
-          title: "Legacy conversation",
-          created_at: "2026-09-01T00:00:00.000Z",
-          updated_at: "2026-09-01T00:00:00.000Z",
-        },
-      ]
-
-      await act(async () => {
-        transport.fire("test-chat", {
-          type: "history_update",
-          enabled: true,
-          conversations,
-          active_id: null,
-          ...(transitionProtocol === undefined
-            ? {}
-            : { transition_protocol: transitionProtocol }),
-        })
-        transport.fire("test-chat", {
-          type: "message",
-          message: {
-            role: "user",
-            segments: [{ content: "legacy target", content_type: "markdown" }],
-          },
-        })
-        transport.fire("test-chat", {
-          type: "update_siblings",
-          data: { 0: { index: 0, total: 2 } },
-        })
-      })
-
-      const composer = container.querySelector(
-        ".shiny-chat-composer textarea",
-      ) as HTMLTextAreaElement
-      fireEvent.change(composer, { target: { value: "ordinary input" } })
-      fireEvent.click(
-        container.querySelector(
-          ".shiny-chat-composer .shiny-chat-btn-send",
-        ) as HTMLElement,
-      )
-      expect(transport.sendInput).toHaveBeenCalledWith("test-input", {
-        text: "ordinary input",
-        attachments: [],
-        client_message_id: expect.any(String),
-      })
-
-      const targetUser = screen
-        .getByText("legacy target")
-        .closest(".shiny-chat-user-message") as HTMLElement
-      fireEvent.click(
-        targetUser.querySelector(".shiny-chat-edit-btn") as HTMLElement,
-      )
-      const editInput = targetUser.querySelector(
-        ".shiny-chat-edit-box textarea",
-      ) as HTMLTextAreaElement
-      fireEvent.change(editInput, { target: { value: "legacy edit" } })
-      fireEvent.click(
-        targetUser.querySelector(".shiny-chat-btn-send") as HTMLElement,
-      )
-      expect(transport.sendMessageEdit).toHaveBeenCalledWith(
-        "test-chat",
-        0,
-        "legacy edit",
-        [],
-      )
-
-      const nextVersion = screen.getByRole("button", {
-        name: "Next version",
-      })
-      expect(nextVersion).toBeEnabled()
-      fireEvent.click(nextVersion)
-      expect(transport.sendMessageNavigate).toHaveBeenCalledWith(
-        "test-chat",
-        0,
-        "next",
-      )
-
-      fireEvent.click(
-        screen.getByRole("button", { name: /conversation history/i }),
-      )
-      const newConversation = screen.getByRole("button", {
-        name: /new conversation/i,
-      })
-      expect(newConversation).toBeEnabled()
-      fireEvent.click(newConversation)
-      expect(transport.sendHistoryNew).toHaveBeenCalledWith("test-chat")
-
-      fireEvent.click(
-        screen.getByRole("button", { name: /conversation history/i }),
-      )
-      fireEvent.click(
-        container.querySelector(
-          ".shiny-chat-history-itemmenu button",
-        ) as HTMLElement,
-      )
-      fireEvent.click(screen.getByText("Rename"))
-      const rename = screen.getByDisplayValue(
-        "Legacy conversation",
-      ) as HTMLInputElement
-      fireEvent.change(rename, { target: { value: "Renamed legacy" } })
-      fireEvent.keyDown(rename, { key: "Enter" })
-      expect(transport.sendHistoryRename).toHaveBeenCalledWith(
-        "test-chat",
-        "legacy",
-        "Renamed legacy",
-      )
-    },
-  )
 
   it("routes drawer actions through the history store and disables them while streaming", async () => {
     mockMatchMedia(false)
@@ -1494,6 +1355,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
       "test-chat",
       0,
       "next",
+      expect.any(String),
     )
   })
 
@@ -1587,7 +1449,7 @@ describe("ChatApp integration: editable messages gated by history state", () => 
     expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
   })
 
-  it("uses the v2 transition marker for sibling navigation without consuming the composer", async () => {
+  it("uses the history-owner transition marker for sibling navigation without consuming the composer", async () => {
     mockMatchMedia(false)
     const transport = createMockTransport()
     const { container } = renderChatApp(transport, true)
@@ -1599,7 +1461,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "message",
@@ -1650,7 +1511,6 @@ describe("ChatApp integration: editable messages gated by history state", () => 
         enabled: true,
         conversations: [],
         active_id: null,
-        transition_protocol: "completion-v2",
       })
       transport.fire("test-chat", {
         type: "history_transition_complete",
@@ -1715,13 +1575,26 @@ describe("ChatApp integration: editable messages gated by history state", () => 
 
     expect(previous).toHaveProperty("disabled", true)
     expect(next).toHaveProperty("disabled", true)
+    const requestId = vi.mocked(transport.sendMessageNavigate).mock
+      .calls[0]?.[3] as string
+    expect(requestId).toEqual(expect.any(String))
 
+    // A history owner answers the correlated request; an unrelated
+    // history_update does not release it.
     await act(async () => {
       transport.fire("test-chat", {
         type: "history_update",
         enabled: true,
         conversations: [],
         active_id: null,
+      })
+    })
+    expect(next).toHaveProperty("disabled", true)
+
+    await act(async () => {
+      transport.fire("test-chat", {
+        type: "history_transition_complete",
+        requestId,
       })
     })
 
@@ -2192,7 +2065,7 @@ describe("ChatApp integration: end-of-stream drain", () => {
 })
 
 describe("ChatApp integration: composer retained until input is accepted", () => {
-  function renderChat({ v2 = true } = {}) {
+  function renderChat({ historyOwned = true } = {}) {
     const transport = createMockTransport()
     render(
       <ChatApp
@@ -2202,14 +2075,13 @@ describe("ChatApp integration: composer retained until input is accepted", () =>
         inputId="test-input"
       />,
     )
-    if (v2) {
+    if (historyOwned) {
       act(() => {
         transport.fire("test-chat", {
           type: "history_update",
           enabled: true,
           conversations: [],
           active_id: null,
-          transition_protocol: "completion-v2",
         })
       })
     }
@@ -2515,8 +2387,8 @@ describe("ChatApp integration: composer retained until input is accepted", () =>
     expect(screen.queryByText("suggested", { selector: "p" })).toBeNull()
   })
 
-  it("clears immediately and never locks without completion-v2", async () => {
-    const { editorEl } = renderChat({ v2: false })
+  it("clears immediately and never locks without a history owner", async () => {
+    const { editorEl } = renderChat({ historyOwned: false })
     await send(editorEl)
 
     expect(editorEl.value).toBe("")

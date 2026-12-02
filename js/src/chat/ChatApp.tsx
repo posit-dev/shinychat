@@ -384,7 +384,6 @@ export function ChatApp({
           readOnly: action.active_read_only ?? false,
           readOnlyReason: action.active_read_only_reason,
           canResubmit: action.active_can_resubmit,
-          transitionProtocol: action.transition_protocol,
         })
         dispatch({
           type: "greeting_settle",
@@ -640,12 +639,11 @@ export function ChatApp({
   useLayoutEffect(() => {
     historyStore.setBusy(
       state.streamingMessage !== null ||
-        (historySnapshot.transitionProtocol === "completion-v2" &&
-          state.inputDisabled),
+        (historySnapshot.holdsInputForServer && state.inputDisabled),
     )
   }, [
     historyStore,
-    historySnapshot.transitionProtocol,
+    historySnapshot.holdsInputForServer,
     state.inputDisabled,
     state.streamingMessage,
   ])
@@ -661,13 +659,7 @@ export function ChatApp({
       )
         return false
       const requestId = historyStore.beginEditTransition()
-      if (requestId === null) {
-        // A v2 edit must never fall back to an uncorrelated legacy send.
-        if (historyStore.getSnapshot().transitionProtocol === "completion-v2")
-          return false
-        transport.sendMessageEdit(elementId, index, content, attachments)
-        return true
-      }
+      if (requestId === null) return false
       pendingEditRef.current = { requestId, index }
       transport.sendMessageEdit(
         elementId,
@@ -691,14 +683,11 @@ export function ChatApp({
         return
 
       const requestId = historyStore.beginNavigationTransition()
+      if (requestId === null) return
       siblingNavigationPendingRef.current = true
       setSiblingNavigationPending(true)
       containerRef.current?.beginSiblingNavigation()
-      if (requestId === null) {
-        transport.sendMessageNavigate(elementId, index, direction)
-      } else {
-        transport.sendMessageNavigate(elementId, index, direction, requestId)
-      }
+      transport.sendMessageNavigate(elementId, index, direction, requestId)
     },
     [transport, elementId, historyStore],
   )

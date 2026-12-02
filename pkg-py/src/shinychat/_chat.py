@@ -2757,10 +2757,10 @@ class Chat:
 
         Notes
         -----
-        When the browser uses the ``completion-v2`` protocol, including when
-        conversation history is enabled, a submitted message stays in the
-        locked message box until the server accepts it. Calls containing
-        ``value`` or ``attachments`` that reach the browser during that time
+        When the chat's conversation history is owned by the server, a
+        submitted message stays in the locked message box until the server
+        accepts it. Calls containing ``value`` or ``attachments`` that reach the
+        browser during that time
         are held and applied in order once the message is accepted, after it
         leaves the message box. If the server rejects the message, or the wait
         ends without acceptance (for example, because of an error), the
@@ -4055,9 +4055,9 @@ def chat_ui(
         allow_attachments=allow_attachments_attr,
         attachment_accept=attachment_accept_attr,
         max_attachment_size=max_attachment_size_attr,
-        data_shinychat_history_transition_protocol=(
-            "completion-v2" if history else None
-        ),
+        # Boolean presence marks this chat as history-owned: the browser holds
+        # a submission in the composer until the server accepts or rejects it.
+        data_shinychat_history=(True if history else None),
         # Also include icon on the parent so that when messages are dynamically added,
         # we know the default icon has changed
         icon_assistant=icon_attr,
