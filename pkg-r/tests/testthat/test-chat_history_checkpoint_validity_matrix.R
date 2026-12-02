@@ -9,14 +9,19 @@
 #   `ExchangeNode.checkpoint_state` (explicit value wins; a non-pending
 #   status is `valid`; a pending, empty, parentless node is `valid`; else
 #   `candidate`), and the derived value must survive the production
-#   serializer and the store's JSON round trip like an explicit one;
+#   serializer and the store's JSON round trip like an explicit one. Each
+#   case also declares whether the node is a known terminal incomplete
+#   position (`hist_v2_node_not_sent()`, Python's
+#   `node_is_terminal_incomplete()`): a not-sent error or an explicit
+#   `cancelled` + `invalid` exchange, never a legacy cancelled checkpoint;
 # - the record-level tail of Python's fixture test: a fresh record's root
 #   is a `valid` checkpoint and the exchange opened under it is a
 #   `candidate`.
 #
 # Negative discrimination: `expect_failure()` requires exactly one failed
 # expectation and zero successes, so `check_validity_case()` folds both its
-# checks (parsed and round-tripped checkpoint) into ONE `expect_identical`.
+# checks (parsed and round-tripped checkpoint, terminal classification) into
+# ONE `expect_identical`.
 # Mutating a case's `expected` therefore yields exactly one failure, which
 # the two `expect_failure()` tests below prove for a derived `valid` case
 # and a derived `candidate` case.
@@ -27,7 +32,7 @@ validity_matrix <- jsonlite::read_json(
 
 test_that("checkpoint validity matrix shape", {
   expect_identical(validity_matrix$schema_version, 2L)
-  expect_length(validity_matrix$cases, 12L)
+  expect_length(validity_matrix$cases, 19L)
 })
 
 check_validity_case <- function(case) {
@@ -40,8 +45,16 @@ check_validity_case <- function(case) {
     node_id = case$name
   )
   expect_identical(
-    list(parsed = node@checkpoint, round_trip = again@checkpoint),
-    list(parsed = case$expected, round_trip = case$expected)
+    list(
+      parsed = node@checkpoint,
+      round_trip = again@checkpoint,
+      terminal = hist_v2_node_not_sent(again)
+    ),
+    list(
+      parsed = case$expected,
+      round_trip = case$expected,
+      terminal = case$terminal_incomplete
+    )
   )
 }
 
@@ -81,5 +94,19 @@ test_that("checkpoint validity matrix rejects a mutated candidate expectation", 
   expect_failure(
     check_validity_case(modifyList(candidate_case, list(expected = "invalid"))),
     "parsed"
+  )
+})
+
+test_that("checkpoint validity matrix rejects a mutated terminal classification", {
+  terminal_case <- Filter(
+    function(case) isTRUE(case$terminal_incomplete),
+    validity_matrix$cases
+  )[[1]]
+  expect_failure(
+    check_validity_case(modifyList(
+      terminal_case,
+      list(terminal_incomplete = FALSE)
+    )),
+    "terminal"
   )
 })

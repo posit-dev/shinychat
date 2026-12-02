@@ -351,7 +351,7 @@ test_that("an empty generated title is not retried on subsequent responses", {
   )
 })
 
-test_that("discarding a cancelled draft through New chat clears reactive history identity", {
+test_that("leaving a cancelled draft through New chat clears reactive history identity", {
   store <- LoggingStore$new()
   with_hist_v2_chat(deterministic_chat(), store, {
     owner <- resolve_history_owner(session, "chat")
@@ -363,9 +363,11 @@ test_that("discarding a cancelled draft through New chat clears reactive history
     expect_null(chat$history$conversation_id())
     expect_null(chat$history$title())
     expect_null(owner$record)
-    # The cancelled pending exchange is never saved as if it were valid:
-    # the admission put is still the only write.
-    expect_length(store$puts, 1L)
+    # Stop saved the draft as a cancelled terminal, never as a checkpoint,
+    # and New chat writes nothing more.
+    expect_length(store$puts, 2L)
+    expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
+    expect_identical(store$puts[[2]]$nodes$n_0001$checkpoint, "invalid")
   })
 })
 

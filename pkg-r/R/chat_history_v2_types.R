@@ -1204,11 +1204,18 @@ hist_v2_sparse_values_entry <- function(record, node_id, data) {
 
 # --- Restorable positions and isolated views -------------------------------
 
+# A known terminal incomplete position (Python's `node_is_terminal_incomplete`):
+# an input-bearing node that ended without a continuation checkpoint, either
+# because admission failed (`error` with the `not_sent` marker) or because
+# Stop settled it (`cancelled` with an explicit `invalid` checkpoint). It is
+# browsable and offers Retry/Edit from its valid parent, but never continues.
+# A legacy `cancelled` node with no explicit checkpoint derives `valid` and
+# stays an ordinary checkpoint.
 hist_v2_node_not_sent <- function(node) {
-  isTRUE(node@not_sent) &&
-    identical(node@status, "error") &&
-    identical(node@checkpoint, "invalid") &&
-    !is.null(node@input)
+  identical(node@checkpoint, "invalid") &&
+    !is.null(node@input) &&
+    (identical(node@status, "cancelled") ||
+      (identical(node@status, "error") && isTRUE(node@not_sent)))
 }
 
 hist_v2_checkpoint_leaf <- function(record, id, children_by_id = NULL) {

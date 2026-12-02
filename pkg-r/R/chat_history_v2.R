@@ -20,9 +20,10 @@
 #    including a staged edit that has already admitted a response.
 # 2. `bind_stream()` associates the response with its opening node. Chunks
 #    update display without persisting partial replies; the receipt also
-#    folds what the stream emitted, kept only if the exchange fails. Revoking
-#    the receipt (for example on Stop) prevents a late result from updating
-#    the record.
+#    folds what the stream emitted, kept only if the exchange fails or is
+#    stopped. Stop (`cancel_stream()`) settles the exchange as a display-only
+#    cancelled terminal and revokes the receipt, so a late result cannot
+#    update the record.
 #    `append_ui()` and `begin_ui_stream()` share `ui_append_kind()` to route
 #    programmatic content to an open exchange, an inputless position, or
 #    display only. Complete appends inside a slash scope use the same pending
@@ -574,10 +575,10 @@ HistoryOwnerV2 <- R6::R6Class(
       )
     },
 
-    # Retry the selected not-sent node or any failed row on the active path:
-    # a new sibling built from its stored input. Only `kind = "retry"` is
-    # accepted; regenerate (no client sends it) and cancelled rows (Stop
-    # discards) stay refused.
+    # Retry the selected terminal incomplete node (not sent, or cancelled by
+    # Stop) or any failed row on the active path: a new sibling built from
+    # its stored input. Only `kind = "retry"` is accepted; regenerate (no
+    # client sends it) stays refused.
     resubmit = function(index, kind, request_id) {
       record <- self$record
       private$check_resubmit_gate(record, index, kind)
@@ -1169,21 +1170,23 @@ HistoryOwnerV2 <- R6::R6Class(
         private$in_phase("responding")
     },
 
-    # Stop ends the display and revokes the receipt. The exchange remains
-    # pending, so a late producer result cannot establish a checkpoint.
+    # Stop ends the display, settles the open exchange as `cancelled`, and
+    # revokes the receipt so a late producer result cannot write.
     # A bound stream that has not drained may still be pulling its
     # producer, which can mutate the shared client, so the owner enters
     # `stopping` for that exact receipt until the stream's final settlement
     # calls `drained()`. A producer that never settles keeps client-rewriting
-    # transitions refused until reload.
+    # transitions (including Retry of the cancelled exchange) refused until
+    # reload.
     cancel_stream = function() {
       identity <- private$stream_identity
       node_id <- private$phases$responding
       stopping <- private$enter_stopping(identity, node_id)
       private$end_open_stream()
+      settled <- private$settle_cancelled(node_id, identity)
       private$revoke_stream()
       private$phases$responding <- NULL
-      if (stopping) {
+      if (stopping || settled) {
         private$publish_transition_state()
       }
       invisible()
@@ -1191,6 +1194,17 @@ HistoryOwnerV2 <- R6::R6Class(
 
     # Whether a stopped stream may still be pulling its producer.
     is_stopping = function() private$in_phase("stopping"),
+
+    # The ordinary response task went idle. A drain inside that task
+    # published while the task still counted as busy, which withholds Retry
+    # from a selected terminal position; describe it again now.
+    response_idle = function() {
+      if (private$publish_when_idle && private$still_attached()) {
+        private$publish_when_idle <- FALSE
+        private$publish_transition_state()
+      }
+      invisible()
+    },
 
     # Revoke stream state and unregister the owner. The detachment function
     # returned by `hist_v2_attach_owner()` also removes the Shiny observers
@@ -1938,6 +1952,8 @@ HistoryOwnerV2 <- R6::R6Class(
     stream_identity = NULL,
     slash_scope = NULL,
     pending_input_source = NULL,
+    # Set when a drain republished while the response task was still busy.
+    publish_when_idle = FALSE,
     save_callbacks = list(),
     restore_callbacks = list(),
     isolated = FALSE,
@@ -2660,7 +2676,8 @@ HistoryOwnerV2 <- R6::R6Class(
                 },
                 # Stored text is untrusted: project it on the way out, never
                 # rewriting the record.
-                error_message = if (not_sent) {
+                # A cancelled terminal has no failure to explain.
+                error_message = if (not_sent && failed) {
                   HIST_V2_ERROR_NOT_SENT
                 } else if (failed) {
                   hist_v2_project_error_message(
@@ -2869,8 +2886,51 @@ HistoryOwnerV2 <- R6::R6Class(
       private$phases$stopping <- if (length(remaining)) remaining
       if (is.null(private$phases$stopping) && private$still_attached()) {
         private$publish_transition_state()
+        private$publish_when_idle <- !is.null(private$response_busy) &&
+          shiny::isolate(private$response_busy())
       }
       invisible(TRUE)
+    },
+
+    # Stop's terminal write: `cancelled` with an invalid checkpoint, holding
+    # only what R displayed for the exchange (its pending UI and the partial
+    # reply the receipt folded). The accepted input replays from `input`, as
+    # for any terminal incomplete position. Nothing is read from or captured
+    # for the client or the app: the producer may still be running, so no
+    # model or values entry is written and the node never continues; Retry
+    # restores its valid parent once the stream drains. Returns whether the
+    # exchange was settled. A failed write is reported, never raised.
+    settle_cancelled = function(node_id, identity) {
+      record <- self$record
+      node <- if (!is.null(record) && !is.null(node_id)) {
+        record@nodes[[node_id]]
+      }
+      if (
+        is.null(node) ||
+          !identical(node@status, "pending") ||
+          is.null(node@input) ||
+          !private$source_writable()
+      ) {
+        return(FALSE)
+      }
+      record <- hist_v2_finish_exchange(record, node_id, "cancelled", NULL)
+      record@nodes[[node_id]]@messages <- c(
+        private$pending_ui_for(node_id),
+        Filter(Negate(is.null), list(private$stream_partial(identity)))
+      )
+      record@nodes[[node_id]]@checkpoint <- "invalid"
+      self$record <- record
+      private$pending_ui <- NULL
+      tryCatch(
+        private$put_record(),
+        error = function(e) {
+          shiny::withReactiveDomain(
+            private$session,
+            notify_error("Could not save the stopped response", e)
+          )
+        }
+      )
+      TRUE
     },
 
     publish_transition_state = function() {
@@ -3666,6 +3726,22 @@ hist_v2_attach_owner <- function(
     observe_transitions("history", lifecycle),
     observe_transitions("message", message)
   )
+  # A stopped ordinary response drains inside its ExtendedTask, so the
+  # owner describes the cancelled position again once the task is idle.
+  if (!is.null(response_hooks$busy)) {
+    transition_effects <- c(
+      transition_effects,
+      list(shiny::observe(
+        {
+          if (!response_hooks$busy()) {
+            shiny::isolate(owner$response_idle())
+          }
+        },
+        label = "history_v2_response_idle",
+        autoDestroy = FALSE
+      ))
+    )
+  }
 
   # Bookmark stamp: when the app saves server bookmarks, stamp this
   # chat's current pointer into each bookmark state's values. `NULL` from

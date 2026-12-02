@@ -370,7 +370,20 @@ test_that("a new browser continues the exact saved provider context", {
   expect_true(fresh$get_js(
     "lateActions.filter(type => type === 'chunk_end').length === 1"
   ))
-  expect_identical(read_record(), cancelled)
+  # Stop settles the exchange as cancelled with what it displayed, without
+  # capturing the model.
+  fresh$wait_for_idle()
+  stopped <- read_record()
+  expect_identical(stopped$nodes$n_0003$status, "cancelled")
+  expect_identical(stopped$nodes$n_0003$checkpoint, "invalid")
+  expect_identical(
+    stopped$nodes$n_0003$messages[[1]]$segments[[1]]$content,
+    "echo: cancelled"
+  )
+  expect_identical(
+    stopped$nodes$n_0003$state[["shinychat:turns"]],
+    cancelled$nodes$n_0003$state[["shinychat:turns"]]
+  )
   fresh$wait_for_idle()
   fresh$run_js("Shiny.setInputValue('clear_display', 1, {priority: 'event'})")
   empty <- "document.querySelector('#chat [role=log]')?.children.length === 0"
@@ -383,12 +396,12 @@ test_that("a new browser continues the exact saved provider context", {
   expect_true(fresh$get_js(
     "!lateActions.some(type => type.startsWith('chunk'))"
   ))
-  expect_identical(read_record(), cancelled)
-  # discarding the cancelled draft goes through New chat. Through
+  expect_identical(read_record(), stopped)
+  # leaving the cancelled exchange goes through New chat. Through
   # public registration clear() no longer resets the cancelled record
-  # (reset_cancelled_stream is gone), so an input onto the cancelled
-  # pending leaf would be refused; New chat leaves the stored cancelled
-  # record untouched (save_live_model skips the non-valid leaf) and the
+  # (reset_cancelled_stream is gone), and input onto the cancelled leaf
+  # is refused; New chat leaves the stored cancelled record untouched
+  # (save_live_model skips the non-valid leaf) and the
   # next exchange opens a fresh conversation, the same contract as the
   # unit test in test-chat_history_v2_turn_storage.R.
   fresh$run_js(
@@ -400,7 +413,7 @@ test_that("a new browser continues the exact saved provider context", {
   response(fresh, "echo: new exchange")
   fresh$wait_for_idle()
   expect_equal(fresh$get_value(export = "provider_calls"), 3)
-  expect_identical(read_record(), cancelled)
+  expect_identical(read_record(), stopped)
   new_file <- setdiff(
     list.files(
       history_dir,
@@ -1406,6 +1419,12 @@ exercise_claimed_slash_swap <- function(mode) {
     app$wait_for_js(paste0("Boolean(", stop, ")"))
     app$run_js(paste0(stop, ".click()"))
     app$wait_for_js("afterStop.includes('chunk_end')")
+    app$wait_for_idle()
+    # Stop settles the exchange as cancelled without a model snapshot.
+    stopped <- jsonlite::fromJSON(file, simplifyVector = FALSE)
+    expect_identical(stopped$nodes$n_0001$status, "cancelled")
+    expect_identical(stopped$nodes$n_0001$checkpoint, "invalid")
+    expect_identical(stopped$nodes$n_0001$state, before$nodes$n_0001$state)
     app$run_js(
       "window.afterStop = []; window.afterStopMetadata = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
     )
@@ -1416,7 +1435,7 @@ exercise_claimed_slash_swap <- function(mode) {
       "Replacement prompt"
     )
     # The late producer publishes nothing. Drain only republishes the
-    # transition state: the stopped exchange is still pending.
+    # transition state of the cancelled exchange.
     expect_false(app$get_js(
       "afterStop.some(type => type.startsWith('chunk'))"
     ))
@@ -1427,9 +1446,9 @@ exercise_claimed_slash_swap <- function(mode) {
       app$get_js(
         "Object.values(afterStopMetadata.at(-1)?.data ?? {}).map(e => e.status)"
       ),
-      list("pending")
+      list("cancelled")
     )
-    expect_identical(jsonlite::fromJSON(file, simplifyVector = FALSE), before)
+    expect_identical(jsonlite::fromJSON(file, simplifyVector = FALSE), stopped)
     return(invisible())
   }
   if (mode == "reject") {

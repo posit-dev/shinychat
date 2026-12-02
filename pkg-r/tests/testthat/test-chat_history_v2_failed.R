@@ -4,7 +4,7 @@
 # Python: test_history_node_first.py
 # test_terminal_incomplete_predicate_requires_status_input_checkpoint_not_sent
 # holds the same matrix over `node_is_terminal_incomplete`.
-test_that("hist_v2_node_not_sent() requires all four not-sent facts", {
+test_that("hist_v2_node_not_sent() classifies terminal incomplete positions", {
   node <- function(status, checkpoint, not_sent, has_input) {
     node <- HistV2ExchangeNode(
       parent_id = "n_0001",
@@ -29,10 +29,15 @@ test_that("hist_v2_node_not_sent() requires all four not-sent facts", {
   expect_false(hist_v2_node_not_sent(node("error", "invalid", TRUE, FALSE)))
   expect_false(hist_v2_node_not_sent(node("error", "valid", TRUE, TRUE)))
   expect_false(hist_v2_node_not_sent(node("error", "candidate", TRUE, TRUE)))
-  # Only a failed status is terminal; a live pending producer is not.
+  # A live pending producer or an invalid success is not terminal.
   expect_false(hist_v2_node_not_sent(node("pending", "invalid", TRUE, TRUE)))
   expect_false(hist_v2_node_not_sent(node("ok", "invalid", TRUE, TRUE)))
-  expect_false(hist_v2_node_not_sent(node("cancelled", "invalid", TRUE, TRUE)))
+  # Stop's explicit cancelled + invalid terminal is, with or without the
+  # marker; it still needs input, and a valid cancelled node is a checkpoint.
+  expect_true(hist_v2_node_not_sent(node("cancelled", "invalid", TRUE, TRUE)))
+  expect_true(hist_v2_node_not_sent(node("cancelled", "invalid", NULL, TRUE)))
+  expect_false(hist_v2_node_not_sent(node("cancelled", "invalid", NULL, FALSE)))
+  expect_false(hist_v2_node_not_sent(node("cancelled", "valid", NULL, TRUE)))
   # Python also covers a missing checkpoint; a HistV2ExchangeNode always
   # carries a character checkpoint (derived on load), so the
   # NULL-checkpoint case cannot be constructed in R.

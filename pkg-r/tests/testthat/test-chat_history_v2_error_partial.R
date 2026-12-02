@@ -278,8 +278,13 @@ test_that("a stopped stream's late chunks and failure write nothing", {
     ep_pump(session)
     expect_identical(ownership$partial()@segments[[1]]$content, "early")
 
-    # Stop revokes the receipt; the exchange stays pending.
+    # Stop settles what was emitted and revokes the receipt.
     owner$cancel_stream()
+    expect_length(store$puts, 2L)
+    stopped <- store$puts[[2]]$nodes$n_0001
+    expect_identical(stopped$status, "cancelled")
+    expect_identical(stopped$checkpoint, "invalid")
+    expect_identical(ep_display(stopped), "assistant: early")
     before <- store$puts
     suppressWarnings({
       gate$resolve(2, " late")
@@ -288,9 +293,8 @@ test_that("a stopped stream's late chunks and failure write nothing", {
       ep_pump(session)
     })
     expect_identical(store$puts, before)
-    expect_length(store$puts, 1L)
-    expect_identical(owner$record@nodes$n_0001@status, "pending")
-    expect_length(owner$record@nodes$n_0001@messages, 0L)
+    expect_identical(owner$record@nodes$n_0001@status, "cancelled")
+    expect_length(owner$record@nodes$n_0001@messages, 1L)
     # A stale receipt neither records nor changes what it already held.
     ownership$note_emitted(list(
       role = "assistant",

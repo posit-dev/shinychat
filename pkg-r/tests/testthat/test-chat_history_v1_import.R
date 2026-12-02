@@ -1192,6 +1192,9 @@ test_that("An interrupted input becomes a cancelled bare exchange", {
   # bare exchange, so the input still displays after restore.
   expect_identical(v1_message_contents(bare@messages), "u2")
   expect_identical(bare@status, "cancelled")
+  # A legacy cancelled checkpoint, not Stop's terminal incomplete shape.
+  expect_identical(bare@checkpoint, "valid")
+  expect_false(hist_v2_node_not_sent(bare))
   expect_identical(bare@children, "n_0006")
   expect_identical(bare@parent_id, "n_0002")
   expect_identical(record@nodes[["n_0004"]]@parent_id, "n_0002")

@@ -67,11 +67,18 @@ test_that("Stop before a stream binds leaves transitions available", {
     owner$cancel_stream()
     # No receipt was bound, so no producer pull can start.
     expect_false(owner$is_stopping())
+    # The admitted input settles as cancelled with nothing displayed.
+    expect_length(store$puts, 2L)
+    stopped <- store$puts[[2]]$nodes$n_0001
+    expect_identical(stopped$status, "cancelled")
+    expect_identical(stopped$checkpoint, "invalid")
+    expect_length(stopped$messages, 0L)
+    expect_length(stopped$state, 0L)
     # A late binding finds no open exchange.
     expect_null(owner$bind_stream(chat$client))
     chat$new_chat()
     expect_null(owner$record)
-    expect_length(store$puts, 1L)
+    expect_length(store$puts, 2L)
   })
 })
 
@@ -221,7 +228,7 @@ test_that("a stopped slash producer refuses client-rewriting transitions until i
     )
     expect_identical(
       store$puts[[length(store$puts)]]$nodes$n_0002$status,
-      "pending"
+      "cancelled"
     )
 
     # After drain, New chat proceeds.
@@ -247,24 +254,31 @@ test_that("Retry metadata is disabled while stopping and enabled after drain", {
     expect_warning(run_slash(session, "broken", "broken"), "slash command")
     expect_identical(owner$record@nodes$n_0001@status, "error")
     expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
-    run_slash(session, "held", "held")
-    wait_for(session, function() shown(spy, "echo: held input"))
     spy$messages <- list()
     owner$.__enclos_env__$private$send_metadata()
     expect_true(
       latest_action(spy, "update_exchange_metadata")$data[["0"]]$retryable
     )
+    run_slash(session, "held", "held")
+    wait_for(session, function() shown(spy, "echo: held input"))
+    index <- as.character(length(owner$record@nodes$n_0001@messages))
 
     spy$messages <- list()
     session$setInputs(chat_cancel = 1L)
-    expect_false(
-      latest_action(spy, "update_exchange_metadata")$data[["0"]]$retryable
-    )
+    stopped <- latest_action(spy, "update_exchange_metadata")$data
+    expect_identical(stopped[[index]]$status, "cancelled")
+    expect_true(stopped[[index]]$preparation_failed)
+    expect_null(stopped[[index]]$error_message)
+    expect_false(stopped[[index]]$retryable)
+    # The selected cancelled leaf is not a trustworthy view, so the earlier
+    # failed row is not advertised either.
+    expect_false(stopped[["0"]]$retryable)
+    expect_false(latest_action(spy, "history_update")$active_can_resubmit)
     refused_transition(
       session,
       spy,
       "chat_message_resubmit",
-      list(requestId = "early", index = 0L, kind = "retry"),
+      list(requestId = "early", index = as.integer(index), kind = "retry"),
       "Could not retry the saved message"
     )
 
@@ -272,22 +286,23 @@ test_that("Retry metadata is disabled while stopping and enabled after drain", {
     held$resolve("late")
     wait_for(session, function() !owner$is_stopping())
     expect_true(
-      latest_action(spy, "update_exchange_metadata")$data[["0"]]$retryable
+      latest_action(spy, "update_exchange_metadata")$data[[index]]$retryable
     )
+    expect_true(latest_action(spy, "history_update")$active_can_resubmit)
     puts <- length(store$puts)
     session$setInputs(
       chat_message_resubmit = list(
         requestId = "after",
-        index = 0L,
+        index = as.integer(index),
         kind = "retry"
       )
     )
     wait_for(session, function() length(store$puts) >= puts + 2L)
     expect_null(latest_action(spy, "history_transition_rejected"))
-    expect_identical(
-      owner$record@nodes[[owner$record@active_leaf]]@parent_id,
-      "n_0000"
-    )
+    leaf <- owner$record@nodes[[owner$record@active_leaf]]
+    expect_identical(leaf@parent_id, "n_0001")
+    expect_false(identical(owner$record@active_leaf, "n_0002"))
+    expect_identical(owner$record@nodes$n_0002@status, "cancelled")
   })
 })
 
@@ -409,6 +424,11 @@ test_that("a stopped ordinary producer drains before transitions proceed", {
     })
     expect_false(shown(spy, "late chunk"))
     expect_identical(length(store$puts), before$puts)
+    # Once drained, the cancelled leaf offers Retry from its valid parent.
+    expect_true(
+      latest_action(spy, "update_exchange_metadata")$data[["0"]]$retryable
+    )
+    expect_true(latest_action(spy, "history_update")$active_can_resubmit)
     session$setInputs(
       chat_message_edit = list(
         requestId = "edit-after",
@@ -439,7 +459,8 @@ test_that("a receipt stopped before streaming drains when the task skips it", {
     expect_false(shown(spy, "echo: skipped"))
     # The generator was never pulled.
     expect_length(client$get_turns(), 0L)
-    expect_length(store$puts, 1L)
+    expect_length(store$puts, 2L)
+    expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
   })
 })
 
@@ -476,7 +497,7 @@ test_that("a receipt stopped while its task is queued drains when the task start
     expect_length(client$get_turns(), 2L)
     expect_identical(
       store$puts[[length(store$puts)]]$nodes$n_0002$status,
-      "pending"
+      "cancelled"
     )
   })
 })

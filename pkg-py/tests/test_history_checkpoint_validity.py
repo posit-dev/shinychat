@@ -19,6 +19,7 @@ from shinychat._history_types import (
     ExchangeNode,
     StateEntry,
     new_conversation_record_v2,
+    node_is_terminal_incomplete,
     utcnow,
 )
 from test_history_checkpoint_models import _prompt_adapter
@@ -307,12 +308,12 @@ def test_portable_checkpoint_classification_fixture() -> None:
             {"created_at": "2026-10-22T00:00:00Z", **case["node"]}
         )
         assert node.checkpoint_state == case["expected"], case["name"]
+        round_trip = ExchangeNode.model_validate_json(node.model_dump_json())
+        assert round_trip.checkpoint_state == case["expected"]
         assert (
-            ExchangeNode.model_validate_json(
-                node.model_dump_json()
-            ).checkpoint_state
-            == case["expected"]
-        )
+            node_is_terminal_incomplete(round_trip)
+            is case["terminal_incomplete"]
+        ), case["name"]
     record = new_conversation_record_v2(title="new writes", client_info={})
     record.open_exchange("request", _stored_message("user", "input"))
     serialized = json.loads(record.model_dump_json())

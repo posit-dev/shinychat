@@ -994,6 +994,10 @@ test_that("cancellation revokes a suspended stream before its next send", {
     wait_for(session, function() any(grepl("echo: held", unlist(spy$messages))))
     expect_length(store$puts, 1L)
     session$setInputs(chat_cancel = 1L)
+    # Stop settles the exchange as cancelled, without a checkpoint.
+    expect_length(store$puts, 2L)
+    expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
+    expect_identical(store$puts[[2]]$nodes$n_0001$checkpoint, "invalid")
     chat_clear("chat", session = session)
     # through the wire admission path the refused send reports
     # input_rejected with the send warning (no unbound remove_loading).
@@ -1020,16 +1024,16 @@ test_that("cancellation revokes a suspended stream before its next send", {
       !identical(shiny::isolate(chat$status()), "streaming")
     })
     expect_false(any(grepl("late chunk", unlist(spy$messages))))
-    expect_length(store$puts, 1L)
-    # discarding the cancelled draft goes through New chat (clear()
-    # refuses whenever history is on, B); the cancelled pending exchange
-    # is never saved as a new conversation's record.
+    expect_length(store$puts, 2L)
+    # leaving the cancelled exchange goes through New chat (clear()
+    # refuses whenever history is on, B); the cancelled exchange is never
+    # saved as a new conversation's record.
     shiny::isolate(chat$new_chat())
     submit_chat_input(session, "fresh")
-    wait_for(session, function() length(store$puts) == 3L)
+    wait_for(session, function() length(store$puts) == 4L)
     expect_true(any(grepl("fresh tail", unlist(spy$messages))))
-    expect_false(identical(store$puts[[1]]$id, store$puts[[3]]$id))
-    expect_identical(store$puts[[3]]$nodes$n_0001$checkpoint, "valid")
+    expect_false(identical(store$puts[[1]]$id, store$puts[[4]]$id))
+    expect_identical(store$puts[[4]]$nodes$n_0001$checkpoint, "valid")
   })
 })
 
@@ -2159,6 +2163,11 @@ test_that("only this dispatch's completed append promise counts as a synchronous
       } else {
         owner$cancel_stream()
         expect_false(receipt$current())
+        # Stop settles the exchange; the revoked completion adds nothing.
+        expect_length(store$puts, 4L)
+        expect_identical(store$puts[[4]]$nodes$n_0002$status, "cancelled")
+        expect_identical(store$puts[[4]]$nodes$n_0002$checkpoint, "invalid")
+        expect_null(store$puts[[4]]$nodes$n_0002$state[["shinychat:turns"]])
         expect_identical(
           sync(chat_history_on_response(
             "chat",
@@ -2167,7 +2176,7 @@ test_that("only this dispatch's completed append promise counts as a synchronous
           )),
           "revoked"
         )
-        expect_length(store$puts, 3L)
+        expect_length(store$puts, 4L)
       }
     })
   }
@@ -2288,14 +2297,20 @@ test_that("returning from a stale slash scope does not trim replacement pending 
       sync(chat_append("chat", "replacement notice", session = session))
       list(value = promises::promise_resolve("not a replacement response"))
     })
-    expect_length(store$puts, 2L)
-    expect_identical(store$puts[[1]]$active_leaf, store$puts[[2]]$active_leaf)
+    # Stop settled the stale exchange with the notice it displayed.
+    expect_length(store$puts, 3L)
+    expect_identical(store$puts[[1]]$active_leaf, store$puts[[3]]$active_leaf)
     expect_false(identical(old_id, owner$record@id))
-    expect_identical(store$get(partition, old_id), store$puts[[1]])
-    chat$append(client$stream_async("fresh native input"))
-    wait_for(session, function() length(store$puts) == 3L)
+    expect_identical(store$get(partition, old_id), store$puts[[2]])
+    expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
     expect_identical(
-      node_display(store$puts[[3]]$nodes$n_0001),
+      node_display(store$puts[[2]]$nodes$n_0001),
+      "assistant: stale scoped notice"
+    )
+    chat$append(client$stream_async("fresh native input"))
+    wait_for(session, function() length(store$puts) == 4L)
+    expect_identical(
+      node_display(store$puts[[4]]$nodes$n_0001),
       c(
         "user: fresh native input",
         "assistant: replacement notice",

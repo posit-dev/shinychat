@@ -128,12 +128,21 @@ class StoredUiMessage(TypedDict):
 
 
 def node_is_terminal_incomplete(node: "ExchangeNode") -> bool:
-    """A terminal rejected input is browsable, but not a checkpoint."""
+    """A terminal incomplete input is browsable, but not a checkpoint.
+
+    Either admission failed (``error`` with ``not_sent``) or a cancelled
+    exchange was settled without a continuation checkpoint (``cancelled``
+    with an explicit ``invalid`` checkpoint, as R's Stop writes). A legacy
+    ``cancelled`` node without a checkpoint derives ``valid`` and stays an
+    ordinary checkpoint.
+    """
     return (
-        node.status == "error"
-        and node.input is not None
+        node.input is not None
         and node.checkpoint == "invalid"
-        and node.not_sent is True
+        and (
+            node.status == "cancelled"
+            or (node.status == "error" and node.not_sent is True)
+        )
     )
 
 
@@ -534,7 +543,9 @@ class ConversationRecordV2(PersistedModel):
         children = {
             node_id: list(node.children) for node_id, node in self.nodes.items()
         }
-        stored = {node_id: set(node.children) for node_id, node in self.nodes.items()}
+        stored = {
+            node_id: set(node.children) for node_id, node in self.nodes.items()
+        }
         omitted = {node_id: [] for node_id in self.nodes}
         for child_id, node in self.nodes.items():
             parent_id = node.parent_id
@@ -615,7 +626,8 @@ class ConversationRecordV2(PersistedModel):
                     visiting.add(key)
                     stack.append((key, True))
                     stack.extend(
-                        (child, False) for child in reversed(children_by_id[key])
+                        (child, False)
+                        for child in reversed(children_by_id[key])
                     )
                     continue
                 eligible = [
@@ -724,7 +736,9 @@ class ConversationRecordV2(PersistedModel):
         leaves = self._checkpoint_leaves([root_id], children_by_id)
         for node_id in self.path_node_ids():
             parent_id = self.nodes[node_id].parent_id
-            sibling_ids = [root_id] if parent_id is None else children_by_id[parent_id]
+            sibling_ids = (
+                [root_id] if parent_id is None else children_by_id[parent_id]
+            )
             siblings = [key for key in sibling_ids if leaves[key] is not None]
             if node_id in siblings and len(siblings) > 1:
                 result[node_id] = (siblings.index(node_id), len(siblings))

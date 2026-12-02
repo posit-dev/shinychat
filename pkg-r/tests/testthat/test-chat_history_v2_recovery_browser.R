@@ -200,7 +200,7 @@ test_that("browser browses an incompatible position and recovers on a compatible
   expect_identical(bytes(), on_disk)
 })
 
-test_that("browser Stop leaves an interrupted record that reloads read-only", {
+test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
@@ -214,6 +214,8 @@ test_that("browser Stop leaves an interrupted record that reloads read-only", {
   )
   list2env(rcb_helpers(history_dir), environment())
   app_dir <- test_path("apps/history-v2-recovery")
+  retry <- "document.querySelector('#chat button[aria-label=\"Retry message\"]')"
+  not_sent <- "document.querySelector('#chat .shiny-chat-message-not-sent') !== null"
 
   # Two answered exchanges, then a third whose stream is stopped in the page.
   seed <- shinytest2::AppDriver$new(app_dir)
@@ -234,67 +236,57 @@ test_that("browser Stop leaves an interrupted record that reloads read-only", {
   stop_button <- "document.querySelector('#chat button[aria-label=\"Stop generating\"]')"
   seed$wait_for_js(paste0("Boolean(", stop_button, ")"))
   seed$run_js(paste0(stop_button, ".click()"))
-  seed$wait_for_js(ready)
+  seed$wait_for_js(read_only)
   seed$wait_for_idle()
   stopped <- parsed()
   expect_identical(stopped$active_leaf, "n_0003")
-  expect_identical(stopped$nodes$n_0003$status, "pending")
-  expect_identical(stopped$nodes$n_0003$checkpoint, "candidate")
+  expect_identical(stopped$nodes$n_0003$status, "cancelled")
+  expect_identical(stopped$nodes$n_0003$checkpoint, "invalid")
+  expect_identical(stopped$nodes$n_0003$input$segments[[1]]$content, "third")
+  expect_identical(
+    stopped$nodes$n_0003$messages[[1]]$segments[[1]]$content,
+    "echo: third"
+  )
+  expect_null(stopped$nodes$n_0003$state[["shinychat:turns"]])
+  expect_null(stopped$nodes$n_0003$error)
   expect_identical(stopped$nodes$n_0002$checkpoint, "valid")
+  # The held producer never settles, so this session withholds Retry.
+  expect_false(seed$get_js(paste0("Boolean(", retry, ")")))
+  expect_false(seed$get_js(not_sent))
   seed$stop()
   on_disk <- bytes()
 
-  # A fresh session shows the earlier checkpoint read-only; the stopped
-  # exchange is not shown.
+  # A fresh session shows the cancelled exchange with its partial reply and
+  # offers Retry without calling the provider or on_restore.
   app <- shinytest2::AppDriver$new(app_dir)
   withr::defer(app$stop())
-  # Mechanism change: the conversation is reached through the public url
-  # restore instead of the boot-time restore_id.
   open_conversation(app, stopped$id)
   app$wait_for_js(read_only)
-  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
+  app$wait_for_js(sprintf("%s.includes('echo: third')", log_text))
+  app$wait_for_js(paste0("Boolean(", retry, ")"))
   app$wait_for_idle()
-  expect_false(app$get_js(sprintf("%s.includes('third')", log_text)))
-  expect_true(app$get_js(
+  expect_true(app$get_js(sprintf("%s.includes('echo: second')", log_text)))
+  expect_false(app$get_js(
     "document.querySelector('#chat .shiny-chat-readonly-message').textContent.includes('was interrupted')"
   ))
-  expect_true(app$get_js(
-    "document.querySelector('#chat .shiny-chat-input').closest('[hidden]') !== null"
-  ))
+  expect_false(app$get_js(not_sent))
   expect_identical(counter(app, "provider_calls"), "0")
-  expect_identical(counter(app, "restore_calls"), "1")
+  expect_identical(counter(app, "restore_calls"), "0")
   expect_identical(bytes(), on_disk)
 
-  # New chat is reachable from the keyboard and starts a writable chat.
-  new_chat <- "document.querySelector('#chat .shiny-chat-readonly-new-chat')"
-  app$run_js(paste0(new_chat, ".focus()"))
-  expect_true(app$get_js(paste0("document.activeElement === ", new_chat)))
-  press_enter(app)
+  # Retry restores the second exchange and streams a new sibling.
+  app$run_js("Shiny.setInputValue('hold_terminal', false)")
+  app$wait_for_idle()
+  app$run_js(paste0(retry, ".click()"))
   app$wait_for_js(editable)
   app$wait_for_idle()
-  expect_false(app$get_js(sprintf("%s.includes('echo: second')", log_text)))
-  submit(app, "fresh")
   expect_identical(counter(app, "provider_calls"), "1")
-  app$wait_for_idle()
+  expect_identical(counter(app, "restore_calls"), "1")
   app$stop()
-
-  records <- list.files(
-    history_dir,
-    "^record\\.json$",
-    recursive = TRUE,
-    full.names = TRUE
-  )
-  expect_length(records, 2L)
-  contents <- lapply(records, function(file) {
-    jsonlite::fromJSON(file, simplifyVector = FALSE)
-  })
-  old <- vapply(contents, function(x) identical(x$active_leaf, "n_0003"), NA)
-  expect_identical(sum(old), 1L)
-  expect_identical(
-    readBin(records[old], "raw", n = file.info(records[old])$size),
-    on_disk
-  )
-  fresh <- contents[!old][[1]]
-  expect_identical(fresh$nodes$n_0001$checkpoint, "valid")
-  expect_identical(fresh$nodes$n_0001$input$segments[[1]]$content, "fresh")
+  retried <- parsed()
+  leaf <- retried$active_leaf
+  expect_false(identical(leaf, "n_0003"))
+  expect_identical(retried$nodes[[leaf]]$parent_id, "n_0002")
+  expect_identical(retried$nodes[[leaf]]$status, "ok")
+  expect_identical(retried$nodes$n_0003, stopped$nodes$n_0003)
 })

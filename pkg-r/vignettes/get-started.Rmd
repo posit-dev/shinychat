@@ -557,7 +557,7 @@ Slash commands are currently available only through `chat_server()`, not when bu
 
 ## Stream cancellation
 
-shinychat supports cancelling an in-progress AI response. When cancellation is enabled, a stop button appears in the chat input area during streaming. Users can also press Escape while the chat has focus to cancel the current response. Any partial response already received is preserved in the chat history.
+shinychat supports cancelling an in-progress AI response. When cancellation is enabled, a stop button appears in the chat input area during streaming. Users can also press Escape while the chat has focus to cancel the current response. Any partial response already received is preserved in the chat history. With `chat_server()` history, the stopped exchange is saved as cancelled with what it displayed; it cannot be continued, but Retry starts it again once the stopped response has finished.
 
 ### Using `chat_server()` (recommended)
 
