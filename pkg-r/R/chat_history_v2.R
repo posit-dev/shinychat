@@ -13,8 +13,8 @@
 #
 # For an ordinary submission, follow these events through the owner:
 # 1. `admit_wire_input()` checks incoming input before the app sees it.
-#    `on_user_input()` captures the starting state at the first eligible
-#    input, then selects a pending node and commits admission before writing
+#    `on_user_input()` captures state and stages a pending node, then
+#    commits admission before writing
 #    to the store. The browser gets `input_received` for committed input even
 #    if the store write fails. `phases` tracks overlapping operations,
 #    including a staged edit that has already admitted a response.
@@ -210,10 +210,14 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         return(invisible(FALSE))
       }
-      captured <- private$capture_live_model(record)
-      captured <- private$capture_values(captured, captured@active_leaf)
-      private$put_record(captured)
-      self$record <- captured
+      if (hist_v2_has_children(record, record@active_leaf)) {
+        private$run_save_callbacks()
+      } else {
+        record <- private$capture_live_model(record)
+        record <- private$capture_values(record, record@active_leaf)
+      }
+      private$put_record(record)
+      self$record <- record
       invisible(TRUE)
     },
 
@@ -645,10 +649,6 @@ HistoryOwnerV2 <- R6::R6Class(
         )
       }
       capture_error <- NULL
-      # Capture the starting model and app state at the parent of the first
-      # accepted input. Standalone UI may already have moved the selection
-      # off the root; capturing there lets the new node inherit the live
-      # state from its own parent.
       start_id <- record@active_leaf
       capture_start <- !any(map_lgl(
         record@nodes,
@@ -665,44 +665,57 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         record@title <- hist_v2_fallback_title(text)
       }
+      input_message <- new_hist_v2_stored_message(
+        role = "user",
+        segments = list(list(content = text, content_type = "markdown")),
+        attachments = attachments
+      )
+      # Only an interior predecessor needs the child before capture. Keep
+      # the new tree local until the required capture and validation succeed.
+      capture_on_child <- hist_v2_has_children(record, start_id)
+      if (capture_on_child) {
+        record <- hist_v2_open_exchange(record, input = input_message)
+      }
+      capture_id <- record@active_leaf
       if (capture_start) {
+        # At an interior start, the model frame is required, while app
+        # capture is best-effort. If on_save fails, discard the whole frame.
+        starting_model <- if (capture_on_child) {
+          captured <- private$capture_starting_model(record, capture_id)
+          hist_v2_check_serializable(captured)
+          captured
+        }
         frame <- tryCatch(
           {
-            turns <- get_turns_recorded(private$client)
-            # The starting frame remains a snapshot even on an inputless node.
-            captured <- private$capture_model(
-              record,
-              start_id,
-              turns = turns,
-              turns_entry = hist_v2_turns_entry_for(NULL, turns),
-              prompt_source = start_id
-            )
-            captured <- private$capture_values(captured, start_id)
+            captured <- starting_model %||%
+              private$capture_starting_model(record, capture_id)
+            captured <- private$capture_values(captured, capture_id)
             hist_v2_check_serializable(captured)
+            captured
           },
           error = identity
         )
-        if (inherits(frame, "shinychat_history_preservation_failed")) {
-          stop(frame)
-        }
         if (inherits(frame, "error")) {
-          if (is.null(record@nodes[[start_id]]@state[["shinychat:turns"]])) {
+          if (
+            !capture_on_child &&
+              is.null(record@nodes[[start_id]]@state[["shinychat:turns"]])
+          ) {
             record@nodes[[start_id]]@checkpoint <- "invalid"
           }
           capture_error <- frame
         } else {
           record <- frame
         }
+      } else if (capture_on_child) {
+        # At an interior position, only the new exchange can record model
+        # drift. On the linear path R records later drift at completion,
+        # against the unchanged predecessor frame.
+        record <- private$capture_live_model(record, capture_id)
       }
-
-      input_message <- new_hist_v2_stored_message(
-        role = "user",
-        segments = list(list(content = text, content_type = "markdown")),
-        attachments = attachments
-      )
-      record <- hist_v2_open_exchange(record, input = input_message)
-      first <- capture_start
-      if (!first) {
+      if (!capture_on_child) {
+        record <- hist_v2_open_exchange(record, input = input_message)
+      }
+      if (!capture_start) {
         record <- tryCatch(
           {
             captured <- private$capture_values(record, record@active_leaf)
@@ -736,7 +749,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       if (!is.null(capture_error)) {
         notify_error(
-          if (first) {
+          if (capture_start) {
             "Could not capture starting conversation state (on_save)"
           } else {
             "Could not capture conversation values at admission (on_save)"
@@ -1313,7 +1326,7 @@ HistoryOwnerV2 <- R6::R6Class(
         messages = c(record@nodes[[node_id]]@messages, messages),
         capture = if (identical(role, "assistant")) {
           function(record) {
-            private$capture_model(record, node_id, pin_turn_dependents = FALSE)
+            private$capture_model(record, node_id)
           }
         },
         record = record
@@ -1565,6 +1578,7 @@ HistoryOwnerV2 <- R6::R6Class(
           !is.null(private$restriction) ||
           !private$model_attached ||
           is.null(record) ||
+          hist_v2_has_children(record, record@active_leaf) ||
           !identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
       ) {
         return(invisible(FALSE))
@@ -1766,10 +1780,7 @@ HistoryOwnerV2 <- R6::R6Class(
       # Consume the token once; the edit stays in staging through dispatch.
       private$phases$staging$node_id <- NULL
       parent <- record@nodes[[node_id]]@parent_id
-      staged_state <- record@nodes[[node_id]]@state
-      record <- private$capture_live_model(record, parent)
-      # The staged exchange has no historical context to preserve.
-      record@nodes[[node_id]]@state <- staged_state
+      record <- private$capture_live_model(record, node_id)
       for (id in hist_v2_path_node_ids(record, parent)) {
         if (identical(record@nodes[[id]]@checkpoint, "candidate")) {
           record@nodes[[id]]@checkpoint <- "invalid"
@@ -1961,6 +1972,7 @@ HistoryOwnerV2 <- R6::R6Class(
     can_capture_outgoing = function() {
       record <- self$record
       private$live_model_trustworthy() &&
+        !hist_v2_has_children(record, record@active_leaf) &&
         identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
     },
 
@@ -2310,28 +2322,32 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         return(invisible())
       }
-      captured <- tryCatch(
-        {
-          captured <- private$capture_values(record, node_id)
-          hist_v2_check_serializable(captured)
-        },
-        error = identity
-      )
+      skipped <- hist_v2_has_children(record, node_id)
+      captured <- if (!skipped) {
+        tryCatch(
+          {
+            captured <- private$capture_values(record, node_id)
+            hist_v2_check_serializable(captured)
+          },
+          error = identity
+        )
+      }
       failed <- inherits(captured, "error")
-      if (!failed) {
+      valid <- !skipped && !failed
+      if (valid) {
         record <- captured
       }
-      record@nodes[[node_id]]@checkpoint <- if (failed) "invalid" else "valid"
+      record@nodes[[node_id]]@checkpoint <- if (valid) "valid" else "invalid"
       record@response_count <- record@response_count + 1L
       private$put_record(record)
       self$record <- record
       private$phases$settling <- NULL
       private$send_metadata()
-      if (!failed && identical(node@status, "ok")) {
+      if (valid && identical(node@status, "ok")) {
         private$retitle(record)
       }
       private$send_navigation_update()
-      if (!failed && identical(node@status, "ok")) {
+      if (valid && identical(node@status, "ok")) {
         private$mint_bookmark()
       }
       if (failed) {
@@ -2531,6 +2547,7 @@ HistoryOwnerV2 <- R6::R6Class(
         {
           record <- self$record
           display <- hist_v2_display_path(record)
+          children_by_id <- hist_v2_children_by_id(record)
           data <- list()
           siblings <- list()
           for (i in seq_along(display$nodes)) {
@@ -2568,9 +2585,13 @@ HistoryOwnerV2 <- R6::R6Class(
             }
             if (
               !is.null(node@parent_id) &&
-                length(record@nodes[[node@parent_id]]@children) > 1L
+                length(children_by_id[[node@parent_id]]) > 1L
             ) {
-              children <- names(hist_v2_checkpoint_siblings(record, id))
+              children <- names(hist_v2_checkpoint_siblings(
+                record,
+                id,
+                children_by_id
+              ))
               if (id %in% children && length(children) > 1L) {
                 siblings[[index]] <- list(
                   index = match(id, children) - 1L,
@@ -2601,7 +2622,21 @@ HistoryOwnerV2 <- R6::R6Class(
 
     # --- Model and app state capture ---------------------------------------
 
+    capture_starting_model = function(record, node_id) {
+      hist_v2_check_capture_target(record, node_id)
+      turns <- get_turns_recorded(private$client)
+      # The starting frame is a snapshot, even on a non-root node.
+      private$capture_model(
+        record,
+        node_id,
+        turns = turns,
+        turns_entry = hist_v2_turns_entry_for(NULL, turns),
+        prompt_source = node_id
+      )
+    },
+
     capture_live_model = function(record, node_id = record@active_leaf) {
+      hist_v2_check_capture_target(record, node_id)
       turns <- get_turns_recorded(private$client)
       turns_unchanged <- identical(
         lapply(turns, hist_v2_canonical_turn_json),
@@ -2641,25 +2676,19 @@ HistoryOwnerV2 <- R6::R6Class(
       client = private$client,
       turns = get_turns_recorded(client),
       turns_entry = private$model_turns_entry(record, node_id, turns),
-      prompt_source = record@nodes[[node_id]]@parent_id %||% node_id,
-      pin_turn_dependents = TRUE
+      prompt_source = record@nodes[[node_id]]@parent_id %||% node_id
     ) {
+      hist_v2_check_capture_target(record, node_id)
       if (!is.null(turns)) {
-        force(turns_entry)
-        # Fresh terminal positions have no dependents to pin. Recapture
-        # still validates the child links before rewriting a saved frame.
-        if (pin_turn_dependents) {
-          record <- hist_v2_pin_turn_dependents(record, node_id, turns)
-        }
         record <- hist_v2_set_state_entry(record, node_id, turns_entry)
       }
 
       prompt <- client$get_system_prompt()
+      private$validate_prompt(prompt)
       inherited <- hist_v2_resolve_system_prompt(record, prompt_source)
       if (identical(prompt, inherited)) {
         return(record)
       }
-      record <- hist_v2_pin_prompt_dependents(record, node_id, prompt %||% "")
       hist_v2_set_state_entry(
         record,
         node_id,
@@ -2676,16 +2705,20 @@ HistoryOwnerV2 <- R6::R6Class(
       if (!length(private$save_callbacks)) {
         return(record)
       }
-      values <- shiny::isolate(Reduce(
+      hist_v2_check_capture_target(record, node_id)
+      hist_v2_sparse_values_entry(
+        record,
+        node_id,
+        hist_v2_canonical_values(private$run_save_callbacks())
+      )
+    },
+
+    run_save_callbacks = function() {
+      shiny::isolate(Reduce(
         function(values, fn) call_on_save(fn, values),
         private$save_callbacks,
         init = list()
       ))
-      hist_v2_sparse_values_entry(
-        record,
-        node_id,
-        hist_v2_canonical_values(values)
-      )
     },
 
     end_open_stream = function(content = "") {
@@ -2746,7 +2779,9 @@ HistoryOwnerV2 <- R6::R6Class(
           }
           # Keep the existing display on a turn read/entry error. A later
           # prompt or detach error keeps the display derived below instead.
-          force(turns_entry)
+          if (!hist_v2_has_children(record, node_id)) {
+            force(turns_entry)
+          }
           private$derive_exchange_display(
             record@nodes[[node_id]],
             client,
@@ -2763,8 +2798,7 @@ HistoryOwnerV2 <- R6::R6Class(
             node_id,
             client,
             turns,
-            turns_entry,
-            pin_turn_dependents = FALSE
+            turns_entry
           )
         },
         record = record,
@@ -2787,11 +2821,12 @@ HistoryOwnerV2 <- R6::R6Class(
     ) {
       inputless <- is.null(record@nodes[[node_id]]@input)
       captures_model <- !is.null(capture)
+      skipped <- captures_model && hist_v2_has_children(record, node_id)
       record <- hist_v2_finish_exchange(record, node_id, status, error)
       frame <- tryCatch(
         {
           record@nodes[[node_id]]@messages <- messages
-          if (captures_model) {
+          if (captures_model && !skipped) {
             captured <- capture(record)
             hist_v2_check_serializable(captured)
           } else {
@@ -2804,8 +2839,11 @@ HistoryOwnerV2 <- R6::R6Class(
       if (!failed) {
         record <- frame
       }
-      settle <- !failed && captures_model && length(private$save_callbacks) > 0L
-      record@nodes[[node_id]]@checkpoint <- if (failed) {
+      complete <- !failed && !skipped
+      settle <- complete &&
+        captures_model &&
+        length(private$save_callbacks) > 0L
+      record@nodes[[node_id]]@checkpoint <- if (!complete) {
         "invalid"
       } else if (settle) {
         "candidate"
@@ -2819,7 +2857,7 @@ HistoryOwnerV2 <- R6::R6Class(
         record@response_count <- record@response_count + 1L
       }
       self$record <- record
-      if (captures_model) {
+      if (captures_model && !skipped) {
         private$model_attached <- !failed &&
           (inputless || identical(client, private$client))
       }
@@ -2855,7 +2893,7 @@ HistoryOwnerV2 <- R6::R6Class(
       position <- if (inputless) "appended message" else "concluded exchange"
       private$send_metadata(paste("Could not describe the", position))
       private$put_record()
-      valid <- !settle && !failed
+      valid <- complete && !settle
       reply_ok <- !inputless && identical(status, "ok")
       if (valid && reply_ok) {
         private$retitle(record)

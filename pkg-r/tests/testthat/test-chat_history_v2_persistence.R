@@ -259,10 +259,25 @@ test_that("A failed publish leaves the same store instance's list() on the previ
   expect_identical(after[[1]]$updated_at, saved$updated_at)
 })
 
-test_that("prompt recapture pins inheritance across a turn snapshot", {
+test_that("legacy pinned state snapshots resolve after file serialization", {
+  turn <- function(text) {
+    ellmer::contents_record(ellmer::Turn(
+      "user",
+      list(ellmer::ContentText(text))
+    ))
+  }
+  old_turns <- list(turn("old prefix"))
+  child_turns <- c(old_turns, list(turn("child suffix")))
+  new_turns <- list(turn("new prefix"))
+
   record <- hist_v2_open_exchange(new_hist_v2_record("Saved"))
   root <- hist_v2_root_id(record)
   child <- record@active_leaf
+  record <- hist_v2_set_state_entry(
+    record,
+    root,
+    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", old_turns)
+  )
   record <- hist_v2_set_state_entry(
     record,
     root,
@@ -270,184 +285,142 @@ test_that("prompt recapture pins inheritance across a turn snapshot", {
       "shinychat:system_prompt",
       1L,
       "snapshot",
-      "old"
+      "old prompt"
+    )
+  )
+  record <- hist_v2_set_state_entry(
+    record,
+    root,
+    new_hist_v2_state_entry(
+      "shinychat:values",
+      1L,
+      "snapshot",
+      list(dataset = "west")
+    )
+  )
+
+  # Legacy writers pinned the child's prior resolved state when a parent
+  # changed. Keep one of those records readable without retaining pin logic.
+  record <- hist_v2_set_state_entry(
+    record,
+    child,
+    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", child_turns)
+  )
+  record <- hist_v2_set_state_entry(
+    record,
+    child,
+    new_hist_v2_state_entry(
+      "shinychat:system_prompt",
+      1L,
+      "snapshot",
+      "old prompt"
     )
   )
   record <- hist_v2_set_state_entry(
     record,
     child,
     new_hist_v2_state_entry(
-      "shinychat:turns",
+      "shinychat:values",
       1L,
       "snapshot",
-      list()
+      list(dataset = "west")
     )
   )
 
-  pinned <- hist_v2_pin_prompt_dependents(record, root, "new")
-  pinned <- hist_v2_set_state_entry(
-    pinned,
+  record <- hist_v2_set_state_entry(
+    record,
+    root,
+    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", new_turns)
+  )
+  record <- hist_v2_set_state_entry(
+    record,
     root,
     new_hist_v2_state_entry(
       "shinychat:system_prompt",
       1L,
       "snapshot",
-      "new"
+      "new prompt"
     )
   )
-  expect_identical(hist_v2_resolve_system_prompt(pinned, child), "old")
-  expect_identical(hist_v2_resolve_system_prompt(pinned, root), "new")
-})
-
-test_that("prompt recapture preserves an inherited absent prompt", {
-  record <- hist_v2_open_exchange(new_hist_v2_record("Saved"))
-  root <- hist_v2_root_id(record)
-  child <- record@active_leaf
-  expect_null(hist_v2_resolve_system_prompt(record, child))
-
-  expect_error(
-    hist_v2_pin_prompt_dependents(record, root, "new"),
-    class = "shinychat_history_preservation_failed"
-  )
-})
-
-test_that("turn recapture preserves a child delta against its old prefix", {
-  turn <- function(text) {
-    ellmer::contents_record(ellmer::UserTurn(
-      contents = list(ellmer::ContentText(text = text))
-    ))
-  }
-  old <- list(turn("old prefix"))
-  new <- list(turn("new prefix"))
-  suffix <- list(turn("child"))
-  record <- hist_v2_open_exchange(new_hist_v2_record("Saved"))
-  root <- hist_v2_root_id(record)
-  child <- record@active_leaf
   record <- hist_v2_set_state_entry(
     record,
     root,
     new_hist_v2_state_entry(
-      "shinychat:turns",
+      "shinychat:values",
       1L,
       "snapshot",
-      old
-    )
-  )
-  record <- hist_v2_set_state_entry(
-    record,
-    child,
-    new_hist_v2_state_entry(
-      "shinychat:turns",
-      1L,
-      "delta",
-      suffix
+      list(dataset = "east")
     )
   )
 
-  pinned <- hist_v2_pin_turn_dependents(record, root, new)
-  pinned <- hist_v2_set_state_entry(
-    pinned,
-    root,
-    new_hist_v2_state_entry(
-      "shinychat:turns",
-      1L,
-      "snapshot",
-      new
+  partition <- conversation_partition("chat", "u1")
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  store$put(partition, hist_v2_detach_record(record))
+  saved <- hist_v2_record_from_list(store$get(partition, record@id))
+
+  expect_identical(
+    lapply(hist_v2_resolve_turns(saved, child), hist_v2_canonical_turn_json),
+    lapply(child_turns, hist_v2_canonical_turn_json)
+  )
+  expect_identical(
+    lapply(hist_v2_resolve_turns(saved, root), hist_v2_canonical_turn_json),
+    lapply(new_turns, hist_v2_canonical_turn_json)
+  )
+  expect_identical(hist_v2_resolve_system_prompt(saved, child), "old prompt")
+  expect_identical(hist_v2_resolve_system_prompt(saved, root), "new prompt")
+  expect_identical(
+    hist_v2_resolve_values(saved, child),
+    list(dataset = "west")
+  )
+  expect_identical(
+    hist_v2_resolve_values(saved, root),
+    list(dataset = "east")
+  )
+})
+
+test_that("fresh inputless leaf captures prompt with a legacy missing root link", {
+  store <- LoggingStore$new()
+  id <- NULL
+  with_hist_v2_chat(deterministic_chat("P0"), store, {
+    sync(chat_append("chat", "first assistant note", session = session))
+    sync(chat_append("chat", "second assistant note", session = session))
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(owner$record@active_leaf, "n_0001")
+    id <<- owner$record@id
+  })
+
+  partition <- conversation_partition("chat", "u1")
+  raw <- only_record(store, partition)
+  expect_true("children" %in% names(raw$nodes$n_0000))
+  raw$nodes$n_0000$children <- NULL
+  store$put(partition, raw)
+
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = id, code = {
+    session$flushReact()
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(owner$record@active_leaf, "n_0001")
+    expect_identical(
+      hist_v2_resolve_system_prompt(owner$record, "n_0001"),
+      "P0"
     )
-  )
-  expect_identical(hist_v2_resolve_turns(pinned, child), c(old, suffix))
-  expect_identical(hist_v2_resolve_turns(pinned, root), new)
-})
 
+    client$set_system_prompt("P1")
+    sync(chat_append("chat", "third assistant note", session = session))
+    wait_for(session, function() {
+      identical(owner$record@nodes[["n_0002"]]@checkpoint, "valid")
+    })
 
-test_that("recapture rejects an omitted reverse child link", {
-  record <- hist_v2_open_exchange(new_hist_v2_record("Saved"))
-  root <- hist_v2_root_id(record)
-  record@nodes[[root]]@children <- character()
-  expect_error(
-    hist_v2_pin_turn_dependents(record, root, list()),
-    class = "shinychat_history_preservation_failed"
-  )
-})
-
-# A root with an ordinary child and a not-sent sibling that inherits.
-not_sent_siblings <- function() {
-  record <- new_hist_v2_record("Saved")
-  root <- hist_v2_root_id(record)
-  record <- hist_v2_open_exchange(record)
-  ordinary <- record@active_leaf
-  record <- hist_v2_finish_exchange(record, ordinary, "ok")
-  input <- new_hist_v2_stored_message(
-    "user",
-    list(list(content = "again", content_type = "markdown"))
-  )
-  record <- hist_v2_open_exchange(record, input, root)
-  failed <- record@active_leaf
-  record <- hist_v2_finish_exchange(
-    record,
-    failed,
-    "error",
-    "Message not sent."
-  )
-  record@nodes[[failed]]@checkpoint <- "invalid"
-  record@nodes[[failed]]@not_sent <- TRUE
-  expect_true(hist_v2_node_not_sent(record@nodes[[failed]]))
-  list(record = record, root = root, ordinary = ordinary, failed = failed)
-}
-
-test_that("recapture never pins a prompt into a not-sent child", {
-  fixture <- not_sent_siblings()
-  record <- hist_v2_set_state_entry(
-    fixture$record,
-    fixture$root,
-    new_hist_v2_state_entry("shinychat:system_prompt", 1L, "snapshot", "old")
-  )
-  pinned <- hist_v2_pin_prompt_dependents(record, fixture$root, "new")
-  expect_identical(
-    pinned@nodes[[fixture$failed]],
-    record@nodes[[fixture$failed]]
-  )
-  expect_identical(
-    hist_v2_resolve_system_prompt(pinned, fixture$ordinary),
-    "old"
-  )
-})
-
-test_that("recapture never pins turns into a not-sent child", {
-  turn <- function(text) {
-    ellmer::contents_record(ellmer::UserTurn(
-      contents = list(ellmer::ContentText(text = text))
-    ))
-  }
-  old <- list(turn("old prefix"))
-  new <- list(turn("new prefix"))
-  fixture <- not_sent_siblings()
-  record <- hist_v2_set_state_entry(
-    fixture$record,
-    fixture$root,
-    new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", old)
-  )
-  pinned <- hist_v2_pin_turn_dependents(record, fixture$root, new)
-  expect_identical(
-    pinned@nodes[[fixture$failed]],
-    record@nodes[[fixture$failed]]
-  )
-  expect_identical(
-    hist_v2_resolve_turns(
-      hist_v2_set_state_entry(
-        pinned,
-        fixture$root,
-        new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", new)
-      ),
-      fixture$failed
-    ),
-    new
-  )
-  # Ordinary checkpoint descendants are still pinned to their old prefix.
-  expect_identical(
-    pinned@nodes[[fixture$ordinary]]@state[["shinychat:turns"]]@data,
-    old
-  )
+    expect_identical(owner$record@nodes[["n_0002"]]@parent_id, "n_0001")
+    expect_identical(
+      hist_v2_resolve_system_prompt(owner$record, "n_0002"),
+      "P1"
+    )
+    expect_identical(
+      hist_v2_resolve_system_prompt(owner$record, "n_0001"),
+      "P0"
+    )
+  })
 })
 
 # #452's deepest levels: a newer writer may add fields INSIDE a stored

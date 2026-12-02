@@ -61,63 +61,6 @@ for (case in hist_v2_values_cases) {
   })
 }
 
-test_that("recapturing a parent pins inherited values, including the default", {
-  for (previous in list(NULL, list(dataset = "west"))) {
-    record <- new_hist_v2_record("branches")
-    root <- hist_v2_root_id(record)
-    if (!is.null(previous)) {
-      record <- hist_v2_sparse_values_entry(record, root, previous)
-    }
-    record <- hist_v2_open_exchange(record)
-    child <- record@active_leaf
-    record <- hist_v2_open_exchange(record, parent_id = root)
-    own <- record@active_leaf
-    record <- hist_v2_sparse_values_entry(record, own, list(dataset = "own"))
-    expected <- hist_v2_resolve_values(record, child)
-    record <- hist_v2_sparse_values_entry(record, root, list(dataset = "east"))
-    expect_identical(hist_v2_resolve_values(record, child), expected)
-    expect_identical(hist_v2_resolve_values(record, own), list(dataset = "own"))
-  }
-})
-
-test_that("recapturing a parent never pins values into a not-sent child", {
-  record <- hist_v2_sparse_values_entry(
-    new_hist_v2_record("branches"),
-    "n_0000",
-    list(dataset = "west")
-  )
-  record <- hist_v2_open_exchange(record)
-  ordinary <- record@active_leaf
-  input <- new_hist_v2_stored_message(
-    "user",
-    list(list(content = "again", content_type = "markdown"))
-  )
-  record <- hist_v2_open_exchange(record, input, "n_0000")
-  failed <- record@active_leaf
-  record <- hist_v2_finish_exchange(
-    record,
-    failed,
-    "error",
-    "Message not sent."
-  )
-  record@nodes[[failed]]@checkpoint <- "invalid"
-  record@nodes[[failed]]@not_sent <- TRUE
-  recaptured <- hist_v2_sparse_values_entry(
-    record,
-    "n_0000",
-    list(dataset = "east")
-  )
-  expect_identical(recaptured@nodes[[failed]], record@nodes[[failed]])
-  expect_identical(
-    hist_v2_resolve_values(recaptured, failed),
-    list(dataset = "east")
-  )
-  expect_identical(
-    hist_v2_resolve_values(recaptured, ordinary),
-    list(dataset = "west")
-  )
-})
-
 test_that("canonical values detach supported R data and reject unsafe members", {
   expect_identical(
     hist_v2_canonical_values(list(day = as.Date("2025-01-01"))),
@@ -228,36 +171,78 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
   }
 })
 
-test_that("explicit save pins children and disconnect captures only the model", {
+for (fail in c(FALSE, TRUE)) {
+  test_that(
+    paste(
+      "interior save runs callbacks without capturing state; callback error:",
+      fail
+    ),
+    {
+      store <- LoggingStore$new()
+      client <- deterministic_chat("saved prompt")
+      with_hist_v2_chat(client, store, {
+        owner <- resolve_history_owner(session, "chat")
+        submit_chat_input(session, "First")
+        wait_for(session, function() identical(owner$record@response_count, 1L))
+        sync(chat_append(
+          "chat",
+          "child note",
+          role = "user",
+          session = session
+        ))
+        id <- owner$record@id
+        owner$restore(id, node_id = "n_0001")
+        session$flushReact()
+        before <- store$get(partition, id)
+        writes <- length(store$puts)
+        calls <- list()
+        owner$add_save_callback(function(values) {
+          calls[[1L]] <<- values
+          # The environment would be rejected if the values were serialized.
+          list(unsupported = new.env())
+        })
+        owner$add_save_callback(function(values) {
+          calls[[2L]] <<- names(values)
+          if (fail) {
+            stop("save callback error")
+          }
+          values
+        })
+        unlockBinding("get_turns", client)
+        client$get_turns <- function() stop("unexpected model capture")
+
+        if (fail) {
+          expect_error(owner$save(), "save callback error")
+          expect_length(store$puts, writes)
+        } else {
+          expect_no_warning(expect_true(owner$save()))
+          expect_length(store$puts, writes + 1L)
+        }
+        expect_identical(calls, list(list(), "unsupported"))
+        expect_identical(store$get(partition, id), before)
+        expect_identical(hist_v2_detach_record(owner$record), before)
+        expect_length(hist_v2_resolve_values(owner$record, "n_0002"), 0L)
+        expect_false(owner$save_on_disconnect())
+        expect_identical(calls, list(list(), "unsupported"))
+      })
+    }
+  )
+}
+
+test_that("a childless disconnect captures model state without invoking on_save", {
   store <- LoggingStore$new()
   client <- deterministic_chat("original prompt")
   with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    calls <- 0L
-    chat$history$on_save(function(values) {
-      calls <<- calls + 1L
-      list(call = calls)
-    })
-    submit_chat_input(session, "first")
-    wait_for(session, function() length(store$puts) >= 3L)
-    record <- hist_v2_open_exchange(owner$record)
-    child <- record@active_leaf
-    record@active_leaf <- "n_0001"
-    owner$record <- record
-    client$set_system_prompt("explicit prompt")
-    expect_true(owner$save())
-    saved <- hist_v2_record_from_list(only_record(store, partition))
-    expect_identical(hist_v2_resolve_values(saved), list(call = 3L))
-    expect_identical(hist_v2_resolve_values(saved, child), list(call = 2L))
-    expect_identical(hist_v2_resolve_system_prompt(saved), "explicit prompt")
-    expect_identical(
-      hist_v2_resolve_system_prompt(saved, child),
-      "original prompt"
-    )
+    owner$add_save_callback(function(values) list(setting = "saved"))
+    submit_chat_input(session, "First")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    owner$add_save_callback(function(values) stop("unexpected app capture"))
     client$set_system_prompt("disconnect prompt")
     expect_true(owner$save_on_disconnect())
-    expect_identical(calls, 3L)
-    expect_identical(hist_v2_resolve_values(owner$record), list(call = 3L))
+    after <- hist_v2_record_from_list(only_record(store, partition))
+    expect_identical(hist_v2_resolve_values(after), list(setting = "saved"))
+    expect_identical(hist_v2_resolve_system_prompt(after), "disconnect prompt")
   })
 })
 

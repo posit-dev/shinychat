@@ -87,7 +87,7 @@ for (keep_prefix in c(TRUE, FALSE)) {
           )
           expect_identical(
             hist_v2_resolve_system_prompt(after, "n_0001"),
-            "new"
+            "old"
           )
           expect_identical(
             hist_v2_resolve_system_prompt(after, "n_0003"),
@@ -100,56 +100,101 @@ for (keep_prefix in c(TRUE, FALSE)) {
   )
 }
 
-test_that("editing the first question preserves root values and old snapshot prompt", {
-  store <- FileConversationStore$new(dir = withr::local_tempdir())
-  client <- deterministic_chat("old")
+test_that("repeated edits branch from the original parent and capture drift before dispatch", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat("original prompt")
   setting <- shiny::reactiveVal("root value")
+  rewound <- list()
   with_hist_v2_chat(
     client,
     store,
-    on_save = function(values) {
-      list(setting = setting())
-    },
+    on_save = function(values) list(setting = setting()),
     {
       owner <- resolve_history_owner(session, "chat")
-      owner$on_user_input("X")
-      session$setInputs(chat_user_input = "X")
+      submit_chat_input(session, "Original")
       wait_for(session, function() identical(owner$record@response_count, 1L))
-      old <- hist_v2_resolve_turns(
-        hist_v2_record_from_list(only_record(store, partition)),
-        "n_0001"
-      )
-      owner$record <- hist_v2_set_state_entry(
-        owner$record,
-        "n_0001",
-        new_hist_v2_state_entry(
-          "shinychat:turns",
-          1L,
-          "snapshot",
-          old
-        )
-      )
-      before <- hist_v2_resolve_values(owner$record, "n_0000")
+      before <- only_record(store, partition)
       owner$add_restore_callback(function(values) {
-        expect_identical(values, before)
-        setting("replacement value")
-        client$set_system_prompt("new")
-      })
-      session$setInputs(
-        chat_message_edit = list(
-          index = 0L,
-          content = "X prime",
-          requestId = "edit",
-          exchange_id = "n_0001"
+        rewound[[length(rewound) + 1L]] <<- list(
+          values = values,
+          prompt = client$get_system_prompt(),
+          turns = client$get_turns()
         )
+        edit <- length(rewound)
+        setting(paste("edited", edit))
+        client$set_system_prompt(paste("prompt", edit))
+        client$add_turn(
+          ellmer::Turn(
+            "user",
+            list(ellmer::ContentText(paste("restore drift", edit)))
+          ),
+          ellmer::Turn("assistant", list(ellmer::ContentText("acknowledged"))),
+          log_tokens = FALSE
+        )
+      })
+      for (edit in 1:2) {
+        target <- owner$record@active_leaf
+        session$setInputs(
+          chat_message_edit = list(
+            index = 0L,
+            content = paste("Replacement", edit),
+            requestId = paste0("edit-", edit),
+            exchange_id = target
+          )
+        )
+        wait_for(session, function() {
+          identical(owner$record@response_count, edit + 1L)
+        })
+        child <- owner$record@active_leaf
+        admitted <- Filter(
+          function(raw) {
+            identical(raw$active_leaf, child) &&
+              identical(raw$nodes[[child]]$status, "pending")
+          },
+          store$puts
+        )
+        # Staging first projects the child without dispatching the input.
+        # Check the last pending write, after admission but before provider work.
+        frame <- hist_v2_record_from_list(tail(admitted, 1L)[[1L]])
+        expect_identical(
+          hist_v2_resolve_system_prompt(frame, child),
+          paste("prompt", edit)
+        )
+        expect_identical(
+          hist_v2_resolve_values(frame, child),
+          list(setting = paste("edited", edit))
+        )
+        expect_identical(
+          vapply(
+            hist_v2_resolve_turns(frame, child),
+            turn_fallback_markdown,
+            ""
+          ),
+          c(paste("restore drift", edit), "acknowledged")
+        )
+      }
+      original <- list(
+        values = list(setting = "root value"),
+        prompt = "original prompt",
+        turns = list()
       )
-      wait_for(session, function() identical(owner$record@response_count, 2L))
-      after <- hist_v2_record_from_list(only_record(store, partition))
-      expect_identical(hist_v2_resolve_values(after, "n_0000"), before)
-      expect_identical(hist_v2_resolve_system_prompt(after, "n_0000"), "new")
-      expect_identical(hist_v2_resolve_system_prompt(after, "n_0001"), "old")
-      expect_identical(hist_v2_resolve_system_prompt(after, "n_0002"), "new")
-      expect_identical(hist_v2_resolve_turns(after, "n_0001"), old)
+      expect_identical(rewound, list(original, original))
+      after <- only_record(store, partition)
+      expect_identical(after$nodes$n_0000$state, before$nodes$n_0000$state)
+      expect_identical(after$nodes$n_0001$state, before$nodes$n_0001$state)
+      expect_identical(
+        after$nodes$n_0000$children,
+        list("n_0001", "n_0002", "n_0003")
+      )
+      parsed <- hist_v2_record_from_list(after)
+      expect_identical(
+        hist_v2_resolve_system_prompt(parsed, "n_0002"),
+        "prompt 1"
+      )
+      expect_identical(
+        hist_v2_resolve_system_prompt(parsed, "n_0003"),
+        "prompt 2"
+      )
     }
   )
 })
@@ -349,7 +394,7 @@ for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
   })
 }
 
-test_that("an unpreservable outgoing descendant refuses edit before projection", {
+test_that("an unreadable outgoing descendant does not block an edit", {
   store <- FileConversationStore$new(dir = withr::local_tempdir())
   calls <- new.env(parent = emptyenv())
   calls$provider <- 0L
@@ -379,28 +424,23 @@ test_that("an unpreservable outgoing descendant refuses edit before projection",
     before <- only_record(store, partition)
     client$set_turns(list())
     spy$messages <- list()
-    expect_warning(
-      session$setInputs(
-        chat_message_edit = list(
-          index = 0L,
-          content = "replacement",
-          requestId = "edit",
-          exchange_id = "n_0001"
-        )
-      ),
-      "Could not edit the saved message"
+    session$setInputs(
+      chat_message_edit = list(
+        index = 0L,
+        content = "replacement",
+        requestId = "edit",
+        exchange_id = "n_0001"
+      )
     )
-    expect_identical(calls$provider, 1L)
-    expect_identical(owner$record, record)
-    expect_identical(client$get_turns(), list())
-    expect_identical(only_record(store, partition), before)
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    after <- only_record(store, partition)
+    expect_identical(calls$provider, 2L)
+    expect_identical(after$nodes$n_0001, before$nodes$n_0001)
+    expect_identical(after$nodes$n_0002, before$nodes$n_0002)
+    expect_identical(after$nodes$n_0003$parent_id, "n_0000")
     types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
-    expect_false("history_edit_projection" %in% types)
-    # Malformed state is an unexpected failure, not a safe refusal.
+    expect_true("history_edit_projection" %in% types)
     expect_false("history_transition_rejected" %in% types)
-    expect_true("history_transition_complete" %in% types)
-    expect_error(owner$save_on_disconnect(), "Cannot replace a shared prefix")
-    owner$replace_client(client, sync = FALSE)
   })
 })
 
@@ -547,140 +587,57 @@ test_that("navigation preflights target state and restricts a failed app restore
   })
 })
 
-for (write in c(
-  "save",
-  "disconnect",
-  "outgoing",
-  "switch",
-  "failed prompt pin"
-)) {
-  test_that(paste("selected parent preserves descendant context on", write), {
-    store <- FileConversationStore$new(dir = withr::local_tempdir())
-    client <- deterministic_chat("old prompt")
+for (action in c("disconnect", "navigate", "switch", "new chat")) {
+  test_that(paste("leaving an interior exchange skips capture:", action), {
+    store <- LoggingStore$new()
+    client <- deterministic_chat("saved prompt")
     with_hist_v2_chat(client, store, {
       owner <- resolve_history_owner(session, "chat")
-      for (i in 1:2) {
-        question <- c("X", "Y")[[i]]
-        owner$on_user_input(question)
-        session$setInputs(chat_user_input = question)
-        wait_for(session, function() identical(owner$record@response_count, i))
-      }
+      submit_chat_input(session, "Original")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
       session$setInputs(
         chat_message_edit = list(
-          index = 2L,
-          content = "Y prime",
-          requestId = "edit"
+          index = 0L,
+          content = "Sibling",
+          requestId = "edit",
+          exchange_id = "n_0001"
         )
       )
-      wait_for(session, function() identical(owner$record@response_count, 3L))
-      record <- owner$record
-      turns_key <- "shinychat:turns"
-      parent <- "n_0002"
-      snapshot <- "n_0004"
-      absent <- "n_0005"
-      delta <- "n_0006"
-      # Non-checkpoint descendants remain stored, but are not browse targets.
-      record <- hist_v2_open_exchange(record, parent_id = parent)
-      record <- hist_v2_set_state_entry(
-        record,
-        snapshot,
-        new_hist_v2_state_entry(
-          turns_key,
-          1L,
-          "snapshot",
-          hist_v2_resolve_turns(record, parent)
-        )
-      )
-      record <- hist_v2_open_exchange(record, parent_id = parent)
-      record@nodes[[absent]]@status <- "error"
-      record <- hist_v2_open_exchange(record, parent_id = absent)
-      suffix <- tail(hist_v2_resolve_turns(record, "n_0003"), 1L)
-      record <- hist_v2_set_state_entry(
-        record,
-        delta,
-        new_hist_v2_state_entry(
-          turns_key,
-          1L,
-          "delta",
-          suffix
-        )
-      )
-      owner$record <- hist_v2_set_active_leaf(record, "n_0003")
-      client$set_system_prompt("unattached prompt")
-      owner$replace_client(client, sync = FALSE)
-      expect_true(owner$navigate(2L, "prev", "select parent"))
-      before <- only_record(store, partition)
-      parsed <- hist_v2_record_from_list(before)
-      expect_identical(parsed@active_leaf, parent)
-      expect_identical(
-        hist_v2_resolve_system_prompt(parsed, "n_0003"),
-        "old prompt"
-      )
-      context <- function(record, id) {
-        list(
-          hist_v2_resolve_turns(record, id),
-          hist_v2_resolve_system_prompt(record, id)
-        )
-      }
-      protected <- c(snapshot, absent, delta, "n_0003")
-      expected <- lapply(protected, function(id) context(parsed, id))
-      other_id <- NULL
-      if (write == "switch") {
-        other <- parsed
-        other@id <- new_hist_v2_record(title = "Other")@id
-        other_id <- other@id
+      wait_for(session, function() identical(owner$record@response_count, 2L))
+      sync(chat_append("chat", "child note", role = "user", session = session))
+      id <- owner$record@id
+      owner$restore(id, node_id = "n_0002")
+      session$flushReact()
+      before <- store$get(partition, id)
+      if (action == "switch") {
+        other <- new_hist_v2_record("Other")
         store$put(partition, hist_v2_detach_record(other))
       }
+      owner$add_save_callback(function(values) stop("unexpected app capture"))
       client$set_turns(list())
-      client$set_system_prompt("changed prompt")
-      if (write == "failed prompt pin") {
-        old_record <- owner$record
-        with_mocked_bindings(
-          expect_error(owner$save(), "prompt pin refused"),
-          hist_v2_pin_prompt_dependents = function(...) {
-            stop("prompt pin refused")
-          }
-        )
-        expect_identical(owner$record, old_record)
-        expect_identical(only_record(store, partition), before)
-        client$set_system_prompt("old prompt")
-        client$set_turns(lapply(hist_v2_resolve_turns(parsed), function(turn) {
-          ellmer::contents_replay(ellmer_record_from_json(turn))
-        }))
-      } else {
-        expect_true(switch(
-          write,
-          save = owner$save(),
-          disconnect = owner$save_on_disconnect(),
-          outgoing = owner$navigate(2L, "next", "leave parent"),
-          switch = {
-            owner$switch_to(other_id)
-            session$flushReact()
-            identical(owner$conversation_id(), other_id)
-          }
-        ))
-        after <- hist_v2_record_from_list(store$get(partition, parsed@id))
-        expect_identical(context(after, parent), list(list(), "changed prompt"))
-        expect_identical(
-          lapply(protected, function(id) context(after, id)),
-          expected
-        )
-        if (write == "switch") {
-          owner$switch_to(parsed@id)
+      client$set_system_prompt("unsaved prompt")
+      expect_no_warning(switch(
+        action,
+        disconnect = expect_false(owner$save_on_disconnect()),
+        navigate = expect_true(owner$navigate(0L, "prev", "leave parent")),
+        switch = {
+          owner$switch_to(other@id)
           session$flushReact()
-          store$delete(partition, other_id)
+          expect_identical(owner$record@id, other@id)
+        },
+        `new chat` = {
+          owner$new_chat()
+          expect_null(owner$record)
         }
-        if (write != "outgoing") {
-          expect_true(owner$navigate(2L, "next", "select leaf"))
-        }
-        client$set_system_prompt("ordinary leaf save")
-        expect_true(owner$save())
-        saved <- hist_v2_record_from_list(only_record(store, partition))
-        expect_identical(
-          hist_v2_resolve_system_prompt(saved),
-          "ordinary leaf save"
-        )
-      }
+      ))
+      after <- store$get(partition, id)
+      expect_identical(after$nodes$n_0002$state, before$nodes$n_0002$state)
+      expect_identical(after$nodes$n_0003, before$nodes$n_0003)
+      state <- hist_v2_record_from_list(after)
+      expect_identical(
+        hist_v2_resolve_system_prompt(state, "n_0003"),
+        "saved prompt"
+      )
     })
   })
 }
@@ -802,15 +759,11 @@ for (kickoff_fails in c(FALSE, TRUE)) {
   )
 }
 
-test_that("root admission does not acknowledge an unpreservable turn delta", {
+test_that("first input does not recapture an unreadable standalone branch", {
   store <- LoggingStore$new()
   client <- deterministic_chat("prompt")
   with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    # The first accepted input captures the starting frame on the position
-    # it attaches to, which pins the standalone UI positions saved below it.
-    # A position whose saved delta cannot be replayed cannot be pinned, so
-    # admission refuses.
     sync(chat_append("chat", "root note", session = session))
     client$add_turn(
       ellmer::Turn("user", list(ellmer::ContentText("app question"))),
@@ -834,22 +787,18 @@ test_that("root admission does not acknowledge an unpreservable turn delta", {
     owner$record <- record
     writes <- length(store$puts)
     accepted <- FALSE
-    expect_error(
-      owner$on_user_input("replacement", on_commit = function() {
-        accepted <<- TRUE
-      }),
-      class = "shinychat_history_preservation_failed"
-    )
-    expect_false(accepted)
-    expect_length(store$puts, writes)
-    expect_identical(owner$record, record)
-    # Restore the replayable record so the save at session end succeeds
-    # instead of hitting the planted delta and warning.
-    owner$record <- healthy
+    expect_true(owner$on_user_input("replacement", on_commit = function() {
+      accepted <<- TRUE
+    }))
+    expect_true(accepted)
+    expect_length(store$puts, writes + 1L)
+    expect_identical(owner$record@nodes$n_0000@state, record@nodes$n_0000@state)
+    expect_identical(owner$record@nodes$n_0001, record@nodes$n_0001)
+    expect_identical(owner$record@nodes$n_0002@parent_id, "n_0000")
   })
 })
 
-test_that("refused prompt recapture leaves absence for a fresh client", {
+test_that("interior disconnect preserves prompt absence for a fresh client", {
   store <- LoggingStore$new()
   client <- deterministic_chat(system_prompt = NULL)
   with_hist_v2_chat(client, store, {
@@ -863,10 +812,7 @@ test_that("refused prompt recapture leaves absence for a fresh client", {
     owner$record <- record
     client$set_system_prompt("recaptured")
     writes <- length(store$puts)
-    expect_error(
-      owner$save_on_disconnect(),
-      class = "shinychat_history_preservation_failed"
-    )
+    expect_false(owner$save_on_disconnect())
     expect_length(store$puts, writes)
     expect_identical(only_record(store, partition), saved)
     owner$replace_client(client, sync = FALSE)

@@ -35,7 +35,11 @@ from ._history_plan import (
     RestorePlan,
     StatePlan,
 )
-from ._history_recorder import _ExchangeRecorder, _ModelCaptureError
+from ._history_recorder import (
+    _ExchangeRecorder,
+    _has_children,
+    _ModelCaptureError,
+)
 from ._history_store import (
     ConversationPartition,
     ConversationStore,
@@ -598,7 +602,7 @@ class HistoryController:
             )
 
     async def save(self) -> bool:
-        """Persist app state for the active conversation."""
+        """Persist the active conversation and run the post-save hooks."""
         if not await self.save_current():
             return False
         record = self._exchange_recorder.record
@@ -1321,8 +1325,10 @@ class HistoryController:
         recorder = self._exchange_recorder
         record.require_checkpoint(parent_id)
         async with self._exchange_mutation():
-            if outgoing_leaf is not None and not node_is_terminal_incomplete(
-                record.nodes[outgoing_leaf]
+            if (
+                outgoing_leaf is not None
+                and not node_is_terminal_incomplete(record.nodes[outgoing_leaf])
+                and not _has_children(record, outgoing_leaf)
             ):
                 with _restore_step("capturing the outgoing position"):
                     await recorder.capture_state_locked(
@@ -1447,9 +1453,12 @@ class HistoryController:
             current_leaf = record.active_leaf
             if current_leaf is None:
                 raise ValueError("Exchange-tree record has no active leaf.")
-            if not node_is_terminal_incomplete(record.nodes[current_leaf]):
+            outgoing = record.nodes[current_leaf]
+            if not node_is_terminal_incomplete(outgoing) and not _has_children(
+                record, current_leaf
+            ):
                 # The recorder suppresses capture for any record restriction;
-                # a selected not-sent node must not be closed either.
+                # never recapture an interior or selected not-sent position.
                 await recorder.capture_state_locked(
                     current_leaf, "node_close", model_only=True
                 )

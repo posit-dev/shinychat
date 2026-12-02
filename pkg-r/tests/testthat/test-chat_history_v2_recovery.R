@@ -234,6 +234,29 @@ rc_restore_unavailable <- function(owner, session, id) {
   )
 }
 
+for (omitted in c("n_0000", "n_0001")) {
+  test_that(paste("fresh restore and navigation reconstruct", omitted), {
+    fx <- rc_fixture()
+    id <- rc_write_tree(fx, select = "B")
+    raw <- fx$store$get(conversation_partition("chat", "u1"), id)
+    raw$nodes[[omitted]]$children <- NULL
+    fx$store$put(conversation_partition("chat", "u1"), raw)
+
+    rc_session(fx, {
+      rc_restore(owner, session, id)
+      expect_identical(owner$record@active_leaf, "n_0002")
+      expect_identical(
+        rc_last(spy, "update_siblings")$data[["2"]],
+        list(index = 0L, total = 2L)
+      )
+      expect_true(owner$navigate(2L, "next", paste0("next-", omitted)))
+      expect_identical(owner$record@active_leaf, "n_0003")
+      expect_true(owner$navigate(2L, "prev", paste0("prev-", omitted)))
+      expect_identical(owner$record@active_leaf, "n_0002")
+    })
+  })
+}
+
 # --- classification -------------------------------------------------------
 
 test_that("an unsupported turns version is a classified cause; malformed beats it", {

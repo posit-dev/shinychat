@@ -529,6 +529,27 @@ class ConversationRecordV2(PersistedModel):
     def path_node_ids(self) -> list[str]:
         return _ancestor_path(self.nodes, self.active_leaf)
 
+    def _children_by_id(self) -> dict[str, list[str]]:
+        """Effective children, recovering omitted reverse links from parent ids."""
+        children = {
+            node_id: list(node.children) for node_id, node in self.nodes.items()
+        }
+        stored = {node_id: set(node.children) for node_id, node in self.nodes.items()}
+        omitted = {node_id: [] for node_id in self.nodes}
+        for child_id, node in self.nodes.items():
+            parent_id = node.parent_id
+            if (
+                parent_id is not None
+                and parent_id in children
+                and child_id not in stored[parent_id]
+            ):
+                omitted[parent_id].append(child_id)
+        for parent_id, child_ids in omitted.items():
+            # Stable sorting preserves node insertion order for timestamp ties.
+            child_ids.sort(key=lambda child_id: self.nodes[child_id].created_at)
+            children[parent_id].extend(child_ids)
+        return children
+
     def children_of(self, node_id: str | None) -> list[str]:
         if node_id is None:
             return [
@@ -536,10 +557,9 @@ class ConversationRecordV2(PersistedModel):
                 for child_id, node in self.nodes.items()
                 if node.parent_id is None
             ]
-        node = self.nodes.get(node_id)
-        if node is None:
+        if node_id not in self.nodes:
             raise ValueError(f"Unknown exchange id {node_id!r}")
-        return list(node.children)
+        return self._children_by_id()[node_id]
 
     def siblings_of(self, node_id: str) -> list[str]:
         node = self.nodes.get(node_id)
@@ -568,9 +588,15 @@ class ConversationRecordV2(PersistedModel):
             else None
         )
 
-    def _checkpoint_leaves(self, roots: list[str]) -> dict[str, str | None]:
+    def _checkpoint_leaves(
+        self,
+        roots: list[str],
+        children_by_id: dict[str, list[str]] | None = None,
+    ) -> dict[str, str | None]:
         """Resolve coherent subtree destinations in one iterative postorder pass."""
         leaves: dict[str, str | None] = {}
+        if children_by_id is None:
+            children_by_id = self._children_by_id()
         visiting: set[str] = set()
         for root in roots:
             stack = [(root, False)]
@@ -589,12 +615,12 @@ class ConversationRecordV2(PersistedModel):
                     visiting.add(key)
                     stack.append((key, True))
                     stack.extend(
-                        (child, False) for child in reversed(node.children)
+                        (child, False) for child in reversed(children_by_id[key])
                     )
                     continue
                 eligible = [
                     child
-                    for child in node.children
+                    for child in children_by_id[key]
                     if leaves[child] is not None
                 ]
                 selected = node.selected_child
@@ -644,6 +670,7 @@ class ConversationRecordV2(PersistedModel):
             raise ValueError(f"Unknown exchange id {node_id!r}")
 
         current = node_id
+        children_by_id = self._children_by_id()
         visited: set[str] = set()
         while True:
             if current in visited:
@@ -651,7 +678,7 @@ class ConversationRecordV2(PersistedModel):
                     f"Cycle detected in selected-child pointers at {current!r}"
                 )
             visited.add(current)
-            children = self.children_of(current)
+            children = children_by_id[current]
             if not children:
                 return current
 
@@ -692,13 +719,13 @@ class ConversationRecordV2(PersistedModel):
 
     def path_sibling_metadata(self) -> dict[str, tuple[int, int]]:
         result: dict[str, tuple[int, int]] = {}
-        leaves = self._checkpoint_leaves([self.root_id])
+        root_id = self.root_id
+        children_by_id = self._children_by_id()
+        leaves = self._checkpoint_leaves([root_id], children_by_id)
         for node_id in self.path_node_ids():
-            siblings = [
-                key
-                for key in self.siblings_of(node_id)
-                if leaves[key] is not None
-            ]
+            parent_id = self.nodes[node_id].parent_id
+            sibling_ids = [root_id] if parent_id is None else children_by_id[parent_id]
+            siblings = [key for key in sibling_ids if leaves[key] is not None]
             if node_id in siblings and len(siblings) > 1:
                 result[node_id] = (siblings.index(node_id), len(siblings))
         return result

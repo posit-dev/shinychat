@@ -450,68 +450,54 @@ ts_shared_parent <- function(store, partition, prompt = "root prompt") {
 
 ts_descendants <- c("n_0002", "n_0003", "n_0004", "n_0006")
 
-for (via in c("explicit", "disconnect")) {
-  for (change in c("rewrite", "growth")) {
-    test_that(
-      paste(
-        "saving a selected shared parent preserves descendants:",
-        via,
-        change
-      ),
+for (change in c("rewrite", "growth")) {
+  test_that(paste("later interior input records", change, "on the new child"), {
+    store <- LoggingStore$new()
+    partition <- conversation_partition("chat", "u1")
+    id <- ts_shared_parent(store, partition)
+    before <- store$get(partition, id)
+    client <- deterministic_chat()
+    with_hist_v2_chat(
+      client,
+      store,
+      restore_id = id,
+      on_save = function(values) list(setting = "live"),
       {
-        skip_if_not_installed("ellmer")
-        store <- FileConversationStore$new(withr::local_tempdir())
-        partition <- conversation_partition("chat", "u1")
-        id <- ts_shared_parent(store, partition)
-        before <- store$get(partition, id)
-        expect_identical(before$active_leaf, "n_0001")
-        expect_identical(ts_prompt(before, "n_0002"), "root prompt")
-        expect_identical(ts_prompt(before, "n_0004"), "anchored prompt")
-        expect_length(ts_resolved(before, "n_0006"), 6L)
-        values_before <- lapply(
-          ts_descendants,
-          function(node) {
-            hist_v2_resolve_values(hist_v2_record_from_list(before), node)
-          }
-        )
-
-        client <- deterministic_chat()
-        live <- NULL
-        with_hist_v2_chat(
-          client,
-          store,
-          restore_id = id,
-          on_save = function(values) list(setting = "live"),
-          {
-            owner <- resolve_history_owner(session, "chat")
-            expect_identical(owner$record@active_leaf, "n_0001")
-            expect_identical(
-              ts_canon(get_turns_recorded(client)),
-              ts_resolved(before, "n_0001")
-            )
-            turns <- client$get_turns()
-            if (identical(change, "rewrite")) {
-              turns[[1]] <- ts_turn("user", "starting question (rewritten)")
-            } else {
-              turns <- c(
-                turns,
-                list(ts_turn("user", "extra"), ts_turn("assistant", "more"))
-              )
-            }
-            client$set_turns(turns)
-            client$set_system_prompt("live prompt")
-            if (identical(via, "explicit")) {
-              expect_true(owner$save())
-            } else {
-              expect_true(owner$save_on_disconnect())
-            }
-            live <<- ts_canon(get_turns_recorded(client))
-          }
-        )
+        owner <- resolve_history_owner(session, "chat")
+        turns <- client$get_turns()
+        if (identical(change, "rewrite")) {
+          turns[[1]] <- ts_turn("user", "starting question (rewritten)")
+        } else {
+          turns <- c(turns, list(ts_turn("assistant", "extra")))
+        }
+        client$set_turns(turns)
+        client$set_system_prompt("live prompt")
+        owner$on_user_input("another branch")
 
         after <- store$get(partition, id)
-        parsed <- hist_v2_record_from_list(after)
-        for (node in ts_descendants) {
+        new_id <- after$active_leaf
+        expect_identical(after$nodes[[new_id]]$parent_id, "n_0001")
+        expect_identical(after$nodes[[new_id]]$status, "pending")
+        expect_identical(
+          ts_entry(after, new_id)$mode,
+          if (identical(change, "rewrite")) "snapshot" else "delta"
+        )
+        expect_identical(
+          ts_resolved(after, new_id),
+          ts_canon(get_turns_recorded(client))
+        )
+        expect_identical(ts_prompt(after, new_id), "live prompt")
+        expect_identical(
+          hist_v2_resolve_values(hist_v2_record_from_list(after), new_id),
+          list(setting = "live")
+        )
+        expect_identical(after$nodes$n_0001$state, before$nodes$n_0001$state)
+        for (node in c(ts_descendants, "n_0005", "n_0007")) {
+          expect_identical(
+            after$nodes[[node]],
+            before$nodes[[node]],
+            info = node
+          )
           expect_identical(
             ts_resolved(after, node),
             ts_resolved(before, node),
@@ -523,48 +509,28 @@ for (via in c("explicit", "disconnect")) {
             info = node
           )
         }
-        expect_identical(ts_resolved(after, "n_0001"), live)
-        expect_identical(ts_prompt(after, "n_0001"), "live prompt")
-        # Anchored snapshots stop the walk; completed delta/sparse children
-        # and the completed grandchild behind the pending path are pinned.
-        expect_identical(
-          ts_entry(after, "n_0004"),
-          ts_entry(before, "n_0004")
-        )
-        for (node in c("n_0002", "n_0003", "n_0006")) {
-          expect_identical(ts_entry(after, node)$mode, "snapshot", info = node)
-        }
-        # The pending path invents no model state; a not-sent row inherits.
-        expect_null(ts_entry(after, "n_0005"))
-        expect_identical(after$nodes$n_0005$status, "pending")
-        expect_identical(ts_prompt(after, "n_0005"), "root prompt")
-        expect_null(ts_entry(after, "n_0007"))
-        expect_null(after$nodes$n_0007$state[["shinychat:system_prompt"]])
-        expect_identical(ts_resolved(after, "n_0007"), live)
-        expect_identical(ts_prompt(after, "n_0007"), "live prompt")
-        values_after <- lapply(
-          ts_descendants,
-          function(node) hist_v2_resolve_values(parsed, node)
-        )
-        expect_identical(values_after, values_before)
-        if (identical(via, "explicit")) {
-          expect_identical(
-            hist_v2_resolve_values(parsed, "n_0001"),
-            list(setting = "live")
-          )
-          expect_identical(
-            hist_v2_resolve_values(parsed, "n_0007"),
-            list(setting = "live")
-          )
-        } else {
-          expect_null(after$nodes$n_0001$state[["shinychat:values"]])
-        }
       }
     )
-  }
+  })
 }
 
-test_that("descendants restore and continue exactly after a shared parent is recaptured", {
+test_that("later childless input leaves model capture to response completion", {
+  client <- deterministic_chat(system_prompt = "original prompt")
+  store <- LoggingStore$new()
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    before <- ts_exchange(owner, store, partition, session, "first")
+    client$set_system_prompt("live prompt")
+    client$set_turns(list(ts_turn("assistant", "compacted context")))
+    owner$on_user_input("second")
+
+    after <- store$get(partition, before$id)
+    expect_identical(after$nodes$n_0001$state, before$nodes$n_0001$state)
+    expect_length(after$nodes$n_0002$state, 0L)
+  })
+})
+
+test_that("descendants restore and continue exactly after branching from a shared parent", {
   skip_if_not_installed("ellmer")
   store <- FileConversationStore$new(withr::local_tempdir())
   partition <- conversation_partition("chat", "u1")
@@ -578,20 +544,15 @@ test_that("descendants restore and continue exactly after a shared parent is rec
     turns[[1]] <- ts_turn("user", "starting question (rewritten)")
     client$set_turns(turns)
     client$set_system_prompt("live prompt")
-    expect_true(owner$save())
-    # A second capture of the same node after growth keeps the whole suffix
-    # from its parent (no duplicated or lost turns).
-    expect_true(owner$save())
-    client$set_turns(c(
-      client$get_turns(),
-      list(ts_turn("user", "grown"), ts_turn("assistant", "grown answer"))
-    ))
-    expect_true(owner$save())
+    after <- ts_exchange(owner, store, partition, session, "new branch")
+    child <- after$active_leaf
+    expect_identical(ts_entry(after, child)$mode, "snapshot")
+    expect_identical(ts_prompt(after, child), "live prompt")
+    expect_identical(
+      ts_resolved(after, "n_0001"),
+      ts_resolved(before, "n_0001")
+    )
   })
-  saved <- store$get(partition, id)
-  expect_length(ts_resolved(saved, "n_0001"), 6L)
-  expect_identical(ts_entry(saved, "n_0001")$mode, "snapshot")
-  expect_identical(ts_resolved(saved, "n_0002"), ts_resolved(before, "n_0002"))
 
   select <- function(leaf) {
     record <- hist_v2_set_active_leaf(
@@ -601,7 +562,7 @@ test_that("descendants restore and continue exactly after a shared parent is rec
     store$put(partition, hist_v2_detach_record(record))
   }
 
-  # Growth after the pinned fallback is a delta against the pinned snapshot.
+  # Continuing a sibling deltas against its original branch context.
   select("n_0002")
   seen <- NULL
   fresh <- deterministic_chat("unused", reply_for = function(p, seq) {
@@ -670,53 +631,67 @@ test_that("descendants restore and continue exactly after a shared parent is rec
   })
 })
 
-test_that("a preservation failure leaves the saved record and owner state untouched", {
-  skip_if_not_installed("ellmer")
-  cases <- list(
-    turns = list(prompt = "root prompt", corrupt = TRUE),
-    prompt = list(prompt = NULL, corrupt = FALSE)
-  )
-  for (kind in names(cases)) {
-    for (via in c("explicit", "disconnect")) {
-      store <- FileConversationStore$new(withr::local_tempdir())
-      partition <- conversation_partition("chat", "u1")
-      id <- ts_shared_parent(store, partition, cases[[kind]]$prompt)
-      if (cases[[kind]]$corrupt) {
-        raw <- store$get(partition, id)
-        raw$nodes$n_0002$state[["shinychat:turns"]]$data <- list(
-          list(class = "not-a-turn")
-        )
-        store$put(partition, raw)
-      }
-      before <- store$get(partition, id)
-      client <- deterministic_chat()
-      # The session-end disconnect save hits the same failure and warns.
-      expect_warning(
-        with_hist_v2_chat(client, store, restore_id = id, {
-          owner <- resolve_history_owner(session, "chat")
-          owner_before <- owner$record
-          if (identical(kind, "turns")) {
-            client$set_turns(c(
-              client$get_turns(),
-              list(ts_turn("user", "extra"), ts_turn("assistant", "more"))
-            ))
-          }
-          client$set_system_prompt("late prompt")
-          fail <- function() {
-            if (identical(via, "explicit")) {
-              owner$save()
-            } else {
-              owner$save_on_disconnect()
-            }
-          }
-          expect_error(fail(), class = "shinychat_history_preservation_failed")
-          expect_identical(owner$record, owner_before)
-          expect_identical(store$get(partition, id), before)
-        }),
-        "Could not save conversation on disconnect"
-      )
-    }
-  }
+test_that("a failed required interior capture does not admit or persist input", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <- resolve_history_owner(session, "chat")
+    before <- owner$record
+    saved <- store$get(partition, id)
+    writes <- length(store$puts)
+    saves <- 0L
+    owner$add_save_callback(function(values) {
+      saves <<- saves + 1L
+      values
+    })
+    committed <- FALSE
+    unlockBinding("get_system_prompt", client)
+    client$get_system_prompt <- function() stop("no live prompt")
+    expect_error(
+      owner$on_user_input("cannot admit", function() committed <<- TRUE),
+      "no live prompt"
+    )
+    expect_false(committed)
+    expect_identical(saves, 0L)
+    expect_identical(owner$record, before)
+    expect_length(store$puts, writes)
+    expect_identical(store$get(partition, id), saved)
+  })
+})
+
+test_that("capture rejects interior targets before model getters or save hooks", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+  # Stored paths inherit via parent_id even when children is absent.
+  raw <- store$get(partition, id)
+  raw$nodes$n_0001$children <- NULL
+  store$put(partition, raw)
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <- resolve_history_owner(session, "chat")
+    capture <- owner$.__enclos_env__$private
+    before <- owner$record
+    unlockBinding("get_turns", client)
+    client$get_turns <- function() stop("read live turns")
+    owner$add_save_callback(function(values) stop("ran save hook"))
+    expect_error(
+      capture$capture_live_model(before),
+      "exchange 'n_0001' with children"
+    )
+    expect_error(
+      capture$capture_model(before, "n_0001"),
+      "exchange 'n_0001' with children"
+    )
+    expect_error(
+      capture$capture_values(before, "n_0001"),
+      "exchange 'n_0001' with children"
+    )
+    expect_identical(owner$record, before)
+    expect_identical(store$get(partition, id), raw)
+  })
 })
 
 test_that("failed values capture keeps the terminal turns as an exact delta and refuses continuation", {

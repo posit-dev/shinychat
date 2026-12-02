@@ -243,7 +243,7 @@ def _turns_chain_record() -> ConversationRecordV2:
         kind="turns",
         version=1,
         mode="delta",
-        data=[{"role": "user", "content": "a"}],
+        data=[{"role": "user", "content": "a rewritten"}],
     )
     record.open_exchange("child", _stored_message("user", "c1"))
     record.finish_exchange("child", "ok", None)
@@ -251,8 +251,12 @@ def _turns_chain_record() -> ConversationRecordV2:
     record.nodes["child"].state[TURNS_STATE_KEY] = StateEntry(
         kind="turns",
         version=1,
-        mode="delta",
-        data=[{"role": "user", "content": "c1"}],
+        mode="snapshot",
+        data=[
+            {"role": "system", "content": "s"},
+            {"role": "user", "content": "a"},
+            {"role": "user", "content": "c1"},
+        ],
         **FUTURE_FIELDS,
     )
     record.set_active_leaf("parent")
@@ -260,37 +264,24 @@ def _turns_chain_record() -> ConversationRecordV2:
 
 
 @pytest.mark.anyio
-async def test_turn_pin_of_child_replaces_entry_whole(
+async def test_legacy_pinned_turn_snapshot_resolves_original_prefix(
     unknown_fields_store: ConversationStore,
 ) -> None:
-    # Recapturing the parent's rewritten turns pins its delta child to a
-    # snapshot. The pinned entry replaces the delta whole, so the delta's
-    # unknown fields are not carried onto it.
+    # Old writers could pin the child's original context when the parent
+    # changed. The child's snapshot still overrides that rewritten prefix.
     original = _turns_chain_record()
     await unknown_fields_store.put(part(), original)
     loaded = await unknown_fields_store.get(part(), original.id)
     assert isinstance(loaded, ConversationRecordV2)
+    assert loaded.nodes["child"].state == original.nodes["child"].state
+    loaded.set_active_leaf("child")
     adapter = _FakeAdapter()
     controller, _ = _make_controller(
         store=unknown_fields_store, adapter=adapter
     )
     await replay_exchange_record(controller, loaded)
-    adapter.turns = [
-        {"role": "system", "content": "s"},
-        {"role": "user", "content": "a rewritten"},
-    ]
-
-    assert await controller.save_current()
-
-    rewritten = await unknown_fields_store.get(part(), original.id)
-    assert isinstance(rewritten, ConversationRecordV2)
-    parent_entry = rewritten.nodes["parent"].state[TURNS_STATE_KEY]
-    assert parent_entry.data == [{"role": "user", "content": "a rewritten"}]
-    pinned = rewritten.nodes["child"].state[TURNS_STATE_KEY]
-    assert pinned.mode == "snapshot"
-    assert pinned.data == [
+    assert adapter.turns == [
         {"role": "system", "content": "s"},
         {"role": "user", "content": "a"},
         {"role": "user", "content": "c1"},
     ]
-    assert not pinned.model_extra

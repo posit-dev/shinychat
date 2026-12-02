@@ -1034,24 +1034,32 @@ sb_expect_node_preserved <- function(after, before, nid) {
   )
 }
 
-test_that("Restore, continue, and save keep unknown fields; nulls drop compactly", {
+test_that("Branching from an interior position preserves unknown fields", {
   skip_if_not_installed("ellmer")
   store <- SbJsonStore$new()
   id <- sb_write_branching(store)
   stamped <- sb_stamp_future(store, id)
 
+  client <- deterministic_chat()
   with_hist_v2_chat(
-    deterministic_chat(),
+    client,
     store,
     restore_id = id,
     {
       owner <- resolve_history_owner(session, "chat")
-      expect_identical(owner$record@active_leaf, "n_0003")
+      owner$restore(id, node_id = "n_0001")
+      session$flushReact()
+      client$set_system_prompt("prompt for the new branch")
       sb_send(owner, session, "D", 4L)
     }
   )
 
   after <- store$get(NULL, id)
+  expect_null(after$nodes$n_0001$state[["shinychat:system_prompt"]])
+  expect_identical(
+    after$nodes[[after$active_leaf]]$state[["shinychat:system_prompt"]]$data,
+    "prompt for the new branch"
+  )
   # Record-level unknown fields survive, falsy ones included, and the
   # explicit-null one is dropped.
   for (name in names(sb_future)) {

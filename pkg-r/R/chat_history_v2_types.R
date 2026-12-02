@@ -235,6 +235,51 @@ hist_v2_open_inputless_exchange <- function(record) {
   hist_v2_set_active_leaf(opened, opened@active_leaf)
 }
 
+# Reverse links are redundant with parent_id and may be omitted on read.
+# Preserve stored order, then append omitted links in creation order. Reuse
+# the index to avoid rescanning parent pointers during recursive traversal.
+hist_v2_children_by_id <- function(record) {
+  children <- lapply(record@nodes, function(node) node@children)
+  omitted <- lapply(record@nodes, function(node) character(0))
+  for (id in names(record@nodes)) {
+    parent <- record@nodes[[id]]@parent_id
+    if (
+      !is.null(parent) &&
+        parent %in% names(children) &&
+        !id %in% children[[parent]]
+    ) {
+      omitted[[parent]] <- c(omitted[[parent]], id)
+    }
+  }
+  for (parent in names(omitted)) {
+    ids <- omitted[[parent]]
+    if (length(ids) > 1L) {
+      timestamps <- map_chr(ids, function(id) record@nodes[[id]]@created_at)
+      ids <- ids[order(timestamps, seq_along(ids))]
+    }
+    children[[parent]] <- c(children[[parent]], ids)
+  }
+  children
+}
+
+# Stored paths follow parent_id; a readable record can omit the reverse link.
+hist_v2_has_children <- function(record, node_id) {
+  length(record@nodes[[node_id]]@children) > 0L ||
+    any(map_lgl(record@nodes, function(node) {
+      identical(node@parent_id, node_id)
+    }))
+}
+
+hist_v2_check_capture_target <- function(record, node_id) {
+  if (hist_v2_has_children(record, node_id)) {
+    rlang::abort(paste0(
+      "Cannot capture state on exchange '",
+      node_id,
+      "' with children."
+    ))
+  }
+}
+
 # A state entry this version recaptures is replaced whole: the old entry's
 # unknown fields described the old data.
 hist_v2_set_state_entry <- function(record, node_id, entry) {
@@ -549,112 +594,6 @@ hist_v2_resolve_system_prompt <- function(record, node_id = NULL) {
     prompt <- entry@data
   }
   prompt
-}
-
-hist_v2_check_pin_adjacency <- function(record) {
-  nodes <- record@nodes
-  parents <- lapply(nodes, function(node) node@parent_id)
-  expected <- split(
-    names(nodes),
-    map_chr(parents, function(parent) {
-      parent %||% ""
-    })
-  )
-  for (id in names(nodes)) {
-    if (
-      !identical(
-        sort(nodes[[id]]@children),
-        sort(expected[[id]] %||% character())
-      )
-    ) {
-      rlang::abort(
-        "Cannot recapture a shared prefix with inconsistent child links.",
-        class = "shinychat_history_preservation_failed"
-      )
-    }
-  }
-}
-
-hist_v2_pin_turn_dependents <- function(record, node_id, new_turns) {
-  hist_v2_check_pin_adjacency(record)
-  key <- "shinychat:turns"
-  previous <- hist_v2_resolve_turns(record, node_id)
-  canonical <- function(turns) lapply(turns, hist_v2_canonical_turn_json)
-  changed <- hist_v2_path_has_turns_entry(record, node_id) &&
-    !identical(canonical(previous), canonical(new_turns))
-
-  pin_children <- function(record, parent_id) {
-    for (child_id in record@nodes[[parent_id]]@children) {
-      child <- record@nodes[[child_id]]
-      # A not-sent node is display-only and always inherits its parent's
-      # current context, so it keeps no pinned copy of an earlier one.
-      if (hist_v2_node_not_sent(child)) {
-        next
-      }
-      entry <- child@state[[key]]
-      if (!is.null(entry) && identical(entry@mode, "snapshot")) {
-        next
-      }
-      if (is.null(entry) && (!changed || identical(child@status, "pending"))) {
-        record <- pin_children(record, child_id)
-        next
-      }
-      saved <- hist_v2_resolve_turns(record, child_id)
-      tryCatch(
-        lapply(lapply(saved, ellmer_record_from_json), ellmer::contents_replay),
-        error = function(e) {
-          rlang::abort(
-            "Cannot replace a shared prefix without its model context.",
-            class = "shinychat_history_preservation_failed",
-            parent = e
-          )
-        }
-      )
-      if (
-        !is.null(entry) &&
-          identical(canonical(saved), canonical(c(new_turns, entry@data)))
-      ) {
-        next
-      }
-      record <- hist_v2_set_state_entry(
-        record,
-        child_id,
-        new_hist_v2_state_entry(key, 1L, "snapshot", saved)
-      )
-    }
-    record
-  }
-  pin_children(record, node_id)
-}
-
-hist_v2_pin_prompt_dependents <- function(record, node_id, new_prompt) {
-  hist_v2_check_pin_adjacency(record)
-  previous <- hist_v2_resolve_system_prompt(record, node_id)
-  if (identical(previous, new_prompt)) {
-    return(record)
-  }
-  key <- "shinychat:system_prompt"
-  for (child_id in record@nodes[[node_id]]@children) {
-    # A not-sent node keeps inheriting its parent's current prompt.
-    if (hist_v2_node_not_sent(record@nodes[[child_id]])) {
-      next
-    }
-    entry <- record@nodes[[child_id]]@state[[key]]
-    if (is.null(entry) || is.null(entry@data)) {
-      if (is.null(previous)) {
-        rlang::abort(
-          "Cannot preserve an absent system prompt under a recorded prompt.",
-          class = "shinychat_history_preservation_failed"
-        )
-      }
-      record <- hist_v2_set_state_entry(
-        record,
-        child_id,
-        new_hist_v2_state_entry(key, 1L, "snapshot", previous)
-      )
-    }
-  }
-  record
 }
 
 # --- Serialization ---------------------------------------------------------
@@ -1246,20 +1185,7 @@ hist_v2_sparse_values_entry <- function(record, node_id, data) {
   key <- "shinychat:values"
   node <- record@nodes[[node_id]]
   entry <- function(data) new_hist_v2_state_entry(key, 1L, "snapshot", data)
-  previous <- hist_v2_resolve_values(record, node_id)
   json <- hist_v2_values_json(data)
-  # Preserve the value that existing branches inherited before this capture.
-  if (!identical(json, hist_v2_values_json(previous))) {
-    for (child_id in node@children) {
-      # A not-sent node keeps inheriting its parent's current values.
-      if (hist_v2_node_not_sent(record@nodes[[child_id]])) {
-        next
-      }
-      if (is.null(record@nodes[[child_id]]@state[[key]])) {
-        record <- hist_v2_set_state_entry(record, child_id, entry(previous))
-      }
-    }
-  }
   if (
     !is.null(node@parent_id) &&
       identical(
@@ -1285,9 +1211,12 @@ hist_v2_node_not_sent <- function(node) {
     !is.null(node@input)
 }
 
-hist_v2_checkpoint_leaf <- function(record, id) {
+hist_v2_checkpoint_leaf <- function(record, id, children_by_id = NULL) {
+  if (is.null(children_by_id)) {
+    children_by_id <- hist_v2_children_by_id(record)
+  }
   node <- record@nodes[[id]]
-  children <- node@children
+  children <- children_by_id[[id]]
   timestamps <- map_chr(
     children,
     function(child) record@nodes[[child]]@created_at
@@ -1297,7 +1226,7 @@ hist_v2_checkpoint_leaf <- function(record, id) {
     children[order(timestamps, seq_along(children), decreasing = TRUE)]
   ))
   for (child in candidates) {
-    leaf <- hist_v2_checkpoint_leaf(record, child)
+    leaf <- hist_v2_checkpoint_leaf(record, child, children_by_id)
     if (!is.null(leaf)) {
       return(leaf)
     }
@@ -1307,14 +1236,17 @@ hist_v2_checkpoint_leaf <- function(record, id) {
   }
 }
 
-hist_v2_checkpoint_siblings <- function(record, id) {
+hist_v2_checkpoint_siblings <- function(record, id, children_by_id = NULL) {
   parent <- record@nodes[[id]]@parent_id
   if (is.null(parent)) {
     return(list())
   }
-  children <- record@nodes[[parent]]@children
+  if (is.null(children_by_id)) {
+    children_by_id <- hist_v2_children_by_id(record)
+  }
+  children <- children_by_id[[parent]]
   leaves <- lapply(stats::setNames(children, children), function(child) {
-    hist_v2_checkpoint_leaf(record, child)
+    hist_v2_checkpoint_leaf(record, child, children_by_id)
   })
   Filter(Negate(is.null), leaves)
 }

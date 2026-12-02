@@ -442,6 +442,123 @@ test_that("the first accepted input after standalone UI captures the starting fr
   })
 })
 
+for (fail in c(FALSE, TRUE)) {
+  test_that(
+    paste(
+      "first input branches from interior standalone UI; failed capture:",
+      fail
+    ),
+    {
+      store <- LoggingStore$new()
+      client <- deterministic_chat(system_prompt = "saved prompt")
+      with_hist_v2_chat(client, store, {
+        owner <- resolve_history_owner(session, "chat")
+        sync(chat_append("chat", "welcome", session = session))
+        sync(chat_append(
+          "chat",
+          "first note",
+          role = "user",
+          session = session
+        ))
+        sync(chat_append(
+          "chat",
+          "later note",
+          role = "user",
+          session = session
+        ))
+        id <- owner$record@id
+        owner$restore(id, node_id = "n_0001")
+        session$flushReact()
+        before <- store$get(partition, id)
+        captures <- 0L
+        owner$add_save_callback(function(values) {
+          captures <<- captures + 1L
+          if (fail) {
+            stop("starting values refused")
+          }
+          list(v = "live")
+        })
+        client$set_system_prompt("live prompt")
+        add_app_turns(client)
+
+        if (fail) {
+          expect_warning(
+            owner$on_user_input("first input"),
+            "starting conversation state"
+          )
+        } else {
+          expect_true(owner$on_user_input("first input"))
+        }
+
+        after <- store$get(partition, id)
+        child <- after$active_leaf
+        recorded <- hist_v2_record_from_list(after)
+        expect_identical(captures, 1L)
+        expect_identical(after$nodes[[child]]$parent_id, "n_0001")
+        expect_identical(after$nodes$n_0001$state, before$nodes$n_0001$state)
+        expect_identical(after$nodes$n_0001$checkpoint, "valid")
+        expect_identical(after$nodes$n_0002, before$nodes$n_0002)
+        expect_identical(
+          hist_v2_resolve_system_prompt(recorded, "n_0002"),
+          "saved prompt"
+        )
+        if (fail) {
+          expect_length(after$nodes[[child]]$state, 0L)
+        } else {
+          expect_identical(
+            after$nodes[[child]]$state[["shinychat:turns"]]$mode,
+            "snapshot"
+          )
+          expect_identical(
+            hist_v2_resolve_turns(recorded, child),
+            hist_v2_json_roundtrip(get_turns_recorded(client))
+          )
+          expect_identical(
+            hist_v2_resolve_system_prompt(recorded, child),
+            "live prompt"
+          )
+          expect_identical(
+            hist_v2_resolve_values(recorded, child),
+            list(v = "live")
+          )
+        }
+      })
+    }
+  )
+}
+
+test_that("a failed first interior model capture does not admit input", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    sync(chat_append("chat", "welcome", role = "user", session = session))
+    sync(chat_append("chat", "another note", role = "user", session = session))
+    id <- owner$record@id
+    owner$restore(id, node_id = "n_0000")
+    session$flushReact()
+    before <- owner$record
+    writes <- length(store$puts)
+    saves <- 0L
+    owner$add_save_callback(function(values) {
+      saves <<- saves + 1L
+      values
+    })
+    unlockBinding("get_system_prompt", client)
+    client$get_system_prompt <- function() 42L
+    committed <- FALSE
+
+    expect_error(
+      owner$on_user_input("first", function() committed <<- TRUE),
+      "Invalid model system prompt"
+    )
+    expect_false(committed)
+    expect_identical(saves, 0L)
+    expect_identical(owner$record, before)
+    expect_length(store$puts, writes)
+  })
+})
+
 test_that("a first accepted input with no standalone UI still captures the starting frame", {
   store <- LoggingStore$new()
   with_hist_v2_chat(

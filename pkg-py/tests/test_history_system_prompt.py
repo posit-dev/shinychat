@@ -756,7 +756,10 @@ async def test_system_prompt_on_restore_override_survives_edit():
     assert isinstance(stored, ConversationRecordV2)
     restored, restored_client = _make_prompt_controller(store=store)
 
+    prompts_before_override: list[str | None] = []
+
     def apply_current_prompt(_values: dict[str, Any]) -> None:
+        prompts_before_override.append(restored_client.system_prompt)
         restored_client.system_prompt = "OVERRIDE"
 
     restored._restore_callbacks.append(apply_current_prompt)
@@ -785,11 +788,25 @@ async def test_system_prompt_on_restore_override_survives_edit():
     # The node-close capture still recorded the override faithfully on the
     # abandoned leaf...
     assert _prompt_data(restored_record, second) == "OVERRIDE"
-    # ...and the staged admission's close capture on the shared parent
-    # records it too.
+    # ...and the staged admission records it on its own branch, not the parent.
     first = restored_record.nodes[second].parent_id
     assert first is not None
-    assert _prompt_data(restored_record, first) == "OVERRIDE"
+    staged = restored_record.active_leaf
+    assert staged is not None
+    assert _prompt_data(restored_record, first) == "P"
+    assert _prompt_data(restored_record, staged) == "OVERRIDE"
+
+    prompts_before_override.clear()
+    await restored.resubmit(
+        staged,
+        _stored_message("user", "two edited again"),
+        kind="edit",
+        request_id="second-edit",
+        message_index=2,
+    )
+    assert prompts_before_override == ["P"]
+    assert _prompt_data(restored_record, first) == "P"
+    assert _prompt_data(restored_record, staged) == "OVERRIDE"
 
 
 @pytest.mark.anyio
@@ -1324,7 +1341,7 @@ async def test_system_prompt_null_source_keeps_same_prompt_override_on_rewind():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("null_position", ["child", "parent", "both"])
-async def test_system_prompt_null_entries_preserve_inherited_branch_on_recapture(
+async def test_system_prompt_edit_preserves_legacy_null_inheritance(
     null_position: str,
 ):
     controller, client = _make_prompt_controller(prompt="A")
@@ -1355,9 +1372,8 @@ async def test_system_prompt_null_entries_preserve_inherited_branch_on_recapture
         )
     client.system_prompt = "B"
 
-    # A second edit's admission recaptures the shared parent with the
-    # changed live prompt: children without an effective recorded prompt
-    # are pinned to the value they inherited before the recapture.
+    # A second edit captures the live prompt on the new branch without
+    # turning any earlier null entries into new snapshots.
     await controller.resubmit(
         sibling, kind="edit", request_id="edit-2", message_index=2
     )
@@ -1376,8 +1392,13 @@ async def test_system_prompt_null_entries_preserve_inherited_branch_on_recapture
         stream_id="s3", status=None, error=None, send=_sent
     )
 
-    assert _prompt_data(record, first) == "B"
-    assert _prompt_data(record, original) == "A"
+    assert _prompt_data(record, replacement) == "B"
+    assert _prompt_data(record, first) == (
+        None if null_position in ("parent", "both") else "A"
+    )
+    assert _prompt_data(record, original) == (
+        None if null_position in ("child", "both") else "A"
+    )
     await controller.handle_navigate(2, "prev", request_id="navigate")
     assert client.system_prompt == "A"
     assert client.turns == [
@@ -1500,7 +1521,7 @@ async def test_system_prompt_generic_string_client_keeps_empty_clear(
 
 
 @pytest.mark.anyio
-async def test_system_prompt_unrecorded_children_inherit_new_ancestor_value():
+async def test_system_prompt_unrecorded_branch_remains_unrecorded_after_edit():
     controller, client = _make_prompt_controller(prompt="A")
     recorder = controller._exchange_recorder
     transcript = _make_transcript(recorder)
@@ -1515,8 +1536,7 @@ async def test_system_prompt_unrecorded_children_inherit_new_ancestor_value():
     )
     record = recorder.record
     assert record is not None
-    # Erase recorded prompts deliberately: the whole path specifies inheritance,
-    # not a historical prompt that a shared ancestor's recapture would pin.
+    # Simulate a legacy branch with no recorded prompt anywhere on its path.
     for node_id in (record.root_id, first, original):
         record.nodes[node_id].state[SYSTEM_PROMPT_STATE_KEY] = (
             _null_prompt_entry()
@@ -1528,6 +1548,7 @@ async def test_system_prompt_unrecorded_children_inherit_new_ancestor_value():
 
     await controller.handle_navigate(2, "prev", request_id="navigate")
 
+    assert _prompt_data(record, first) is None
     assert _prompt_data(record, original) is None
     assert client.system_prompt == "B"
 

@@ -1360,7 +1360,7 @@ test_that("FB1 a not-sent selection restored at boot offers Retry once the start
   )
 })
 
-test_that("FB1 a successful Retry that changes the parent leaves the failed sibling alone", {
+test_that("FB1 Retry records restore drift only on the new sibling", {
   fx <- fa_fixture()
   with_hist_v2_chat(fx$client, fx$store, {
     owner <- resolve_history_owner(session, "chat")
@@ -1375,7 +1375,7 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
     )
     expect_identical(healthy$prompt, "old")
 
-    # The app legitimately changes the parent's model state on restore.
+    # The app overrides the restored model before Retry admits input.
     fx$mode <- "change"
     fa_set_reader(fx$client, fx$reader)
     fb_resubmit(session, "retry-change")
@@ -1386,6 +1386,11 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
     after <- only_record(fx$store, partition)
     expect_identical(after$nodes$n_0003, failed$nodes$n_0003)
     expect_length(after$nodes$n_0003$state, 0L)
+    expect_identical(after$nodes$n_0001$state, failed$nodes$n_0001$state)
+    expect_identical(
+      hist_v2_resolve_system_prompt(owner$record, "n_0004"),
+      "changed"
+    )
     # The original healthy sibling still resolves to its own context.
     expect_identical(
       hist_v2_resolve_system_prompt(owner$record, "n_0002"),
@@ -1399,12 +1404,12 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
       healthy$turns
     )
 
-    # Reselecting the failed node shows the parent's current context ...
+    # Reselecting the failed node still inherits the parent's saved context.
     expect_true(owner$navigate(2L, "prev", "to-failed"))
     expect_identical(owner$record@active_leaf, "n_0003")
     expect_identical(
       hist_v2_resolve_system_prompt(owner$record, "n_0003"),
-      "changed"
+      "old"
     )
     parent_turns <- lapply(
       hist_v2_resolve_turns(owner$record, "n_0001"),
@@ -1417,10 +1422,10 @@ test_that("FB1 a successful Retry that changes the parent leaves the failed sibl
       ),
       parent_turns
     )
-    # ... and so does a reload of the saved file at that node.
+    # Reloading at the failed node keeps the same parent context.
     owner$restore(owner$record@id)
     expect_identical(owner$record@active_leaf, "n_0003")
-    expect_identical(fx$client$get_system_prompt(), "changed")
+    expect_identical(fx$client$get_system_prompt(), "old")
     expect_identical(fa_turns(fx$client), parent_turns)
     expect_identical(
       only_record(fx$store, partition)$nodes$n_0003$state,

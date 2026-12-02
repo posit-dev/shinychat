@@ -450,7 +450,7 @@ async def test_live_partial_response_then_new_input_preserves_untrusted_legacy_s
     )
 
     # The older response may finish after another input was accepted. Its
-    # actual checkpoint is saved without settling the newer pending leaf.
+    # display and outcome are saved, but its existing state is immutable.
     terminal_model: list[TurnDict] = [
         {"role": "user", "content": "question"},
         {"role": "assistant", "content": "finished old"},
@@ -466,7 +466,11 @@ async def test_live_partial_response_then_new_input_preserves_untrusted_legacy_s
     assert TURNS_STATE_KEY not in terminal.nodes[new_id].state
     assert terminal.nodes[old_id].status == "ok"
     assert terminal.nodes[old_id].checkpoint_state == "invalid"
-    assert terminal.nodes[old_id].state[TURNS_STATE_KEY].data == terminal_model
+    assert terminal.nodes[old_id].state == renamed.nodes[old_id].state
+    assert (
+        terminal.nodes[old_id].messages[-1].as_stored_message().content
+        == "partial oldfinished old"
+    )
 
 
 @pytest.mark.anyio

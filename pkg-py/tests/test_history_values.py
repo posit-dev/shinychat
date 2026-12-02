@@ -76,23 +76,6 @@ def _values_entry(data: Any) -> StateEntry:
     return StateEntry(kind="values", version=1, mode="snapshot", data=data)
 
 
-def _capture_values_on(recorder: Any, node_id: str) -> None:
-    """Explicit values capture on ``node_id``, which need not be the leaf.
-
-    Automatic checkpoints never recapture a shared parent, so an explicit
-    capture is recaptured through this helper. That recapture pins existing
-    children without their own effective entry to the parent's previous
-    value before the parent changes.
-    """
-    record = recorder.record
-    entry = recorder._capture_values_at(node_id)
-    node = record.nodes[node_id]
-    if entry is None:
-        node.state.pop(VALUES_STATE_KEY, None)
-    else:
-        node.state[VALUES_STATE_KEY] = entry
-
-
 def _wire_transcript(recorder: Any) -> ChatTranscript:
     return ChatTranscript(
         on_accepted_input=recorder.accepted_input,
@@ -167,16 +150,12 @@ async def test_values_user_ui_before_first_input_leaves_root_frame_to_first_inpu
 
 
 @pytest.mark.anyio
-async def test_values_first_input_under_inputless_position_captures_frame_at_parent() -> (
-    None
+@pytest.mark.parametrize(
+    "interior", [False, True], ids=["childless", "interior"]
+)
+async def test_values_first_input_captures_one_frame_after_standalone_ui(
+    interior: bool,
 ):
-    """The first input's starting frame lands on the position it attaches to.
-
-    Standalone UI moved the selected position off the root, so the new
-    exchange opens under an inputless child. The frame is captured there
-    (one on_save call) at submit time; the root's settled frame is not
-    rewritten and the exchange resolves the submit-time app values.
-    """
     live: dict[str, Any] = {"v": "V0"}
     saves: list[dict[str, Any]] = []
 
@@ -212,6 +191,18 @@ async def test_values_first_input_under_inputless_position_captures_frame_at_par
     assert parent_id is not None and parent_id != root_id
     assert record.nodes[parent_id].input is None
 
+    old_child: str | None = None
+    if interior:
+        await transcript.append(
+            TranscriptEntry(message=_stored_message("user", "another note")),
+            exchange_id=None,
+            send=_sent,
+        )
+        old_child = record.active_leaf
+        assert old_child is not None
+        assert record.nodes[old_child].parent_id == parent_id
+        record.set_active_leaf(parent_id)
+
     live["v"] = "V1"
     saves.clear()
     exchange_id = await transcript.record_accepted_input_and_notify(
@@ -220,13 +211,17 @@ async def test_values_first_input_under_inputless_position_captures_frame_at_par
 
     assert record.nodes[exchange_id].parent_id == parent_id
     assert resolve_path_values(record, exchange_id) == {"v": "V1"}
-    # The root's own saved frame is untouched, and the frame landed on the
-    # parent with exactly one on_save call; the exchange holds no entry.
+    assert saves == [{"v": "V1"}]
     assert record.nodes[root_id].state[VALUES_STATE_KEY].data == {"v": "V0"}
-    assert VALUES_STATE_KEY in record.nodes[parent_id].state
-    assert TURNS_STATE_KEY in record.nodes[parent_id].state
-    assert len(saves) == 1
-    assert VALUES_STATE_KEY not in record.nodes[exchange_id].state
+    frame_id, other_id = (
+        (exchange_id, parent_id) if interior else (parent_id, exchange_id)
+    )
+    assert record.nodes[frame_id].state[VALUES_STATE_KEY].data == {"v": "V1"}
+    assert TURNS_STATE_KEY in record.nodes[frame_id].state
+    assert record.nodes[other_id].state == {}
+    if old_child is not None:
+        assert record.nodes[old_child].state == {}
+        assert resolve_path_values(record, old_child) == {"v": "V0"}
 
 
 @pytest.mark.anyio
@@ -562,13 +557,8 @@ async def test_values_empty_default_resolves_for_unrecorded_branches() -> None:
 
 
 @pytest.mark.anyio
-async def test_values_shared_parent_recapture_pins_implicit_empty_default() -> (
-    None
-):
-    # A record without any values entries: the implicit {} default is the
-    # effective value. A shared parent's first recording must pin it on
-    # existing children without their own entry, or they silently change
-    # to the new value.
+async def test_values_interior_save_keeps_implicit_empty_default():
+    # The untouched branch must keep resolving its implicit empty values.
     current: dict[str, Any] = {}
 
     def save_callback(values: dict[str, Any]) -> None:
@@ -597,38 +587,31 @@ async def test_values_shared_parent_recapture_pins_implicit_empty_default() -> (
         _stored_message("user", "second")
     )
 
-    # The accepted input recorded only its own node; the shared parent keeps
-    # its implicit default until it is recaptured explicitly.
+    # Only the newly accepted input records the new app values.
     assert VALUES_STATE_KEY not in record.nodes[first].state
     assert resolve_path_values(record, first) == {}
     assert record.nodes[replacement].state[VALUES_STATE_KEY].data == {"f": "x"}
-    _capture_values_on(recorder, first)
+    record.set_active_leaf(first)
+    assert await recorder.save_current()
 
-    assert record.nodes[first].state[VALUES_STATE_KEY].data == {"f": "x"}
-    # Pinned explicit empty object: the abandoned target still resolves to
-    # the implicit value it had before the parent first recorded.
-    assert record.nodes[target].state[VALUES_STATE_KEY].data == {}
+    assert VALUES_STATE_KEY not in record.nodes[first].state
+    assert VALUES_STATE_KEY not in record.nodes[target].state
     assert resolve_path_values(record, target) == {}
     assert resolve_path_values(record, replacement) == {"f": "x"}
 
 
 @pytest.mark.anyio
-async def test_values_explicit_parent_recapture_spares_own_entry_children() -> (
-    None
-):
-    # The first input captures the starting value on the root and later
-    # inputs capture only the node they open, so an explicit recapture of
-    # the shared parent changes only the parent: children that recorded
-    # their own values keep them, and children without their own effective
-    # entry are pinned to the parent's previous value (see the
-    # implicit-empty-default test).
+async def test_values_interior_save_runs_callback_without_changing_branch_values():
     live = {"v": "same"}
+    saves: list[dict[str, Any]] = []
 
     def save_callback(values: dict[str, Any]) -> None:
-        values["v"] = live["v"]
+        values.update(live)
+        saves.append(values)
 
+    store = InMemoryConversationStore()
     controller, _ = _make_controller(
-        store=InMemoryConversationStore(),
+        store=store,
         save_callbacks=[save_callback],
     )
     recorder = controller._exchange_recorder
@@ -668,21 +651,81 @@ async def test_values_explicit_parent_recapture_spares_own_entry_children() -> (
         "v": "changed"
     }
 
-    # The explicit recapture of the shared parent records the changed live
-    # value on the parent alone: the replacement keeps its own entry, and
-    # the entry-less branches are pinned to the parent's previous value.
-    _capture_values_on(recorder, record.root_id)
-    assert record.nodes[record.root_id].state[VALUES_STATE_KEY].data == {
-        "v": "changed"
-    }
-    assert record.nodes[abandoned].state[VALUES_STATE_KEY].data == {"v": "same"}
-    assert resolve_path_values(record, abandoned) == {"v": "same"}
-    assert record.nodes[sibling].state[VALUES_STATE_KEY].data == {"v": "same"}
-    assert resolve_path_values(record, sibling) == {"v": "same"}
-    assert record.nodes[replacement].state[VALUES_STATE_KEY].data == {
-        "v": "changed"
-    }
-    assert resolve_path_values(record, replacement) == {"v": "changed"}
+    before = {key: dict(node.state) for key, node in record.nodes.items()}
+    saves.clear()
+    live["v"] = "discarded by interior save"
+    record.set_active_leaf(record.root_id)
+    assert await recorder.save_current()
+
+    assert saves == [{"v": "discarded by interior save"}]
+    assert {key: node.state for key, node in record.nodes.items()} == before
+    saved = await store.get(part(), record.id)
+    assert isinstance(saved, ConversationRecordV2)
+    assert saved.active_leaf == record.root_id
+    assert {key: node.state for key, node in saved.nodes.items()} == before
+    assert resolve_path_values(saved, abandoned) == {"v": "same"}
+    assert resolve_path_values(saved, sibling) == {"v": "same"}
+    assert resolve_path_values(saved, replacement) == {"v": "changed"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_values_interior_save_preserves_child_inheritance(
+    tmp_path: Path, omit_children: bool
+) -> None:
+    store = FileConversationStore(dir=tmp_path)
+    record = new_conversation_record_v2(
+        title="Interior", id="c_interior", client_info={}
+    )
+    root_id = record.root_id
+    record.nodes[root_id].state[VALUES_STATE_KEY] = _values_entry(
+        {"v": "before"}
+    )
+    record.open_exchange("child", _stored_message("user", "child"))
+    _finish_pending(record)
+    record.set_active_leaf(root_id)
+    partition = part()
+    await store.put(partition, record)
+    if omit_children:
+        path = (
+            tmp_path
+            / sanitize_scope(partition.chat_id)
+            / sanitize_scope(partition.scope)
+            / record.id
+            / "record.json"
+        )
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        del raw["nodes"][root_id]["children"]
+        path.write_text(json.dumps(raw), encoding="utf-8")
+
+    live = {"v": "before"}
+    saves: list[dict[str, Any]] = []
+
+    def save_callback(values: dict[str, Any]) -> None:
+        values.update(live)
+        saves.append(values)
+
+    controller, _ = _make_controller(
+        store=store, save_callbacks=[save_callback]
+    )
+    await controller.switch_to(record.id)
+    loaded = controller._exchange_recorder.record
+    assert loaded is not None
+    assert loaded.active_leaf == root_id
+    assert VALUES_STATE_KEY not in loaded.nodes["child"].state
+    assert resolve_path_values(loaded, "child") == {"v": "before"}
+
+    live["v"] = "after"
+    assert await controller.save_current()
+
+    saved = await store.get(partition, record.id)
+    assert isinstance(saved, ConversationRecordV2)
+    assert resolve_path_values(saved, "child") == {"v": "before"}
+    assert saved.active_leaf == root_id
+    assert saved.nodes[root_id].state == record.nodes[root_id].state
+    assert saves == [{"v": "after"}]
 
 
 @pytest.mark.anyio

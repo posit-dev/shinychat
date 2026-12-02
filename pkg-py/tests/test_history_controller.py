@@ -5652,11 +5652,13 @@ async def test_v2_recorder_runs_ordered_hooks_with_explicit_ids_and_removes_stat
     recorder._register_capture_hook("first", first)
     recorder._register_capture_hook("second", second)
     transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
-    await transcript.record_accepted_input_and_notify(
+    exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "one")
     )
 
-    root = recorder.record.nodes["n_0000"]  # type: ignore[union-attr]
+    record = recorder.record
+    assert record is not None
+    root = record.nodes[record.root_id]
     assert observed == [
         ("first", "n_0000", "root_close"),
         ("second", "n_0000", "root_close"),
@@ -5664,10 +5666,19 @@ async def test_v2_recorder_runs_ordered_hooks_with_explicit_ids_and_removes_stat
     assert root.state["first"].data == {"reason": "root_close"}
     assert root.state["second"].data == {"node": "n_0000"}
 
+    await recorder.capture_state_locked(exchange_id, "node_close")
+    leaf = record.nodes[exchange_id]
+    assert observed[-2:] == [
+        ("first", exchange_id, "node_close"),
+        ("second", exchange_id, "node_close"),
+    ]
+    assert leaf.state["first"].data == {"reason": "node_close"}
+
     recorder._register_capture_hook("first", lambda _context: None)
-    await recorder.capture_state_locked("n_0000", "node_close")
-    assert "first" not in root.state
-    assert root.state["second"].data == {"node": "n_0000"}
+    await recorder.capture_state_locked(exchange_id, "node_close")
+    assert "first" not in leaf.state
+    assert leaf.state["second"].data == {"node": exchange_id}
+    assert root.state["first"].data == {"reason": "root_close"}
 
 
 def _make_v2_resubmit_controller() -> tuple[
@@ -6967,9 +6978,10 @@ async def test_edit_browser_attachment_discards_unknown_fields(
 
 
 @pytest.mark.anyio
-async def test_v2_edit_nonleaf_rewinds_to_root_and_preserves_old_branch() -> (
-    None
-):
+@pytest.mark.parametrize("outgoing", ["leaf", "linked", "parent-only"])
+async def test_v2_edit_nonleaf_rewinds_to_root_and_preserves_old_branch(
+    outgoing: str,
+) -> None:
     controller, chat, adapter, store, first, target = (
         _make_v2_resubmit_controller()
     )
@@ -6979,6 +6991,11 @@ async def test_v2_edit_nonleaf_rewinds_to_root_and_preserves_old_branch() -> (
     assert record is not None
     old_first = record.nodes[first].input.model_copy(deep=True)  # type: ignore[union-attr]
     old_target = record.nodes[target].input.model_copy(deep=True)  # type: ignore[union-attr]
+    if outgoing != "leaf":
+        record.set_active_leaf(first)
+    if outgoing == "parent-only":
+        record.nodes[first].children.clear()
+    first_state = dict(record.nodes[first].state)
 
     await controller.handle_edit(0, "first replacement", request_id="request")
 
@@ -6998,6 +7015,7 @@ async def test_v2_edit_nonleaf_rewinds_to_root_and_preserves_old_branch() -> (
     }
     assert len(store.put_calls) == 2
     assert record.nodes[first].input == old_first
+    assert record.nodes[first].state == first_state
     assert record.nodes[target].input == old_target
 
 
@@ -7428,7 +7446,7 @@ async def test_v2_error_projection_does_not_mutate_failed_node_with_partial_disp
 
 
 @pytest.mark.anyio
-async def test_v2_compatible_retry_rewinds_stored_parent_turns():
+async def test_v2_retry_captures_restored_turn_drift_on_staged_exchange():
     controller, chat, adapter, _store, first, target = (
         _make_v2_resubmit_controller()
     )
@@ -7440,6 +7458,17 @@ async def test_v2_compatible_retry_rewinds_stored_parent_turns():
     record.nodes[target].checkpoint = "valid"
     original = record.nodes[target].input.model_copy(deep=True)  # type: ignore[union-attr]
 
+    old_parent = dict(record.nodes[first].state)
+    old_target = dict(record.nodes[target].state)
+    before_drift: list[dict[str, Any]] = []
+    drift = {"role": "user", "content": "added by on_restore"}
+
+    def restore(_values: dict[str, Any]) -> None:
+        before_drift.extend(adapter.turns)
+        adapter.turns.append(drift)
+
+    controller._restore_callbacks.append(restore)
+
     await controller.handle_resubmit(1, "retry", request_id="retry")
 
     # The staged retry was admitted exactly once, as a new sibling under
@@ -7449,10 +7478,16 @@ async def test_v2_compatible_retry_rewinds_stored_parent_turns():
     assert record.nodes[sibling].parent_id == first
     assert record.nodes[target].status == "error"
     assert record.nodes[target].input == original
-    assert adapter.turns == [
+    assert before_drift == [
         {"role": "system", "content": "bootstrap"},
         {"role": "user", "content": "first"},
     ]
+    assert adapter.turns == [*before_drift, drift]
+    assert record.nodes[first].state == old_parent
+    assert record.nodes[target].state == old_target
+    staged_turns = record.nodes[sibling].state[TURNS_STATE_KEY]
+    assert staged_turns.mode == "delta"
+    assert staged_turns.data == [drift]
     assert chat.actions[-1] == {
         "type": "history_edit_projection",
         "requestId": "retry",
@@ -8065,6 +8100,103 @@ async def test_v2_recorder_captures_active_node_before_next_input():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("first_input", [True, False], ids=["first", "later"])
+async def test_v2_interior_admission_capture_failure_is_atomic(
+    first_input: bool,
+):
+    controller, store = _make_controller()
+    recorder = controller._exchange_recorder
+    record = new_conversation_record_v2(
+        id="c_interior", title="Interior", client_info={}
+    )
+    parent = record.open_inputless_exchange()
+    if first_input:
+        old_child = record.open_inputless_exchange()
+    else:
+        old_child = "old-exchange"
+        record.open_exchange(old_child, _stored_message("user", "old input"))
+    for node_id in (parent, old_child):
+        record.finish_exchange(node_id, "ok", None)
+        record.nodes[node_id].checkpoint = "valid"
+    record.set_active_leaf(parent)
+    recorder.record = record
+    before = record.model_dump(mode="json")
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+
+    def invalid_turns(**_kwargs: Any) -> list[dict[str, Any]]:
+        raise ValueError("missing live turns")
+
+    controller.adapter.get_turns_json = invalid_turns  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="missing live turns"):
+        await transcript.record_accepted_input_and_notify(
+            _stored_message("user", "not accepted")
+        )
+
+    assert recorder.record is record
+    assert record.model_dump(mode="json") == before
+    assert transcript.read() == ()
+    assert store.put_calls == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "leave", ["navigate", "disconnect", "new chat", "switch"]
+)
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_v2_automatic_interior_leave_does_not_capture(
+    leave: str, omit_children: bool
+):
+    controller, _chat, adapter, _, parent, _target = (
+        _make_v2_resubmit_controller()
+    )
+    store = InMemoryConversationStore()
+    controller.store = store
+    recorder = controller._exchange_recorder
+    record = recorder.record
+    assert record is not None
+    record.set_active_leaf(record.root_id)
+    record.open_exchange("alternate", _stored_message("user", "alternate"))
+    record.finish_exchange("alternate", "ok", None)
+    record.nodes["alternate"].checkpoint = "valid"
+    record.set_active_leaf(parent)
+    if omit_children:
+        record.nodes[parent].children.clear()
+    await store.put(part(), record)
+    await store.put(
+        part(), record.model_copy(deep=True, update={"id": "c_other"})
+    )
+    old_states = {key: dict(node.state) for key, node in record.nodes.items()}
+    adapter.turns = [{"role": "user", "content": "not part of saved history"}]
+
+    def unexpected_save(_values: dict[str, Any]) -> None:
+        pytest.fail("Automatic leave must not run on_save")
+
+    controller._save_callbacks.append(unexpected_save)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        if leave == "navigate":
+            await controller.handle_navigate(0, "next", request_id="navigate")
+            assert record.active_leaf == "alternate"
+        elif leave == "disconnect":
+            assert await recorder.flush_pending()
+        elif leave == "new chat":
+            await controller.new_chat()
+            assert recorder.record is None
+        else:
+            await controller.switch_to("c_other")
+            assert (
+                recorder.record is not None and recorder.record.id == "c_other"
+            )
+
+    assert {key: node.state for key, node in record.nodes.items()} == old_states
+    saved = await store.get(part(), record.id)
+    assert isinstance(saved, ConversationRecordV2)
+    assert {key: node.state for key, node in saved.nodes.items()} == old_states
+
+
+@pytest.mark.anyio
 async def test_v2_recorder_keeps_terminal_turn_delta_at_node_close():
     adapter = _FakeAdapter()
     controller, _ = _make_controller(adapter=adapter)
@@ -8103,7 +8235,12 @@ async def test_v2_recorder_keeps_terminal_turn_delta_at_node_close():
 
 
 @pytest.mark.anyio
-async def test_v2_recorder_replaces_stream_projection_on_its_opening_exchange():
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_v2_recorder_replaces_stream_projection_on_its_opening_exchange(
+    omit_children: bool,
+):
     store = InMemoryConversationStore()
     adapter = _FakeAdapter()
     controller, _ = _make_controller(
@@ -8140,6 +8277,12 @@ async def test_v2_recorder_replaces_stream_projection_on_its_opening_exchange():
     second_exchange = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "second")
     )
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    first = record.nodes[first_exchange]
+    if omit_children:
+        first.children.clear()
+    opening_state = dict(first.state)
     adapter.turns.append(
         {"role": "assistant", "content": "late first response"}
     )
@@ -8150,21 +8293,57 @@ async def test_v2_recorder_replaces_stream_projection_on_its_opening_exchange():
         send=_sent,
     )
 
-    record = recorder.record
-    assert isinstance(record, ConversationRecordV2)
-    first = record.nodes[first_exchange]
     assert first.status == "ok"
     assert [
         message.as_stored_message().content for message in first.messages
     ] == ["partial"]
-    assert first.state["shinychat:turns"].mode == "delta"
-    assert first.state["shinychat:turns"].data == [
-        {"role": "assistant", "content": "late first response"}
-    ]
+    assert first.state == opening_state
+    assert first.checkpoint_state == "invalid"
     assert record.nodes[second_exchange].status == "pending"
     assert "shinychat:turns" not in record.nodes[second_exchange].state
     assert record.active_leaf == second_exchange
     assert recorder._stream_exchanges == {}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_v2_late_assistant_append_keeps_interior_state_unchanged(
+    omit_children: bool,
+):
+    controller, _ = _make_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+    )
+    first = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "first")
+    )
+    second = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "second")
+    )
+    record = recorder.record
+    assert record is not None
+    if omit_children:
+        record.nodes[first].children.clear()
+    before = dict(record.nodes[first].state)
+
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "late reply")),
+        exchange_id=first,
+        send=_sent,
+    )
+
+    assert record.active_leaf == second
+    node = record.nodes[first]
+    assert node.state == before
+    assert node.status == "ok"
+    assert node.checkpoint_state == "invalid"
+    assert [
+        message.as_stored_message().content for message in node.messages
+    ] == ["late reply"]
 
 
 @pytest.mark.anyio
@@ -8221,6 +8400,8 @@ async def test_v2_recorder_persists_pre_input_stream_on_pending_root() -> None:
     assert record.title == "New chat"
     assert record.active_leaf == exchange_id
     assert record.nodes[root_id].status == "ok"
+    assert record.nodes[root_id].checkpoint_state == "invalid"
+    assert TURNS_STATE_KEY not in record.nodes[root_id].state
     assert [
         message.as_stored_message().content
         for message in record.nodes[root_id].messages
@@ -9639,6 +9820,35 @@ async def test_v2_response_settlement_writes_through_recorder_once():
         isinstance(record, ConversationRecordV2)
         for _, record in store.put_calls
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_v2_settlement_skips_interior_app_capture(omit_children: bool):
+    controller, _, _, store, parent, _ = _make_v2_resubmit_controller()
+    recorder = controller._exchange_recorder
+    record = recorder.record
+    assert record is not None
+    record.set_active_leaf(parent)
+    node = record.nodes[parent]
+    node.checkpoint = "candidate"
+    if omit_children:
+        node.children.clear()
+    before = dict(node.state)
+
+    def unexpected_save(_values: dict[str, Any]) -> None:
+        pytest.fail("Settling an interior response must not run on_save")
+
+    controller._save_callbacks.append(unexpected_save)
+    assert await recorder.response_settled()
+
+    assert len(store.put_calls) == 1
+    _, saved = store.put_calls[0]
+    assert isinstance(saved, ConversationRecordV2)
+    assert saved.nodes[parent].state == before
+    assert saved.nodes[parent].checkpoint_state == "invalid"
 
 
 @pytest.mark.anyio
@@ -11192,7 +11402,7 @@ async def test_switch_to_same_active_id_is_noop():
 
 
 @pytest.mark.anyio
-async def test_failed_capture_commits_neither_hook_entries_nor_prompt_child_pins():
+async def test_failed_capture_commits_no_partial_hook_entries():
     controller, _ = _make_controller()
     recorder = controller._exchange_recorder
     assert recorder is not None
@@ -11201,8 +11411,6 @@ async def test_failed_capture_commits_neither_hook_entries_nor_prompt_child_pins
     )
     record = recorder.record
     root = record.nodes[record.root_id]
-    record.open_exchange("child", _stored_message("user", "hello"))
-    # A prompt edit would pin the previous inherited prompt on the child.
     root.state["shinychat:system_prompt"] = StateEntry(
         kind="system_prompt", version=1, mode="snapshot", data="old"
     )
@@ -11230,12 +11438,10 @@ async def test_failed_capture_commits_neither_hook_entries_nor_prompt_child_pins
     with pytest.raises(RuntimeError, match="later hook failed"):
         await recorder.capture_state_locked(record.root_id, "root_close")
     assert record.model_dump(mode="json") == before
-    assert "shinychat:system_prompt" not in record.nodes["child"].state
 
     recorder._capture_hooks.pop("test:last")
     await recorder.capture_state_locked(record.root_id, "root_close")
     assert root.state["shinychat:system_prompt"].data == "new"
-    assert record.nodes["child"].state["shinychat:system_prompt"].data == "old"
     assert root.state[TURNS_STATE_KEY].mode == "snapshot"
     assert root.state[TURNS_STATE_KEY].data == [
         {"role": "user", "content": "hello"},

@@ -182,6 +182,32 @@ def test_v2_path_sibling_metadata_tracks_the_selected_exchange():
     assert rec.path_sibling_metadata() == {original: (0, 2)}
 
 
+@pytest.mark.parametrize("omitted_parent", ["n_0000", "first"])
+def test_v2_path_sibling_metadata_reconstructs_omitted_reverse_links(
+    omitted_parent: str,
+):
+    rec = new_conversation_record_v2(
+        title="hello",
+        id="c_v2",
+        client_info={"kind": "test"},
+    )
+    first = "first"
+    original = "original"
+    replacement = "replacement"
+    rec.open_exchange(first, _v2_user_message("first"))
+    rec.open_exchange(original, _v2_user_message("original"))
+    rec.set_active_leaf(first)
+    rec.open_exchange(replacement, _v2_user_message("replacement"))
+    rec.set_active_leaf(original)
+
+    for node_id in (first, original, replacement):
+        rec.nodes[node_id].checkpoint = "valid"
+    rec.nodes[omitted_parent].children.clear()
+
+    assert rec.checkpoint_siblings(original) == [original, replacement]
+    assert rec.path_sibling_metadata() == {original: (0, 2)}
+
+
 def test_v2_user_message_projection_skips_inputless_path_nodes():
     rec = new_conversation_record_v2(
         title="hello",

@@ -131,15 +131,16 @@
 #'       and bookmark errors propagate to the caller.
 #'       `history$on_save(fn)` and `history$on_restore(fn)` register
 #'       `function(values)` callbacks. `on_save` runs when a response settles,
-#'       on an explicit `save()`, when a submission is admitted (before the
-#'       model call), and to capture the starting state when a conversation
-#'       begins; it does not run when you leave a conversation. It receives a
-#'       named list, adds any per-conversation state to keep, and returns it.
-#'       The returned value must be a named, JSON-serializable list: no
-#'       functions or environments, and no `NaN` or infinite numbers. A
-#'       malformed value aborts that capture, and no app values are stored
-#'       for it. `on_restore` runs after a stored conversation becomes
-#'       active, in every restore mode, with the list `on_save` returned. It
+#'       on an explicit `save()`, and when a submission is admitted before the
+#'       model call. It does not run when you leave a conversation. The first
+#'       submission captures starting values once, on the starting position if
+#'       it has no children, or on the new exchange otherwise.
+#'       To save values, return a named, JSON-serializable list: no functions,
+#'       environments, `NaN`, or infinite numbers. At a position that already
+#'       has children, an explicit save still runs the callbacks, but does not
+#'       validate or store their return values or capture new model state.
+#'       Callback errors still propagate. `on_restore` runs after a stored
+#'       conversation becomes active, in every restore mode, with saved values. It
 #'       also runs when a Retry or Edit restores the parent position before
 #'       a replacement attempt, receiving the app values saved there. It does
 #'       not run when you load or browse a position that was never sent to

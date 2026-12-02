@@ -194,15 +194,8 @@ def sparse_snapshot_entry(
     differs (canonical JSON comparison: ``True``/``1`` are distinct, and
     dictionary order is ignored) from the nearest effective ancestor
     entry for ``key``. ``default_entry`` is the effective value for a
-    path with no recorded entry at all: it answers the previous-value
-    fallback, the descendant dedupe, and the child anchoring alike
-    (values pass an explicit ``{}`` entry, since a path without any entry
-    resolves to ``{}``; the system prompt passes nothing, so unrecorded
-    paths keep their record-everywhere behavior). Before a shared
-    parent's recapture changes what its existing children inherit,
-    children without their own effective entry are pinned to the previous
-    effective value -- including the default, so a first recording cannot
-    silently rewrite what an older branch resolves to. ``is_effective``
+    path with no recorded entry at all (values pass an explicit ``{}``
+    entry; the system prompt has no implicit value). ``is_effective``
     carries the per-key inheritance semantics (the system prompt treats
     null as inheriting; values treat every recorded object as effective).
     Returns ``None`` when a descendant's value is unchanged and it should
@@ -219,15 +212,7 @@ def sparse_snapshot_entry(
             break
         parent_id = parent.parent_id
     effective_ancestor = ancestor if ancestor is not None else default_entry
-    previous = node.state.get(key)
-    if not is_effective(previous):
-        previous = effective_ancestor
     canonical = _canonical_data(data)
-    if previous is not None and _canonical_data(previous.data) != canonical:
-        for child_id in node.children:
-            child = record.nodes[child_id]
-            if not is_effective(child.state.get(key)):
-                child.state[key] = previous.model_copy(deep=True)
     if (
         node.parent_id is not None
         and effective_ancestor is not None

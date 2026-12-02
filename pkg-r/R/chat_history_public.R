@@ -81,15 +81,15 @@ history_options <- function(
 #' @param client An [ellmer::Chat] object.
 #' @param ... Reserved for future use.
 #' @param on_save An optional `function(values)` called when a response
-#'   settles, on an explicit `chat$history$save()`, when a submission is
-#'   admitted (before the model call), and to capture the starting state when
-#'   a conversation begins; it does not run when the user leaves a
-#'   conversation. Receives a named list; add any per-conversation state you
-#'   want to persist and return the modified list. The returned value must be
-#'   a named, JSON-serializable list: no functions or environments, and no
-#'   `NaN` or infinite numbers. A malformed value aborts that capture, and no
-#'   app values are stored for it. Multiple callbacks may be registered; they
-#'   are called in registration order.
+#'   settles, on an explicit `chat$history$save()`, and when a submission is
+#'   admitted before the model call. It does not run when the user leaves a
+#'   conversation. The first submission captures starting values once, on the
+#'   starting position if it has no children, or on the new exchange otherwise.
+#'   Callbacks receive a list and run in registration order. To save values,
+#'   return a named, JSON-serializable list: no functions, environments, `NaN`,
+#'   or infinite numbers. At a position that already has children, an explicit
+#'   save still runs the callbacks but does not validate or store their return
+#'   values or capture new model state. Callback errors still propagate.
 #' @param on_restore An optional `function(values)` called when a conversation
 #'   is loaded — after it becomes active, on page-load restore and on in-session
 #'   switches, in every `restore_mode`. It also runs when a Retry or Edit

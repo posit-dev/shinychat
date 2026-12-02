@@ -483,10 +483,17 @@ class ChatHistory:
 
     async def save(self) -> bool:
         """
-        Persist the active conversation and its app state.
+        Persist the active conversation.
 
-        Returns ``False`` before history has started or when there is no saved
-        active conversation. Storage and bookmark errors propagate to the caller.
+        At a checkpoint with no children, save captures the current model
+        and app state. At a checkpoint with children, it persists the
+        conversation with its recorded state unchanged. The ``on_save``
+        callbacks still run, but their values are discarded without being
+        serialized.
+
+        Returns ``False`` if the active position cannot be saved, such as
+        before history has started or while its response is pending.
+        Callback, storage, and bookmark errors propagate to the caller.
         """
         controller = self._controller
         if controller is None:
@@ -506,24 +513,20 @@ class ChatHistory:
             def _(values):
                 values["selected_tab"] = current_tab()
 
-        Values are captured only at checkpoints: when the first user input
-        is accepted (recorded on the conversation's starting checkpoint,
-        together with the paired model state), when a later input is
-        accepted (recorded on the new exchange), when a response completes
-        (after reactive settlement, including cancelled and failed
-        completions), when an edit, retry, or regenerate produces its
-        replacement response, and on an explicit ``await chat.history.save()``.
-        Browsing, switching or loading conversations, starting a new chat,
-        and renaming never capture values, so a branch's saved values are
-        not overwritten by whatever state the app holds while the user
-        moves elsewhere.
+        When the first input is accepted from a checkpoint, history captures
+        the starting app values and model state together. It writes them to
+        that checkpoint if it has no children, or to the new exchange
+        otherwise. Later accepted inputs, including edits, retries, and
+        regenerations, capture values on the new exchange. Eligible responses
+        capture values after reactive settlement, including cancelled and
+        failed responses. An explicit ``await chat.history.save()`` also
+        runs these callbacks at a checkpoint, but discards their values
+        when that checkpoint has children.
 
-        Successful captures record values per exchange, recording only
-        changes from the inherited values along the branch. The starting
-        checkpoint is captured when the first input is accepted, before the
-        provider response begins; history performs no automatic capture at
-        startup before any input. An empty dict explicitly clears a
-        previously saved object.
+        Browsing, switching or loading conversations, starting a new chat,
+        and renaming never capture values. Successful captures store only
+        changes from the inherited values along the branch. An empty dict
+        explicitly clears a previously saved object.
         Values use Pydantic's JSON encoding: dates and UUIDs become strings,
         and tuples and sets become arrays. Serializer-supported keys become
         strings (for example, ``1`` becomes ``"1"`` and ``None`` becomes
@@ -534,8 +537,9 @@ class ChatHistory:
 
         If an automatic capture callback or serialization fails, history
         warns the developer and retains the previously recorded values so
-        the response can finish. An explicit call to
-        ``await chat.history.save()`` still raises the error.
+        the response can finish. An explicit ``await chat.history.save()``
+        raises callback errors and, when capturing values, serialization
+        errors.
 
         Multiple callbacks can be registered and run in registration order.
         Safe to call before ``enabled = True``.
