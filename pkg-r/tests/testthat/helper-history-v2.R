@@ -46,7 +46,9 @@ with_v2_chat <- function(
   greeting = NULL,
   restore_id = NULL,
   correlated_input = FALSE,
-  on_save = NULL
+  on_save = NULL,
+  title = NULL,
+  restore_mode = "none"
 ) {
   code <- rlang::enquo(code)
   spy <- new.env(parent = emptyenv())
@@ -73,7 +75,9 @@ with_v2_chat <- function(
         scope = "u1",
         session = session,
         restore_id = restore_id,
-        correlated_input = correlated_input
+        correlated_input = correlated_input,
+        title = title,
+        restore_mode = restore_mode
       )
       if (!is.null(on_save)) {
         chat$history$on_save(on_save)
@@ -95,4 +99,8 @@ with_v2_chat <- function(
       )
     }
   )
+}
+
+wire_actions <- function(spy) {
+  lapply(spy$messages, function(message) message$message$action)
 }

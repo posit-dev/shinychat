@@ -1,0 +1,811 @@
+for (keep_prefix in c(TRUE, FALSE)) {
+  test_that(
+    paste("edit restores before streaming; retained prefix:", keep_prefix),
+    {
+      store <- FileConversationStore$new(dir = withr::local_tempdir())
+      settings <- shiny::reactiveVal("initial")
+      events <- new.env(parent = emptyenv())
+      events$log <- list()
+      client <- deterministic_chat("old", reply_for = function(prompt, seq) {
+        events$log[[length(events$log) + 1L]] <<- list(
+          event = "provider",
+          prompt = prompt,
+          system = client$get_system_prompt(),
+          prefix = get_turns_recorded(client)
+        )
+        paste0("echo: ", prompt[[1]])
+      })
+
+      with_v2_chat(
+        client,
+        store,
+        correlated_input = TRUE,
+        on_save = function(values) {
+          list(setting = settings())
+        },
+        {
+          owner <- resolve_history_owner(session, "chat")
+          owner$on_user_input("X")
+          session$setInputs(chat_user_input = "X")
+          wait_for(session, function() {
+            identical(owner$record@response_count, 1L)
+          })
+          settings("outgoing")
+          owner$on_user_input("Y")
+          session$setInputs(chat_user_input = "Y")
+          wait_for(session, function() {
+            identical(owner$record@response_count, 2L)
+          })
+          before <- v2_record_from_list(only_record(store, partition))
+          events$log <- list()
+          owner$add_restore_callback(function(values) {
+            events$log[[length(events$log) + 1L]] <<- list(
+              event = "restore",
+              values = values
+            )
+            settings(values$setting)
+            client$set_system_prompt("new")
+            if (!keep_prefix) client$set_turns(list())
+          })
+          session$setInputs(
+            chat_message_edit = list(
+              index = 2L,
+              content = "Y prime",
+              requestId = "edit",
+              exchange_id = "n_0002"
+            )
+          )
+          wait_for(session, function() {
+            identical(owner$record@response_count, 3L)
+          })
+          after <- v2_record_from_list(only_record(store, partition))
+          expect_identical(
+            vapply(events$log, `[[`, "", "event"),
+            c("restore", "provider")
+          )
+          expect_identical(
+            events$log[[1]]$values,
+            v2_resolve_values(before, "n_0001")
+          )
+          expect_identical(events$log[[2]]$prompt, list("Y prime"))
+          expect_identical(events$log[[2]]$system, "new")
+          expected_prefix <- if (keep_prefix) {
+            v2_resolve_turns(before, "n_0001")
+          } else {
+            list()
+          }
+          expect_identical(
+            lapply(events$log[[2]]$prefix, v2_canonical_turn_json),
+            lapply(expected_prefix, v2_canonical_turn_json)
+          )
+          expect_identical(
+            v2_resolve_turns(after, "n_0002"),
+            v2_resolve_turns(before, "n_0002")
+          )
+          expect_identical(v2_resolve_system_prompt(after, "n_0002"), "old")
+          expect_identical(v2_resolve_system_prompt(after, "n_0001"), "new")
+          expect_identical(v2_resolve_system_prompt(after, "n_0003"), "new")
+          expect_identical(after@nodes$n_0001@children, c("n_0002", "n_0003"))
+        }
+      )
+    }
+  )
+}
+
+test_that("editing the first question preserves root values and old snapshot prompt", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  client <- deterministic_chat("old")
+  setting <- shiny::reactiveVal("root value")
+  with_v2_chat(
+    client,
+    store,
+    correlated_input = TRUE,
+    on_save = function(values) {
+      list(setting = setting())
+    },
+    {
+      owner <- resolve_history_owner(session, "chat")
+      owner$on_user_input("X")
+      session$setInputs(chat_user_input = "X")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      old <- v2_resolve_turns(
+        v2_record_from_list(only_record(store, partition)),
+        "n_0001"
+      )
+      owner$record <- v2_set_state_entry(
+        owner$record,
+        "n_0001",
+        new_v2_state_entry(
+          "shinychat:turns",
+          1L,
+          "snapshot",
+          old
+        )
+      )
+      before <- v2_resolve_values(owner$record, "n_0000")
+      owner$add_restore_callback(function(values) {
+        expect_identical(values, before)
+        setting("replacement value")
+        client$set_system_prompt("new")
+      })
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "X prime",
+          requestId = "edit",
+          exchange_id = "n_0001"
+        )
+      )
+      wait_for(session, function() identical(owner$record@response_count, 2L))
+      after <- v2_record_from_list(only_record(store, partition))
+      expect_identical(v2_resolve_values(after, "n_0000"), before)
+      expect_identical(v2_resolve_system_prompt(after, "n_0000"), "new")
+      expect_identical(v2_resolve_system_prompt(after, "n_0001"), "old")
+      expect_identical(v2_resolve_system_prompt(after, "n_0002"), "new")
+      expect_identical(v2_resolve_turns(after, "n_0001"), old)
+    }
+  )
+})
+
+test_that("active staged admission consumes its identity before a replay", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  client <- deterministic_chat("old")
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("X")
+    session$setInputs(chat_user_input = "X")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    captures <- 0L
+    owner$add_save_callback(function(values) {
+      captures <<- captures + 1L
+      values
+    })
+    edit <- function(exchange_id) {
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "X prime",
+          requestId = exchange_id,
+          exchange_id = exchange_id
+        )
+      )
+    }
+    spy$messages <- list()
+    expect_warning(edit("unknown"), "Could not edit the saved message")
+    expect_false(
+      "history_edit_projection" %in%
+        vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    )
+    expect_identical(captures, 0L)
+    edit("n_0001")
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    expect_identical(owner$record@active_leaf, "n_0002")
+    baseline <- captures
+    before <- only_record(store, partition)
+    admit <- owner$.__enclos_env__$private$admit_staged
+    expect_error(
+      admit("n_0002", function() stop("unexpected acceptance")),
+      "not the active submission"
+    )
+    spy$messages <- list()
+    expect_no_warning(edit("n_0001"))
+    expect_false(
+      "history_edit_projection" %in%
+        vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    )
+    expect_identical(captures, baseline)
+    expect_identical(only_record(store, partition), before)
+  })
+})
+
+for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
+  test_that(paste("edit failure settles at the", fault, "boundary"), {
+    fault_store <- R6::R6Class(
+      "EditFaultStore",
+      inherit = FileConversationStore,
+      public = list(
+        fail = FALSE,
+        attempts = 0L,
+        put = function(partition, record) {
+          self$attempts <- self$attempts + 1L
+          if (self$fail) {
+            stop("first put failed")
+          }
+          super$put(partition, record)
+        }
+      )
+    )
+    store <- fault_store$new(dir = withr::local_tempdir())
+    calls <- new.env(parent = emptyenv())
+    calls$provider <- 0L
+    client <- deterministic_chat("old", reply_for = function(prompt, seq) {
+      calls$provider <- calls$provider + 1L
+      "answer"
+    })
+    with_v2_chat(client, store, correlated_input = TRUE, {
+      owner <- resolve_history_owner(session, "chat")
+      owner$on_user_input("X")
+      session$setInputs(chat_user_input = "X")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      before <- only_record(store, partition)
+      frame <- v2_detach_record(owner$record)
+      attempts <- store$attempts
+      sender <- session$sendCustomMessage
+      session$sendCustomMessage <- function(type, message) {
+        if (
+          fault == "projection" &&
+            identical(message$action$type, "history_edit_projection")
+        ) {
+          stop("projection delivery failed")
+        }
+        sender(type, message)
+      }
+      store$fail <- fault == "put"
+      calls$restore <- 0L
+      owner$add_restore_callback(function(values) {
+        calls$restore <- calls$restore + 1L
+        if (fault == "restore") {
+          stop("restore failed")
+        }
+        if (fault == "clear") {
+          expect_error(owner$new_chat(), class = "shinychat_history_rejected")
+          expect_error(
+            owner$delete(owner$record@id),
+            class = "shinychat_history_rejected"
+          )
+          chat$clear()
+        }
+        unlockBinding("get_system_prompt", client)
+        client$get_system_prompt <- function() 42
+        lockBinding("get_system_prompt", client)
+      })
+      spy$messages <- list()
+      expect_warning(
+        session$setInputs(
+          chat_message_edit = list(
+            index = 0L,
+            content = "replacement",
+            requestId = "edit",
+            exchange_id = "n_0001"
+          )
+        ),
+        "Could not edit the saved message"
+      )
+      expect_identical(calls$provider, 1L)
+      restored <- fault %in% c("restore", "clear", "invalid prompt")
+      expect_identical(calls$restore, if (restored) 1L else 0L)
+      expect_identical(chat$last_input(), "X")
+      types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+      expect_identical(sum(types == "history_transition_complete"), 1L)
+      expect_false("history_transition_rejected" %in% types)
+      expect_false("input_received" %in% types)
+      expect_identical(
+        sum(types == "history_edit_projection"),
+        if (fault == "projection") 0L else 1L
+      )
+      after <- only_record(store, partition)
+      if (fault == "projection") {
+        expect_identical(store$attempts, attempts)
+        expect_identical(v2_detach_record(owner$record), frame)
+        expect_identical(after, before)
+      } else {
+        node <- owner$record@nodes$n_0002
+        expect_identical(owner$record@active_leaf, "n_0002")
+        expect_identical(node@status, "error")
+        expect_identical(node@error@message, "Message not sent.")
+        expect_identical(node@checkpoint, "invalid")
+        expect_true(node@not_sent)
+        expect_true("remove_loading" %in% types)
+        expect_true(any(vapply(
+          wire_actions(spy),
+          function(action) {
+            identical(action$type, "history_update") &&
+              isTRUE(action$active_read_only)
+          },
+          logical(1)
+        )))
+        expect_error(owner$on_user_input("blocked"), "Cannot continue")
+        # Only a throwing on_restore callback restricts the record (the
+        # `clear` callback raises when it clears the chat mid-restore); the
+        # other faults leave a selection-derived read-only not-sent position.
+        private <- owner$.__enclos_env__$private
+        expect_identical(
+          private$restriction,
+          if (fault %in% c("restore", "clear")) "app_restore_failed"
+        )
+        expect_true(private$selected_not_sent())
+        if (restored) {
+          expect_identical(store$attempts, attempts + 2L)
+          expect_identical(after$active_leaf, "n_0002")
+          expect_identical(after$nodes$n_0002$status, "error")
+          expect_identical(after$nodes$n_0001, before$nodes$n_0001)
+        } else {
+          expect_identical(store$attempts, attempts + 1L)
+          expect_identical(after, before)
+        }
+      }
+    })
+  })
+}
+
+test_that("an unpreservable outgoing descendant refuses edit before projection", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  calls <- new.env(parent = emptyenv())
+  calls$provider <- 0L
+  client <- deterministic_chat("old", reply_for = function(prompt, seq) {
+    calls$provider <- calls$provider + 1L
+    "answer"
+  })
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("X")
+    session$setInputs(chat_user_input = "X")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    record <- v2_open_exchange(owner$record)
+    record <- v2_set_state_entry(
+      record,
+      "n_0002",
+      new_v2_state_entry(
+        "shinychat:turns",
+        1L,
+        "delta",
+        list(list(class = "invalid"))
+      )
+    )
+    record@active_leaf <- "n_0001"
+    owner$record <- record
+    store$put(partition, v2_detach_record(record))
+    before <- only_record(store, partition)
+    client$set_turns(list())
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "replacement",
+          requestId = "edit",
+          exchange_id = "n_0001"
+        )
+      ),
+      "Could not edit the saved message"
+    )
+    expect_identical(calls$provider, 1L)
+    expect_identical(owner$record, record)
+    expect_identical(client$get_turns(), list())
+    expect_identical(only_record(store, partition), before)
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_false("history_edit_projection" %in% types)
+    expect_true("history_transition_rejected" %in% types)
+    expect_true("history_transition_complete" %in% types)
+    expect_error(owner$save_on_disconnect(), "Cannot replace a shared prefix")
+    owner$replace_client(client, sync = FALSE)
+  })
+})
+
+test_that("navigation preflights target state and restricts a failed app restore", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  calls <- 0L
+  client <- deterministic_chat("prompt", reply_for = function(prompt, seq) {
+    calls <<- calls + 1L
+    "answer"
+  })
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    for (i in 1:2) {
+      question <- c("X", "Y")[[i]]
+
+      owner$on_user_input(question)
+      session$setInputs(chat_user_input = question)
+      wait_for(session, function() identical(owner$record@response_count, i))
+    }
+    session$setInputs(
+      chat_message_edit = list(
+        index = 2L,
+        content = "replacement",
+        requestId = "edit"
+      )
+    )
+    wait_for(session, function() identical(owner$record@response_count, 3L))
+    healthy <- owner$record
+    broken <- v2_set_state_entry(
+      healthy,
+      "n_0002",
+      new_v2_state_entry("shinychat:values", 1L, "snapshot", list("bad"))
+    )
+    owner$record <- broken
+    before <- only_record(store, partition)
+    turns <- client$get_turns()
+    spy$messages <- list()
+    expect_error(
+      owner$navigate(2L, "prev", "bad"),
+      class = "shinychat_history_rejected"
+    )
+    expect_identical(owner$record, broken)
+    expect_identical(client$get_turns(), turns)
+    expect_identical(only_record(store, partition), before)
+    expect_length(wire_actions(spy), 0L)
+    expect_warning(
+      session$setInputs(
+        chat_message_navigate = list(
+          index = 2L,
+          direction = "prev",
+          requestId = "bad-wire"
+        )
+      ),
+      "Could not switch to the saved version"
+    )
+    rejection <- Filter(
+      function(x) identical(x$type, "history_transition_rejected"),
+      wire_actions(spy)
+    )[[1]]
+    expect_match(rejection$reason, "saved version cannot be shown")
+
+    for (entry in list(
+      new_v2_state_entry("wrong", 1L, "snapshot", "readable"),
+      new_v2_state_entry(
+        "shinychat:system_prompt",
+        88L,
+        "snapshot",
+        "readable"
+      ),
+      new_v2_state_entry("shinychat:system_prompt", 1L, "delta", "readable")
+    )) {
+      broken <- healthy
+      broken@nodes$n_0002@state[["shinychat:system_prompt"]] <- entry
+      owner$record <- broken
+      expect_error(
+        owner$navigate(2L, "prev", "invalid"),
+        class = "shinychat_history_rejected"
+      )
+      expect_identical(owner$record, broken)
+      expect_identical(only_record(store, partition), before)
+    }
+    owner$record <- healthy
+    owner$record@nodes$n_0001@checkpoint <- "invalid"
+    client$set_system_prompt("override")
+
+    expect_true(owner$navigate(2L, "prev", "metadata"))
+    expect_identical(client$get_system_prompt(), "override")
+
+    metadata <- Filter(
+      function(x) identical(x$type, "update_exchange_metadata"),
+      wire_actions(spy)
+    )[[1]]$data
+    expect_true(metadata[["0"]]$parent_editable)
+    expect_false(metadata[["2"]]$parent_editable)
+    expect_error(owner$edit(2L, "stale", "stale"), "^parent$")
+    spy$messages <- list()
+    expect_true(owner$navigate(2L, "next", "return"))
+    metadata <- Filter(
+      function(x) identical(x$type, "update_exchange_metadata"),
+      wire_actions(spy)
+    )[[1]]$data
+    expect_identical(metadata[["2"]]$exchange_id, "n_0003")
+    expect_false(metadata[["2"]]$parent_editable)
+    spy$messages <- list()
+    owner$add_restore_callback(function(values) stop("restore broke"))
+    expect_error(owner$navigate(2L, "prev", "restore"), "restore broke")
+    expect_identical(owner$record@active_leaf, "n_0002")
+    expect_identical(only_record(store, partition)$active_leaf, "n_0002")
+    updates <- Filter(
+      function(x) identical(x$type, "history_update"),
+      wire_actions(spy)
+    )
+    expect_true(updates[[1]]$active_read_only)
+    actions <- wire_actions(spy)
+    messages <- Filter(function(x) identical(x$type, "message"), actions)
+    expect_identical(
+      vapply(messages, function(x) x$message$segments[[1]]$content, ""),
+      c("X", "answer", "Y", "answer")
+    )
+    expect_length(Filter(function(x) identical(x$type, "clear"), actions), 1L)
+    expect_error(owner$on_user_input("blocked"), "Cannot continue")
+    expect_identical(calls, 3L)
+  })
+})
+
+for (write in c(
+  "save",
+  "disconnect",
+  "outgoing",
+  "switch",
+  "failed prompt pin"
+)) {
+  test_that(paste("selected parent preserves descendant context on", write), {
+    store <- FileConversationStore$new(dir = withr::local_tempdir())
+    client <- deterministic_chat("old prompt")
+    with_v2_chat(client, store, correlated_input = TRUE, {
+      owner <- resolve_history_owner(session, "chat")
+      for (i in 1:2) {
+        question <- c("X", "Y")[[i]]
+        owner$on_user_input(question)
+        session$setInputs(chat_user_input = question)
+        wait_for(session, function() identical(owner$record@response_count, i))
+      }
+      session$setInputs(
+        chat_message_edit = list(
+          index = 2L,
+          content = "Y prime",
+          requestId = "edit"
+        )
+      )
+      wait_for(session, function() identical(owner$record@response_count, 3L))
+      record <- owner$record
+      turns_key <- "shinychat:turns"
+      parent <- "n_0002"
+      snapshot <- "n_0004"
+      absent <- "n_0005"
+      delta <- "n_0006"
+      # Non-checkpoint descendants remain stored, but are not browse targets.
+      record <- v2_open_exchange(record, parent_id = parent)
+      record <- v2_set_state_entry(
+        record,
+        snapshot,
+        new_v2_state_entry(
+          turns_key,
+          1L,
+          "snapshot",
+          v2_resolve_turns(record, parent)
+        )
+      )
+      record <- v2_open_exchange(record, parent_id = parent)
+      record@nodes[[absent]]@status <- "error"
+      record <- v2_open_exchange(record, parent_id = absent)
+      suffix <- tail(v2_resolve_turns(record, "n_0003"), 1L)
+      record <- v2_set_state_entry(
+        record,
+        delta,
+        new_v2_state_entry(
+          turns_key,
+          1L,
+          "delta",
+          suffix
+        )
+      )
+      owner$record <- v2_set_active_leaf(record, "n_0003")
+      client$set_system_prompt("unattached prompt")
+      owner$replace_client(client, sync = FALSE)
+      expect_true(owner$navigate(2L, "prev", "select parent"))
+      before <- only_record(store, partition)
+      parsed <- v2_record_from_list(before)
+      expect_identical(parsed@active_leaf, parent)
+      expect_identical(v2_resolve_system_prompt(parsed, "n_0003"), "old prompt")
+      context <- function(record, id) {
+        list(v2_resolve_turns(record, id), v2_resolve_system_prompt(record, id))
+      }
+      protected <- c(snapshot, absent, delta, "n_0003")
+      expected <- lapply(protected, function(id) context(parsed, id))
+      other_id <- NULL
+      if (write == "switch") {
+        other <- parsed
+        other@id <- new_v2_record(title = "Other")@id
+        other_id <- other@id
+        store$put(partition, v2_detach_record(other))
+      }
+      client$set_turns(list())
+      client$set_system_prompt("changed prompt")
+      if (write == "failed prompt pin") {
+        old_record <- owner$record
+        with_mocked_bindings(
+          expect_error(owner$save(), "prompt pin refused"),
+          v2_pin_prompt_dependents = function(...) stop("prompt pin refused")
+        )
+        expect_identical(owner$record, old_record)
+        expect_identical(only_record(store, partition), before)
+        client$set_system_prompt("old prompt")
+        client$set_turns(lapply(v2_resolve_turns(parsed), function(turn) {
+          ellmer::contents_replay(ellmer_record_from_json(turn))
+        }))
+      } else {
+        expect_true(switch(
+          write,
+          save = owner$save(),
+          disconnect = owner$save_on_disconnect(),
+          outgoing = owner$navigate(2L, "next", "leave parent"),
+          switch = {
+            owner$switch_to(other_id)
+            session$flushReact()
+            identical(owner$conversation_id(), other_id)
+          }
+        ))
+        after <- v2_record_from_list(store$get(partition, parsed@id))
+        expect_identical(context(after, parent), list(list(), "changed prompt"))
+        expect_identical(
+          lapply(protected, function(id) context(after, id)),
+          expected
+        )
+        if (write == "switch") {
+          owner$switch_to(parsed@id)
+          session$flushReact()
+          store$delete(partition, other_id)
+        }
+        if (write != "outgoing") {
+          expect_true(owner$navigate(2L, "next", "select leaf"))
+        }
+        client$set_system_prompt("ordinary leaf save")
+        expect_true(owner$save())
+        saved <- v2_record_from_list(only_record(store, partition))
+        expect_identical(v2_resolve_system_prompt(saved), "ordinary leaf save")
+      }
+    })
+  })
+}
+
+test_that("wire edits validate and deduplicate request IDs before preflight", {
+  store <- LoggingStore$new()
+  calls <- 0L
+  client <- deterministic_chat("prompt", reply_for = function(prompt, seq) {
+    calls <<- calls + 1L
+    "answer"
+  })
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("original")
+    session$setInputs(chat_user_input = "original")
+    wait_for(session, function() owner$record@response_count == 1L)
+    edit <- function(request, content) {
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = content,
+          requestId = request
+        )
+      )
+    }
+    spy$messages <- list()
+    writes <- length(store$puts)
+    for (request in list(NULL, "", " \t", NA_character_, c("a", "b"))) {
+      edit(request, "invalid")
+      session$setInputs(
+        chat_message_navigate = list(
+          index = 0L,
+          direction = "prev",
+          requestId = request
+        )
+      )
+    }
+    expect_length(store$puts, writes)
+    expect_length(wire_actions(spy), 0L)
+    expect_identical(calls, 1L)
+
+    edit("A", "first replacement")
+    wait_for(session, function() owner$record@response_count == 2L)
+    edit("B", "second replacement")
+    wait_for(session, function() owner$record@response_count == 3L)
+    before <- owner$record
+    writes <- length(store$puts)
+    spy$messages <- list()
+    edit("A", "first replacement")
+    expect_identical(owner$record, before)
+    expect_length(store$puts, writes)
+    expect_identical(calls, 3L)
+    expect_false(
+      "history_edit_projection" %in%
+        vapply(
+          wire_actions(spy),
+          function(action) action$type,
+          ""
+        )
+    )
+  })
+})
+
+for (kickoff_fails in c(FALSE, TRUE)) {
+  test_that(
+    paste(
+      "accepted edit survives metadata failure; kickoff fails:",
+      kickoff_fails
+    ),
+    {
+      store <- LoggingStore$new()
+      client <- deterministic_chat("prompt")
+      with_v2_chat(client, store, correlated_input = TRUE, {
+        owner <- resolve_history_owner(session, "chat")
+        owner$on_user_input("original")
+        session$setInputs(chat_user_input = "original")
+        wait_for(session, function() owner$record@response_count == 1L)
+        if (kickoff_fails) {
+          owner$set_response_starter(
+            function(...) stop("kickoff failed"),
+            function() FALSE,
+            function(...) NULL
+          )
+        }
+        send <- send_chat_action
+        failed <- FALSE
+        with_mocked_bindings(
+          if (kickoff_fails) {
+            expect_error(
+              owner$edit(0L, "replacement", "edit"),
+              "kickoff failed"
+            )
+          } else {
+            expect_warning(
+              expect_true(owner$edit(0L, "replacement", "edit")),
+              "Could not update saved message metadata"
+            )
+          },
+          send_chat_action = function(id, action, ...) {
+            if (!failed && identical(action$type, "update_exchange_metadata")) {
+              failed <<- TRUE
+              stop("metadata send failed")
+            }
+            send(id, action, ...)
+          }
+        )
+        expect_true(failed)
+        if (kickoff_fails) {
+          expect_identical(
+            owner$record@nodes[[owner$record@active_leaf]]@status,
+            "error"
+          )
+        } else {
+          wait_for(session, function() owner$record@response_count == 2L)
+        }
+        expect_no_error(owner$new_chat())
+      })
+    }
+  )
+}
+
+test_that("root admission does not acknowledge an unpreservable turn delta", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat("prompt")
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("original")
+    session$setInputs(chat_user_input = "original")
+    wait_for(session, function() owner$record@response_count == 1L)
+    healthy <- owner$record
+    record <- healthy
+    root <- v2_root_id(record)
+    record <- v2_set_state_entry(
+      record,
+      record@active_leaf,
+      new_v2_state_entry("shinychat:turns", 1L, "delta", list(list(bad = TRUE)))
+    )
+    record@active_leaf <- root
+    owner$record <- record
+    writes <- length(store$puts)
+    accepted <- FALSE
+    expect_error(
+      owner$on_user_input("replacement", on_commit = function() {
+        accepted <<- TRUE
+      }),
+      class = "shinychat_history_preservation_failed"
+    )
+    expect_false(accepted)
+    expect_length(store$puts, writes)
+    expect_identical(owner$record, record)
+    owner$record <- healthy
+  })
+})
+
+test_that("refused prompt recapture leaves absence for a fresh client", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat(system_prompt = NULL)
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("original")
+    session$setInputs(chat_user_input = "original")
+    wait_for(session, function() owner$record@response_count == 1L)
+    saved <- only_record(store, partition)
+    record <- owner$record
+    record@active_leaf <- v2_root_id(record)
+    owner$record <- record
+    client$set_system_prompt("recaptured")
+    writes <- length(store$puts)
+    expect_error(
+      owner$save_on_disconnect(),
+      class = "shinychat_history_preservation_failed"
+    )
+    expect_length(store$puts, writes)
+    expect_identical(only_record(store, partition), saved)
+    owner$replace_client(client, sync = FALSE)
+  })
+  saved <- store$puts[[2L]]
+  fresh <- deterministic_chat("fresh default")
+  with_v2_chat(fresh, store, restore_id = saved$id, {
+    expect_identical(fresh$get_system_prompt(), "fresh default")
+  })
+})

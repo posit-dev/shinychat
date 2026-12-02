@@ -114,16 +114,11 @@ test_that("upload-mode input payloads are admitted and record only the text", {
   expect_identical(v2_input_text("plain"), "plain")
   expect_identical(v2_input_text(list("with text")), "with text")
   expect_identical(v2_input_text(list()), "")
-  expect_warning(
-    text <- v2_input_text(list("see file", ellmer::ContentText("attached"))),
-    "attachments are not captured"
+  expect_identical(
+    v2_input_text(list("see file", ellmer::ContentText("attached"))),
+    "see file"
   )
-  expect_identical(text, "see file")
-  # File-only submission: no leading text string.
-  expect_warning(
-    expect_identical(v2_input_text(list(ellmer::ContentText("f"))), ""),
-    "attachments"
-  )
+  expect_identical(v2_input_text(list(ellmer::ContentText("f"))), "")
   expect_error(v2_input_text(1L), class = "shinychat_error_invalid_input")
 })
 
@@ -514,10 +509,6 @@ test_that("native capture restores display and ellmer context from a fresh file 
   )
 })
 
-wire_actions <- function(spy) {
-  lapply(spy$messages, function(message) message$message$action)
-}
-
 test_that("a failed pre-commit capture does not publish correlated user input", {
   client <- deterministic_chat()
   store <- LoggingStore$new()
@@ -845,6 +836,7 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
       tail(metadata, 1L)[[1]]$data[["0"]],
       list(
         status = "ok",
+        exchange_id = "n_0001",
         parent_editable = FALSE,
         retryable = FALSE,
         error_message = NULL
@@ -1403,6 +1395,14 @@ test_that("restore failure keeps the model and file and refuses correlated input
     owner$restore(record$id)
     expect_error(owner$on_user_input("early"), "before app values are restored")
     expect_warning(session$flushReact(), "on_restore")
+    expect_true(any(vapply(
+      wire_actions(spy),
+      function(action) {
+        identical(action$type, "history_update") &&
+          isTRUE(action$active_read_only)
+      },
+      logical(1)
+    )))
     expect_false(later_called)
     expect_identical(observed, "sales")
     expect_match(
@@ -1418,7 +1418,7 @@ test_that("restore failure keeps the model and file and refuses correlated input
     expect_warning(
       owner$admit_wire_input(
         list(client_message_id = "blocked"),
-        function() "blocked"
+        function(attachments) "blocked"
       ),
       "Could not send message"
     )
@@ -1506,5 +1506,156 @@ test_that("a failed later admission capture warns and still settles", {
     wait_for(session, function() length(store$puts) >= 6L)
     expect_identical(store$puts[[6]]$nodes$n_0002$checkpoint, "valid")
     expect_identical(captures, 4L)
+  })
+})
+
+
+test_that("wire admission round-trips filtered attachments", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    attachment <- list(
+      mime = "text/plain",
+      data_url = "data:text/plain;base64,YQ==",
+      name = "a.txt",
+      size = 1L
+    )
+    invalid <- attachment
+    invalid$mime <- "text/markdown"
+    expect_warning(
+      expect_null(owner$admit_wire_input(
+        list(client_message_id = "invalid", attachments = list(invalid)),
+        function(attachments) "see file"
+      )),
+      "Could not send message"
+    )
+    expect_length(store$list(partition), 0L)
+    owner$admit_wire_input(
+      list(
+        client_message_id = "file",
+        attachments = list(c(attachment, list(unknown = TRUE)))
+      ),
+      function(attachments) "see file"
+    )
+    record <- v2_record_from_list(store$get(partition, owner$record@id))
+    expect_identical(record@nodes$n_0001@input@attachments, list(attachment))
+  })
+})
+
+test_that("post-staging refusal conditions do not reject held edits", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_v2_chat(client, store, correlated_input = TRUE, {
+    owner <- resolve_history_owner(session, "chat")
+    session$flushReact()
+    owner$on_user_input("original")
+    owner$on_response(owner$bind_stream(client))
+    owner$set_response_starter(
+      function(input) v2_reject_transition("target"),
+      function() FALSE,
+      function(input) NULL
+    )
+    spy$messages <- list()
+    expect_warning(
+      v2_run_history_transition(
+        "chat",
+        session,
+        list(requestId = "edit"),
+        function(request_id) owner$edit(0L, "replacement", request_id)
+      ),
+      "Could not edit the saved message"
+    )
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_true("history_edit_projection" %in% types)
+    expect_false("history_transition_rejected" %in% types)
+    expect_identical(tail(types, 1), "history_transition_complete")
+  })
+})
+
+test_that("edit requests before admission are refused and completed", {
+  store <- LoggingStore$new()
+  with_v2_chat(deterministic_chat(), store, correlated_input = TRUE, {
+    session$flushReact()
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "replacement",
+          requestId = "early"
+        )
+      ),
+      "Could not edit the saved message"
+    )
+    expect_identical(
+      wire_actions(spy),
+      list(
+        list(
+          type = "history_transition_rejected",
+          requestId = "early",
+          reason = "This message cannot be resubmitted right now. Please try again."
+        ),
+        list(type = "history_transition_complete", requestId = "early")
+      )
+    )
+    expect_length(store$puts, 0L)
+  })
+})
+
+test_that("native and correlated wire decoding persist the same attachments", {
+  attachment <- list(
+    mime = "text/plain",
+    data_url = "data:text/plain;base64,YQ==",
+    name = "file.txt",
+    size = 1L
+  )
+  for (correlated in c(FALSE, TRUE)) {
+    store <- LoggingStore$new()
+    client <- deterministic_chat(reply_for = function(prompt, seq) prompt[[1]])
+    with_v2_chat(client, store, correlated_input = correlated, {
+      value <- user_input_contents(
+        list(
+          text = "original",
+          attachments = list(attachment),
+          client_message_id = "file"
+        ),
+        session,
+        "chat_user_input"
+      )
+      expect_s3_class(value[[2]], "ellmer::ContentDocument")
+      session$setInputs(chat_user_input = value)
+      wait_for(session, function() length(store$puts) == 2L)
+      expect_identical(
+        store$puts[[1]]$nodes$n_0001$input$attachments,
+        list(attachment)
+      )
+    })
+  }
+})
+
+test_that("terminal app settlement blocks destructive transitions", {
+  store <- LoggingStore$new()
+  with_v2_chat(deterministic_chat(), store, {
+    owner <- resolve_history_owner(session, "chat")
+    chat$history$on_save(function(values) list(dataset = "sales"))
+    owner$on_user_input("/candidate", source = "slash")
+    id <- owner$record@id
+    owner$dispatch_slash(function() {
+      chat$append("candidate response")
+      list()
+    })
+    expect_error(owner$delete(id), class = "shinychat_history_rejected")
+    expect_error(
+      owner$switch_to("another"),
+      class = "shinychat_history_rejected"
+    )
+    expect_error(owner$new_chat(), class = "shinychat_history_rejected")
+    expect_error(owner$navigate(0L, "prev", "browse"), "^unavailable$")
+    expect_error(owner$edit(0L, "replacement", "edit"), "^unavailable$")
+
+    session$flushReact()
+    expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
+    owner$new_chat()
+    expect_null(owner$record)
   })
 })

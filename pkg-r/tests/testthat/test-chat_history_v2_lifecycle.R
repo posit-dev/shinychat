@@ -1,0 +1,289 @@
+test_that("switching captures only the model and restore dispatches saved values", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  saved <- list()
+  state <- new.env()
+  state$value <- "saved A"
+
+  with_v2_chat(
+    client,
+    store,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      chat$history$on_restore(function(values) state$restored <- values)
+      session$setInputs(chat_user_input = "A")
+      wait_for(session, function() length(saved) >= 2L)
+      a <- chat$history$conversation_id()
+      expect_identical(chat$history$title(), "A")
+      a_turns <- client$get_turns()
+      owner$new_chat()
+      expect_null(chat$history$conversation_id())
+      expect_null(chat$history$title())
+      expect_length(client$get_turns(), 0L)
+      expect_null(owner$record)
+
+      state$value <- "saved B"
+      session$setInputs(chat_user_input = "B")
+      wait_for(session, function() length(saved) == 4L)
+      b <- chat$history$conversation_id()
+      b_turns <- client$get_turns()
+      owner$switch_to(a)
+      session$flushReact()
+      expect_identical(chat$history$conversation_id(), a)
+      expect_identical(client$get_turns(), a_turns)
+      expect_identical(state$restored, list(value = "saved A"))
+
+      client$set_system_prompt("Live A prompt")
+      state$value <- "unsaved A"
+      before <- store$puts
+      expect_error(owner$switch_to("missing"), "not found")
+      expect_identical(store$puts, before)
+      expect_identical(chat$history$conversation_id(), a)
+      owner$switch_to(b)
+      session$flushReact()
+      expect_identical(client$get_turns(), b_turns)
+      expect_identical(state$restored, list(value = "saved B"))
+      owner$switch_to(a)
+      session$flushReact()
+      expect_identical(client$get_system_prompt(), "Live A prompt")
+      expect_identical(state$restored, list(value = "saved A"))
+      expect_length(saved, 4L)
+
+      owner$delete(b)
+      expect_identical(chat$history$conversation_id(), a)
+      expect_null(store$get(partition, b))
+      owner$delete(a)
+      expect_null(chat$history$conversation_id())
+      expect_length(client$get_turns(), 0L)
+      expect_null(store$get(partition, a))
+    },
+    on_save = function(values) {
+      saved[[length(saved) + 1L]] <<- state$value
+      list(value = state$value)
+    }
+  )
+})
+
+test_that("generated titles and rename only change metadata", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  saves <- 0L
+  with_v2_chat(
+    client,
+    store,
+    {
+      session$setInputs(chat_user_input = "first")
+      wait_for(session, function() {
+        identical(chat$history$title(), "Custom title")
+      })
+      owner <- resolve_history_owner(session, "chat")
+      id <- chat$history$conversation_id()
+      record <- store$get(partition, id)
+      previous <- store$puts[[length(store$puts) - 1L]]
+      expect_identical(record$nodes, previous$nodes)
+      expect_identical(record$response_count, previous$response_count)
+      expect_identical(saves, 2L)
+      owner$rename(id, "  New   title  ")
+      expect_identical(chat$history$title(), "New title")
+      renamed <- store$get(partition, id)
+      expect_identical(renamed$nodes, record$nodes)
+      expect_identical(renamed$title_source, "user")
+      expect_identical(saves, 2L)
+    },
+    title = function(turns) "Custom title",
+    on_save = function(values) {
+      saves <<- saves + 1L
+      list()
+    }
+  )
+})
+
+test_that("auto titling uses a cloned model and the stream is stamped before work", {
+  store <- LoggingStore$new()
+  state <- new.env()
+  titled_client <- R6::R6Class(
+    inherit = DeterministicChat,
+    public = list(chat_async = function(excerpt) {
+      state$title_prompt <- self$get_system_prompt()
+      state$excerpt <- excerpt
+      promises::promise_resolve("  Auto   title  ")
+    })
+  )
+  client <- titled_client$new("Live prompt", reply_for = function(prompt, seq) {
+    state$provider_id <- state$stamped_id
+    "reply"
+  })
+  with_mocked_bindings(
+    with_v2_chat(
+      client,
+      store,
+      {
+        session$setInputs(chat_user_input = "question")
+        wait_for(session, function() {
+          identical(chat$history$title(), "Auto title")
+        })
+        expect_identical(state$provider_id, chat$history$conversation_id())
+        expect_identical(state$title_prompt, TITLE_SYSTEM_PROMPT)
+        expect_identical(state$excerpt, "user: question\n\nassistant: reply")
+        expect_identical(client$get_system_prompt(), "Live prompt")
+        expect_length(client$get_turns(), 2L)
+      },
+      title = "auto"
+    ),
+    set_client_conversation_id = function(client, id) {
+      state$stamped_id <- id
+    }
+  )
+})
+
+test_that("rename does not settle a pending response or capture app values", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  state <- new.env()
+  state$saves <- 0L
+  with_v2_chat(
+    client,
+    store,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      owner$on_user_input("pending")
+      id <- chat$history$conversation_id()
+      pending <- store$get(partition, id)
+      saves <- state$saves
+      owner$rename(id, "Named while pending")
+      renamed <- store$get(partition, id)
+      expect_identical(renamed$nodes, pending$nodes)
+      expect_identical(renamed$response_count, 0L)
+      expect_identical(state$saves, saves)
+      session$setInputs(chat_user_input = "pending")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      expect_identical(chat$history$title(), "Named while pending")
+    },
+    correlated_input = TRUE,
+    on_save = function(values) {
+      state$saves <- state$saves + 1L
+      values
+    }
+  )
+})
+
+
+test_that("New chat retains the saved record when outgoing model capture fails", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_v2_chat(client, store, {
+    session$setInputs(chat_user_input = "saved question")
+    owner <- resolve_history_owner(session, "chat")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    before <- store$puts
+    with_mocked_bindings(
+      expect_warning(owner$new_chat(), "before New chat"),
+      get_turns_recorded = function(client) stop("Model getter failed")
+    )
+    expect_identical(store$puts, before)
+    expect_null(owner$record)
+    expect_length(client$get_turns(), 0L)
+  })
+})
+
+test_that("busy New chat emits its fixed refusal and completes the request", {
+  store <- LoggingStore$new()
+  with_v2_chat(
+    deterministic_chat(),
+    store,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      owner$on_user_input("pending")
+      id <- owner$conversation_id()
+      spy$messages <- list()
+      expect_warning(
+        session$setInputs(chat_history_new = list(requestId = "new")),
+        "Could not start a new chat"
+      )
+      actions <- wire_actions(spy)
+      expect_identical(
+        actions[[1L]],
+        list(
+          type = "history_transition_rejected",
+          requestId = "new",
+          reason = "This conversation action is unavailable right now. Please try again."
+        )
+      )
+      expect_identical(
+        tail(actions, 1L)[[1L]],
+        list(
+          type = "history_transition_complete",
+          requestId = "new"
+        )
+      )
+      expect_identical(owner$conversation_id(), id)
+      session$setInputs(chat_user_input = "pending")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+    },
+    correlated_input = TRUE
+  )
+})
+
+test_that("an empty generated title is not retried on subsequent responses", {
+  calls <- 0L
+  with_v2_chat(
+    deterministic_chat(),
+    LoggingStore$new(),
+    {
+      owner <- resolve_history_owner(session, "chat")
+      for (i in 1:2) {
+        session$setInputs(chat_user_input = paste("question", i))
+        wait_for(session, function() identical(owner$record@response_count, i))
+      }
+      expect_identical(calls, 1L)
+      expect_identical(chat$history$title(), "question 1")
+    },
+    title = function(turns) {
+      calls <<- calls + 1L
+      NULL
+    }
+  )
+})
+
+test_that("discarding a cancelled draft clears reactive history identity", {
+  with_v2_chat(deterministic_chat(), LoggingStore$new(), {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("draft")
+    expect_identical(chat$history$conversation_id(), owner$record@id)
+    expect_identical(chat$history$title(), "draft")
+    owner$cancel_stream()
+    owner$reset_cancelled_stream()
+    expect_null(chat$history$conversation_id())
+    expect_null(chat$history$title())
+  })
+})
+
+test_that("wire input waits for the initial browser history decision", {
+  store <- LoggingStore$new()
+  with_v2_chat(
+    deterministic_chat(),
+    store,
+    correlated_input = TRUE,
+    restore_mode = "browser",
+    {
+      owner <- resolve_history_owner(session, "chat")
+      expect_warning(
+        expect_null(owner$admit_wire_input(
+          list(client_message_id = "early"),
+          function(files) "early"
+        )),
+        "Could not send message"
+      )
+      expect_null(owner$record)
+      expect_length(store$puts, 0L)
+      session$setInputs(chat_history_current_id = "")
+      owner$on_user_input("after decision", source = "slash")
+      owner$dispatch_slash(function() {
+        chat$append("answer")
+        list()
+      })
+      session$flushReact()
+      expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
+    }
+  )
+})

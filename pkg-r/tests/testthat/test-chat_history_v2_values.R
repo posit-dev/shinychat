@@ -77,6 +77,35 @@ test_that("recapturing a parent pins inherited values, including the default", {
   }
 })
 
+test_that("recapturing a parent never pins values into a not-sent child", {
+  record <- v2_sparse_values_entry(
+    new_v2_record("branches"),
+    "n_0000",
+    list(dataset = "west")
+  )
+  record <- v2_open_exchange(record)
+  ordinary <- record@active_leaf
+  input <- new_v2_stored_message(
+    "user",
+    list(list(content = "again", content_type = "markdown"))
+  )
+  record <- v2_open_exchange(record, input, "n_0000")
+  failed <- record@active_leaf
+  record <- v2_finish_exchange(record, failed, "error", "Message not sent.")
+  record@nodes[[failed]]@checkpoint <- "invalid"
+  record@nodes[[failed]]@not_sent <- TRUE
+  recaptured <- v2_sparse_values_entry(record, "n_0000", list(dataset = "east"))
+  expect_identical(recaptured@nodes[[failed]], record@nodes[[failed]])
+  expect_identical(
+    v2_resolve_values(recaptured, failed),
+    list(dataset = "east")
+  )
+  expect_identical(
+    v2_resolve_values(recaptured, ordinary),
+    list(dataset = "west")
+  )
+})
+
 test_that("canonical values detach supported R data and reject unsafe members", {
   expect_identical(
     v2_canonical_values(list(day = as.Date("2025-01-01"))),
@@ -189,7 +218,7 @@ test_that("automatic capture failures keep the previous snapshot and invalidate 
 
 test_that("explicit save pins children and disconnect captures only the model", {
   store <- LoggingStore$new()
-  client <- deterministic_chat()
+  client <- deterministic_chat("original prompt")
   with_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
     calls <- 0L
@@ -209,6 +238,7 @@ test_that("explicit save pins children and disconnect captures only the model", 
     expect_identical(v2_resolve_values(saved), list(call = 3L))
     expect_identical(v2_resolve_values(saved, child), list(call = 2L))
     expect_identical(v2_resolve_system_prompt(saved), "explicit prompt")
+    expect_identical(v2_resolve_system_prompt(saved, child), "original prompt")
     client$set_system_prompt("disconnect prompt")
     expect_true(owner$save_on_disconnect())
     expect_identical(calls, 3L)
@@ -312,7 +342,7 @@ for (checkpoint in c("candidate", "valid")) {
           expect_warning(
             owner$admit_wire_input(
               list(client_message_id = "blocked"),
-              function() "blocked"
+              function(attachments) "blocked"
             ),
             "Could not send message"
           )

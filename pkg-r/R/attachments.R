@@ -255,10 +255,8 @@ user_input_contents <- function(value, session = NULL, name = NULL) {
   chat_id <- sub("_user_input$", "", input_id)
   owner <- resolve_history_owner(session, chat_id)
   attachments <- NULL
-  decode <- function() {
+  decode <- function(attachments) {
     text <- value[["text"]] %||% ""
-    attachments <<- filter_wire_attachments(value[["attachments"]])
-    validate_attachments(attachments)
     contents <- contents_from_attachments(attachments)
     if (nzchar(text)) {
       contents <- c(list(text), contents)
@@ -268,11 +266,12 @@ user_input_contents <- function(value, session = NULL, name = NULL) {
 
   if (inherits(owner, "HistoryOwnerV2") && owner$correlated_input) {
     # Refusal reaches Shiny as NULL, so the native submit observer does not run.
-    contents <- owner$admit_wire_input(value, function() {
+    contents <- owner$admit_wire_input(value, function(files) {
       if (!rlang::is_string(value[["text"]] %||% "")) {
         rlang::abort("Invalid chat input text.")
       }
-      contents <- decode()
+      attachments <<- files
+      contents <- decode(files)
       if (!length(contents)) {
         rlang::abort("Empty chat input.")
       }
@@ -285,7 +284,9 @@ user_input_contents <- function(value, session = NULL, name = NULL) {
     if (is.null(value) || is.character(value)) {
       return(value)
     }
-    contents <- decode()
+    attachments <- filter_wire_attachments(value[["attachments"]])
+    validate_attachments(attachments)
+    contents <- decode(attachments)
   }
   if (!is.null(session) && !is.null(name)) {
     set_session_chat_bookmark_info(

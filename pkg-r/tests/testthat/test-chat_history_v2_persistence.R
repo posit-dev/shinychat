@@ -144,3 +144,186 @@ test_that("v2 file serialization and rename failures leave the saved file intact
     saved
   )
 })
+
+test_that("prompt recapture pins inheritance across a turn snapshot", {
+  record <- v2_open_exchange(new_v2_record("Saved"))
+  root <- v2_root_id(record)
+  child <- record@active_leaf
+  record <- v2_set_state_entry(
+    record,
+    root,
+    new_v2_state_entry(
+      "shinychat:system_prompt",
+      1L,
+      "snapshot",
+      "old"
+    )
+  )
+  record <- v2_set_state_entry(
+    record,
+    child,
+    new_v2_state_entry(
+      "shinychat:turns",
+      1L,
+      "snapshot",
+      list()
+    )
+  )
+
+  pinned <- v2_pin_prompt_dependents(record, root, "new")
+  pinned <- v2_set_state_entry(
+    pinned,
+    root,
+    new_v2_state_entry(
+      "shinychat:system_prompt",
+      1L,
+      "snapshot",
+      "new"
+    )
+  )
+  expect_identical(v2_resolve_system_prompt(pinned, child), "old")
+  expect_identical(v2_resolve_system_prompt(pinned, root), "new")
+})
+
+test_that("prompt recapture preserves an inherited absent prompt", {
+  record <- v2_open_exchange(new_v2_record("Saved"))
+  root <- v2_root_id(record)
+  child <- record@active_leaf
+  expect_null(v2_resolve_system_prompt(record, child))
+
+  expect_error(
+    v2_pin_prompt_dependents(record, root, "new"),
+    class = "shinychat_history_preservation_failed"
+  )
+})
+
+test_that("turn recapture preserves a child delta against its old prefix", {
+  turn <- function(text) {
+    ellmer::contents_record(ellmer::UserTurn(
+      contents = list(ellmer::ContentText(text = text))
+    ))
+  }
+  old <- list(turn("old prefix"))
+  new <- list(turn("new prefix"))
+  suffix <- list(turn("child"))
+  record <- v2_open_exchange(new_v2_record("Saved"))
+  root <- v2_root_id(record)
+  child <- record@active_leaf
+  record <- v2_set_state_entry(
+    record,
+    root,
+    new_v2_state_entry(
+      "shinychat:turns",
+      1L,
+      "snapshot",
+      old
+    )
+  )
+  record <- v2_set_state_entry(
+    record,
+    child,
+    new_v2_state_entry(
+      "shinychat:turns",
+      1L,
+      "delta",
+      suffix
+    )
+  )
+
+  pinned <- v2_pin_turn_dependents(record, root, new)
+  pinned <- v2_set_state_entry(
+    pinned,
+    root,
+    new_v2_state_entry(
+      "shinychat:turns",
+      1L,
+      "snapshot",
+      new
+    )
+  )
+  expect_identical(v2_resolve_turns(pinned, child), c(old, suffix))
+  expect_identical(v2_resolve_turns(pinned, root), new)
+})
+
+
+test_that("recapture rejects an omitted reverse child link", {
+  record <- v2_open_exchange(new_v2_record("Saved"))
+  root <- v2_root_id(record)
+  record@nodes[[root]]@children <- character()
+  expect_error(
+    v2_pin_turn_dependents(record, root, list()),
+    class = "shinychat_history_preservation_failed"
+  )
+})
+
+# A root with an ordinary child and a not-sent sibling that inherits.
+not_sent_siblings <- function() {
+  record <- new_v2_record("Saved")
+  root <- v2_root_id(record)
+  record <- v2_open_exchange(record)
+  ordinary <- record@active_leaf
+  record <- v2_finish_exchange(record, ordinary, "ok")
+  input <- new_v2_stored_message(
+    "user",
+    list(list(content = "again", content_type = "markdown"))
+  )
+  record <- v2_open_exchange(record, input, root)
+  failed <- record@active_leaf
+  record <- v2_finish_exchange(record, failed, "error", "Message not sent.")
+  record@nodes[[failed]]@checkpoint <- "invalid"
+  record@nodes[[failed]]@not_sent <- TRUE
+  expect_true(v2_node_not_sent(record@nodes[[failed]]))
+  list(record = record, root = root, ordinary = ordinary, failed = failed)
+}
+
+test_that("recapture never pins a prompt into a not-sent child", {
+  fixture <- not_sent_siblings()
+  record <- v2_set_state_entry(
+    fixture$record,
+    fixture$root,
+    new_v2_state_entry("shinychat:system_prompt", 1L, "snapshot", "old")
+  )
+  pinned <- v2_pin_prompt_dependents(record, fixture$root, "new")
+  expect_identical(
+    pinned@nodes[[fixture$failed]],
+    record@nodes[[fixture$failed]]
+  )
+  expect_identical(v2_resolve_system_prompt(pinned, fixture$ordinary), "old")
+})
+
+test_that("recapture never pins turns into a not-sent child", {
+  turn <- function(text) {
+    ellmer::contents_record(ellmer::UserTurn(
+      contents = list(ellmer::ContentText(text = text))
+    ))
+  }
+  old <- list(turn("old prefix"))
+  new <- list(turn("new prefix"))
+  fixture <- not_sent_siblings()
+  record <- v2_set_state_entry(
+    fixture$record,
+    fixture$root,
+    new_v2_state_entry("shinychat:turns", 1L, "snapshot", old)
+  )
+  pinned <- v2_pin_turn_dependents(record, fixture$root, new)
+  expect_identical(
+    pinned@nodes[[fixture$failed]],
+    record@nodes[[fixture$failed]]
+  )
+  expect_identical(
+    v2_resolve_turns(
+      v2_set_state_entry(
+        pinned,
+        fixture$root,
+        new_v2_state_entry("shinychat:turns", 1L, "snapshot", new)
+      ),
+      fixture$failed
+    ),
+    new
+  )
+  # Ordinary checkpoint descendants are still pinned to their old prefix.
+  expect_identical(
+    pinned@nodes[[fixture$ordinary]]@state[["shinychat:turns"]]@data,
+    old
+  )
+})

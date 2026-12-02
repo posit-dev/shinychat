@@ -308,6 +308,19 @@ v2_path_node_ids <- function(record, node_id = NULL) {
   path
 }
 
+v2_set_active_leaf <- function(record, node_id) {
+  path <- v2_path_node_ids(record, node_id)
+  for (i in seq_along(path)) {
+    record@nodes[[path[[i]]]]@selected_child <- if (i < length(path)) {
+      path[[i + 1L]]
+    } else {
+      NULL
+    }
+  }
+  record@active_leaf <- node_id
+  record
+}
+
 v2_root_id <- function(record) {
   roots <- names(record@nodes)[
     vapply(record@nodes, function(n) is.null(n@parent_id), logical(1))
@@ -382,6 +395,14 @@ v2_resolve_turns <- function(record, node_id = NULL) {
     if (is.null(entry)) {
       next
     }
+    if (
+      !identical(entry@kind, "shinychat:turns") ||
+        !identical(entry@version, 1L) ||
+        !entry@mode %in% c("snapshot", "delta") ||
+        !is.list(entry@data)
+    ) {
+      rlang::abort("Invalid shinychat:turns entry.")
+    }
     if (identical(entry@mode, "snapshot")) {
       turns <- as.list(entry@data)
     } else {
@@ -402,12 +423,136 @@ v2_resolve_system_prompt <- function(record, node_id = NULL) {
     if (is.null(entry)) {
       next
     }
+    if (
+      !identical(entry@kind, "shinychat:system_prompt") ||
+        !identical(entry@version, 1L) ||
+        !identical(entry@mode, "snapshot") ||
+        !(is.null(entry@data) || rlang::is_string(entry@data))
+    ) {
+      rlang::abort("Invalid model system prompt.")
+    }
     if (is.null(entry@data)) {
       next
     }
     prompt <- entry@data
   }
   prompt
+}
+
+v2_check_pin_adjacency <- function(record) {
+  nodes <- record@nodes
+  parents <- lapply(nodes, function(node) node@parent_id)
+  expected <- split(
+    names(nodes),
+    vapply(
+      parents,
+      function(parent) {
+        parent %||% ""
+      },
+      character(1)
+    )
+  )
+  for (id in names(nodes)) {
+    if (
+      !identical(
+        sort(nodes[[id]]@children),
+        sort(expected[[id]] %||% character())
+      )
+    ) {
+      rlang::abort(
+        "Cannot recapture a shared prefix with inconsistent child links.",
+        class = "shinychat_history_preservation_failed"
+      )
+    }
+  }
+}
+
+v2_pin_turn_dependents <- function(record, node_id, new_turns) {
+  v2_check_pin_adjacency(record)
+  key <- "shinychat:turns"
+  previous <- v2_resolve_turns(record, node_id)
+  canonical <- function(turns) lapply(turns, v2_canonical_turn_json)
+  changed <- any(vapply(
+    v2_path_node_ids(record, node_id),
+    function(id) {
+      !is.null(record@nodes[[id]]@state[[key]])
+    },
+    logical(1)
+  )) &&
+    !identical(canonical(previous), canonical(new_turns))
+
+  pin_children <- function(record, parent_id) {
+    for (child_id in record@nodes[[parent_id]]@children) {
+      child <- record@nodes[[child_id]]
+      # A not-sent node is display-only and always inherits its parent's
+      # current context, so it keeps no pinned copy of an earlier one.
+      if (v2_node_not_sent(child)) {
+        next
+      }
+      entry <- child@state[[key]]
+      if (!is.null(entry) && identical(entry@mode, "snapshot")) {
+        next
+      }
+      if (is.null(entry) && (!changed || identical(child@status, "pending"))) {
+        record <- pin_children(record, child_id)
+        next
+      }
+      saved <- v2_resolve_turns(record, child_id)
+      tryCatch(
+        lapply(lapply(saved, ellmer_record_from_json), ellmer::contents_replay),
+        error = function(e) {
+          rlang::abort(
+            "Cannot replace a shared prefix without its model context.",
+            class = "shinychat_history_preservation_failed",
+            parent = e
+          )
+        }
+      )
+      if (
+        !is.null(entry) &&
+          identical(canonical(saved), canonical(c(new_turns, entry@data)))
+      ) {
+        next
+      }
+      record <- v2_set_state_entry(
+        record,
+        child_id,
+        new_v2_state_entry(key, 1L, "snapshot", saved)
+      )
+    }
+    record
+  }
+  pin_children(record, node_id)
+}
+
+v2_pin_prompt_dependents <- function(record, node_id, new_prompt) {
+  v2_check_pin_adjacency(record)
+  previous <- v2_resolve_system_prompt(record, node_id)
+  if (identical(previous, new_prompt)) {
+    return(record)
+  }
+  key <- "shinychat:system_prompt"
+  for (child_id in record@nodes[[node_id]]@children) {
+    # A not-sent node keeps inheriting its parent's current prompt.
+    if (v2_node_not_sent(record@nodes[[child_id]])) {
+      next
+    }
+    entry <- record@nodes[[child_id]]@state[[key]]
+    if (is.null(entry) || is.null(entry@data)) {
+      if (is.null(previous)) {
+        rlang::abort(
+          "Cannot preserve an absent system prompt under a recorded prompt.",
+          class = "shinychat_history_preservation_failed"
+        )
+      }
+      record <- v2_set_state_entry(
+        record,
+        child_id,
+        new_v2_state_entry(key, 1L, "snapshot", previous)
+      )
+    }
+  }
+  record
 }
 
 # --- Serialization ---------------------------------------------------------
@@ -849,6 +994,10 @@ v2_sparse_values_entry <- function(record, node_id, data) {
   # Preserve the value that existing branches inherited before this capture.
   if (!identical(json, v2_values_json(previous))) {
     for (child_id in node@children) {
+      # A not-sent node keeps inheriting its parent's current values.
+      if (v2_node_not_sent(record@nodes[[child_id]])) {
+        next
+      }
       if (is.null(record@nodes[[child_id]]@state[[key]])) {
         record <- v2_set_state_entry(record, child_id, entry(previous))
       }
@@ -865,4 +1014,46 @@ v2_sparse_values_entry <- function(record, node_id, data) {
     return(record)
   }
   v2_set_state_entry(record, node_id, entry(data))
+}
+
+v2_node_not_sent <- function(node) {
+  isTRUE(node@not_sent) &&
+    identical(node@status, "error") &&
+    identical(node@checkpoint, "invalid") &&
+    !is.null(node@input)
+}
+
+v2_checkpoint_leaf <- function(record, id) {
+  node <- record@nodes[[id]]
+  children <- node@children
+  timestamps <- vapply(
+    children,
+    function(child) record@nodes[[child]]@created_at,
+    character(1)
+  )
+  candidates <- unique(c(
+    node@selected_child,
+    children[order(timestamps, seq_along(children), decreasing = TRUE)]
+  ))
+  for (child in candidates) {
+    leaf <- v2_checkpoint_leaf(record, child)
+    if (!is.null(leaf)) {
+      return(leaf)
+    }
+  }
+  if (identical(node@checkpoint, "valid") || v2_node_not_sent(node)) {
+    id
+  }
+}
+
+v2_checkpoint_siblings <- function(record, id) {
+  parent <- record@nodes[[id]]@parent_id
+  if (is.null(parent)) {
+    return(list())
+  }
+  children <- record@nodes[[parent]]@children
+  leaves <- lapply(stats::setNames(children, children), function(child) {
+    v2_checkpoint_leaf(record, child)
+  })
+  Filter(Negate(is.null), leaves)
 }

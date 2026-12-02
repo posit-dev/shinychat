@@ -661,65 +661,84 @@ chat_server <- function(
     swap_client(new_client, sync)
   }
 
+  start_response <- function(user_input) {
+    last_input(user_input)
+
+    # Resolve the active conversation ID before model work begins and set
+    # it on the client as a scalar: later history switches, new-chat
+    # actions, or client swaps must not relabel in-flight work. Assumes
+    # one active stream per client; overlapping submissions could
+    # cross-label spans.
+    hist_ctrl <- history_controller()
+    if (!is.null(hist_ctrl)) {
+      # Match Python: surface failures (e.g. url-mode send_navigate)
+      # through the standard error path instead of escaping the observer.
+      tryCatch(
+        set_client_conversation_id(
+          client,
+          hist_ctrl$ensure_conversation_id()
+        ),
+        error = function(e) {
+          shiny::showNotification(
+            sanitized_error_message(e),
+            type = "error",
+            duration = NULL
+          )
+          rlang::warn(
+            "Error resolving the active conversation ID",
+            parent = e
+          )
+        }
+      )
+    }
+
+    owner <- resolve_history_owner(session, id)
+    ownership <- NULL
+    if (inherits(owner, "HistoryOwnerV2")) {
+      set_client_conversation_id(
+        client,
+        shiny::isolate(owner$conversation_id())
+      )
+      ownership <- owner$bind_stream(client)
+      if (is.null(ownership)) {
+        if (!owner$correlated_input) {
+          send_chat_action(
+            id,
+            list(type = "remove_loading"),
+            session = session
+          )
+        }
+        return()
+      }
+    }
+    append_stream_task$invoke(
+      client,
+      id,
+      user_input,
+      controller = ctrl,
+      session = session,
+      ownership = ownership
+    )
+  }
+
+  session$onFlushed(
+    function() {
+      owner <- resolve_history_owner(session, id)
+      if (inherits(owner, "HistoryOwnerV2")) {
+        owner$set_response_starter(
+          start_response,
+          function() append_stream_task$status() == "running",
+          function(content) last_input(content)
+        )
+      }
+    },
+    once = TRUE
+  )
+
   shiny::observeEvent(
     session$input[[paste0(id, "_user_input")]],
     label = "on_chat_user_input",
-    {
-      user_input <- session$input[[paste0(id, "_user_input")]]
-      last_input(user_input)
-
-      # Resolve the active conversation ID before model work begins and set
-      # it on the client as a scalar: later history switches, new-chat
-      # actions, or client swaps must not relabel in-flight work. Assumes
-      # one active stream per client; overlapping submissions could
-      # cross-label spans.
-      hist_ctrl <- history_controller()
-      if (!is.null(hist_ctrl)) {
-        # Match Python: surface failures (e.g. url-mode send_navigate)
-        # through the standard error path instead of escaping the observer.
-        tryCatch(
-          set_client_conversation_id(
-            client,
-            hist_ctrl$ensure_conversation_id()
-          ),
-          error = function(e) {
-            shiny::showNotification(
-              sanitized_error_message(e),
-              type = "error",
-              duration = NULL
-            )
-            rlang::warn(
-              "Error resolving the active conversation ID",
-              parent = e
-            )
-          }
-        )
-      }
-
-      owner <- resolve_history_owner(session, id)
-      ownership <- NULL
-      if (inherits(owner, "HistoryOwnerV2")) {
-        ownership <- owner$bind_stream(client)
-        if (is.null(ownership)) {
-          if (!owner$correlated_input) {
-            send_chat_action(
-              id,
-              list(type = "remove_loading"),
-              session = session
-            )
-          }
-          return()
-        }
-      }
-      append_stream_task$invoke(
-        client,
-        id,
-        user_input,
-        controller = ctrl,
-        session = session,
-        ownership = ownership
-      )
-    }
+    start_response(session$input[[paste0(id, "_user_input")]])
   )
 
   shiny::observeEvent(
@@ -883,7 +902,7 @@ chat_server <- function(
         if (isTRUE(data[["echo"]])) {
           admitted <- owner$admit_wire_input(
             data,
-            function() {
+            function(attachments) {
               user_text <- data[["userText"]] %||% ""
               if (is.null(reg) || !rlang::is_string(user_text)) {
                 rlang::abort("Invalid echoed slash command.")
@@ -1039,12 +1058,9 @@ chat_server <- function(
 
     hist_ctrl <- history_controller()
     owner <- resolve_history_owner(session, id)
-    record <- if (inherits(owner, "HistoryOwnerV2")) owner$record
     if (
       !is.null(hist_ctrl) ||
-        (!is.null(record) &&
-          (owner$has_live_slash() ||
-            !identical(record@nodes[[record@active_leaf]]@status, "pending")))
+        (inherits(owner, "HistoryOwnerV2") && !owner$can_clear())
     ) {
       cli::cli_abort(
         "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."
@@ -1175,7 +1191,12 @@ chat_server <- function(
   }
 
   hist_env$conversation_id <- shiny::reactive(label = "mod_conversation_id", {
-    hist_ctrl <- history_controller()
+    owner <- resolve_history_owner(session, id)
+    hist_ctrl <- if (inherits(owner, "HistoryOwnerV2")) {
+      owner
+    } else {
+      history_controller()
+    }
     if (is.null(hist_ctrl)) {
       return(NULL)
     }
@@ -1183,7 +1204,12 @@ chat_server <- function(
   })
 
   hist_env$title <- shiny::reactive(label = "mod_conversation_title", {
-    hist_ctrl <- history_controller()
+    owner <- resolve_history_owner(session, id)
+    hist_ctrl <- if (inherits(owner, "HistoryOwnerV2")) {
+      owner
+    } else {
+      history_controller()
+    }
     if (is.null(hist_ctrl)) {
       return(NULL)
     }
