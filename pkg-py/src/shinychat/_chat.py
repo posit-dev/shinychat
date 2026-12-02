@@ -692,6 +692,14 @@ class Chat:
         from shiny.session import session_context
 
         from ._chat_client import ChatClient
+        from ._tool_isolation import isolate_client_tools
+
+        # Tools registered on a `client=` run while `append_message_stream()`
+        # streams the response, inside a `@reactive.extended_task`. A tool is
+        # a snapshot read of app state, not a reactive dependency, so wrap
+        # every tool (now and any registered later) to read reactive sources
+        # as if from `reactive.isolate()` instead of raising.
+        isolate_client_tools(client)
 
         chat_client = ChatClient(
             chat=self,

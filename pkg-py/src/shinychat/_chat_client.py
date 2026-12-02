@@ -100,6 +100,15 @@ class ChatClient:
             # pyright can't prove it through the invariant list parameter.
             new_client.set_tools(old.get_tools())  # type: ignore[arg-type]
 
+        # A swapped-in client's tools (and any registered on it afterward)
+        # need the same reactive-isolation wrapping the original client got
+        # in `Chat._setup_client`. Tools carried over by `set_tools()` above
+        # are already wrapped (they're the same `Tool` objects), so this
+        # only does new work for a client that brought its own tools.
+        from ._tool_isolation import isolate_client_tools
+
+        isolate_client_tools(new_client)
+
         self._client = new_client
 
     async def clear(
