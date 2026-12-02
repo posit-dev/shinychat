@@ -7,15 +7,16 @@
 ContentSlashCommand(..., command = character(0), user_text = "")
 }
 \arguments{
+\item{...}{Passed to the \link[ellmer:ContentText]{ellmer::ContentText} constructor. Use \code{text} to
+set the text sent to the LLM. When constructed by the chat module, \code{text}
+defaults to a descriptive string like
+\code{"The user entered the /greet slash command with arguments: world"}.
+Set it in the handler to control what the LLM actually sees.}
+
 \item{command}{The slash command name (without the leading \code{/}).}
 
 \item{user_text}{The text the user typed after the command name. Defaults
 to \code{""}.}
-
-\item{text}{The text sent to the LLM. When constructed by the chat module,
-this defaults to a descriptive string like
-\code{"The user entered the /greet slash command with arguments: world"}.
-Set it in the handler to control what the LLM actually sees.}
 }
 \value{
 A \code{ContentSlashCommand} object.

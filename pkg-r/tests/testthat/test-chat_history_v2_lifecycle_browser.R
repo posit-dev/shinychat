@@ -63,6 +63,10 @@ for (restore_mode in c("browser", "url")) {
         }
       }
       menu <- function(title, action) {
+        app$wait_for_js(sprintf(
+          "Array.from(document.querySelectorAll('.shiny-chat-history-item-title')).some(el => el.textContent === '%s')",
+          title
+        ))
         app$run_js(sprintf(
           "Array.from(document.querySelectorAll('.shiny-chat-history-item')).find(el => el.querySelector('.shiny-chat-history-item-title')?.textContent === '%s').querySelector('[aria-label=\"Conversation actions\"]').click()",
           title
@@ -176,6 +180,9 @@ for (restore_mode in c("browser", "url")) {
         paste0(a, ":Renamed A")
       )
       open_history()
+      app$wait_for_js(
+        "!!document.querySelector('.shiny-chat-history-item-title')"
+      )
       expect_identical(
         app$get_js(
           "Array.from(document.querySelectorAll('.shiny-chat-history-item-title')).map(el => el.textContent).join(',')"
