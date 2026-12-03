@@ -1,9 +1,25 @@
 from __future__ import annotations
 
+import functools
+import hashlib
+import importlib.util
+import pathlib
+import re
+import warnings
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from shiny.ui import Theme
+
+_DEFAULT_CSS_PATH = (
+    pathlib.Path(__file__).parent / "_theme" / "page-chat-default.css"
+)
+_FINGERPRINT_HEADER = "/* shinychat-default-theme: shiny-preset-sha256={} */\n"
+_FINGERPRINT_RE = re.compile(
+    r"^/\* shinychat-default-theme: shiny-preset-sha256=(\w+) \*/"
+)
 
 _PAGE_CHAT_THEME_DEFAULTS = {
     "font-family-sans-serif": (
@@ -122,6 +138,90 @@ shiny-chat-page :is(
 """
 
 
+@functools.cache
+def _shiny_preset_fingerprint() -> str:
+    from shiny.ui import Theme
+
+    css = Theme(preset="shiny")._read_precompiled_css()
+    return hashlib.sha256(css.encode()).hexdigest()[:16]
+
+
+@functools.cache
+def _use_precompiled_default() -> bool:
+    with open(_DEFAULT_CSS_PATH, encoding="utf-8") as f:
+        match = _FINGERPRINT_RE.match(f.readline())
+
+    if match and match.group(1) == _shiny_preset_fingerprint():
+        return True
+
+    if importlib.util.find_spec("sass") is not None:
+        return False
+
+    warnings.warn(
+        "The installed version of Shiny has a different theme than the one "
+        "shinychat's precompiled default page_chat theme was built against. "
+        "Install libsass (`pip install 'shinychat[theme]'`) to compile the "
+        "theme for your version of Shiny.",
+        stacklevel=2,
+    )
+    return True
+
+
+def _add_page_chat_sass(
+    theme: Theme, variables: dict[str, str | float | int | bool | None]
+) -> None:
+    theme.add_defaults(**_PAGE_CHAT_THEME_DEFAULTS)
+    theme.add_defaults(**variables)
+    theme.add_rules(_PAGE_CHAT_THEME_RULES)
+
+
+@functools.cache
+def _page_chat_theme_class() -> "Callable[..., Theme]":
+    from shiny.ui import Theme
+
+    class _PageChatTheme(Theme):
+        def __init__(
+            self,
+            preset: str | None = "shiny",
+            **variables: str | float | int | bool | None,
+        ) -> None:
+            super().__init__(preset=preset, name="shinychat-page")
+            _add_page_chat_sass(self, variables)
+            self._default_sass = not variables
+            self._baseline = self._customization_counts()
+
+        def _customization_counts(self) -> tuple[int, int, int, int]:
+            return (
+                len(self._functions),
+                len(self._defaults),
+                len(self._mixins),
+                len(self._rules),
+            )
+
+        def _can_use_precompiled(self) -> bool:
+            return (
+                self._preset == "shiny"
+                and self._default_sass
+                and self._customization_counts() == self._baseline
+                and _use_precompiled_default()
+            )
+
+        def _dep_css_precompiled_path(self) -> pathlib.Path:
+            return _DEFAULT_CSS_PATH
+
+    return _PageChatTheme
+
+
+def _compile_default_css() -> str:
+    from shiny.ui import Theme
+
+    theme = Theme(preset="shiny", name="shinychat-page")
+    _add_page_chat_sass(theme, {})
+    return (
+        _FINGERPRINT_HEADER.format(_shiny_preset_fingerprint()) + theme.to_css()
+    )
+
+
 def page_chat_theme(
     preset: str | None = "shiny",
     **variables: str | float | int | bool | None,
@@ -130,10 +230,12 @@ def page_chat_theme(
     Create a theme for :func:`~shinychat.page_chat`.
 
     The default layers page-scoped surface, chat-radius, and density tokens and
-    system typography over Shiny's ``"shiny"`` preset. Pass another ``preset``
-    or Sass-variable overrides to apply application branding while retaining
-    the page-chat layout treatment. Pass a :class:`shiny.ui.Theme` directly to
-    :func:`~shinychat.page_chat` to use a completely custom theme.
+    system typography over Shiny's ``"shiny"`` preset, and is served from
+    precompiled CSS. Pass another ``preset`` or Sass-variable overrides to apply
+    application branding while retaining the page-chat layout treatment; this
+    compiles Sass at runtime and requires ``libsass`` (install it with
+    ``pip install "shinychat[theme]"``). Pass a :class:`shiny.ui.Theme`
+    directly to :func:`~shinychat.page_chat` to use a completely custom theme.
 
     Parameters
     ----------
@@ -148,10 +250,4 @@ def page_chat_theme(
     :
         A :class:`shiny.ui.Theme` suitable for ``page_chat(theme=)``.
     """
-    from shiny import ui
-
-    theme = ui.Theme(preset=preset, name="shinychat-page")
-    theme.add_defaults(**_PAGE_CHAT_THEME_DEFAULTS)
-    theme.add_defaults(**variables)
-    theme.add_rules(_PAGE_CHAT_THEME_RULES)
-    return theme
+    return _page_chat_theme_class()(preset=preset, **variables)
