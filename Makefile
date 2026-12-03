@@ -170,7 +170,7 @@ py-setup:  ## [py] Setup python environment
 	uv sync --all-extras --all-groups --upgrade
 
 .PHONY: py-check
-py-check:  py-check-format py-check-types py-check-tests ## [py] Run python checks
+py-check:  py-check-format py-check-types py-check-theme py-check-tests ## [py] Run python checks
 
 .PHONY: py-check-tox
 py-check-tox:  ## [py] Run python checks across versions with tox
@@ -273,6 +273,27 @@ py-build:   ## [py] Build python package
 	@echo "🧳 Building python package"
 	@[ -d dist ] && rm -r dist || true
 	uv build
+
+PY_THEME_CSS = $(PATH_PKG_PY)/src/shinychat/_theme/page-chat-default.css
+PY_THEME_CMD = from shinychat._page_chat_theme import _compile_default_css; print(_compile_default_css(), end="")
+
+.PHONY: py-update-theme
+py-update-theme: ## [py] Regenerate the precompiled default page_chat theme CSS (requires libsass)
+	@echo ""
+	@echo "🎨 Compiling default page_chat theme"
+	mkdir -p $(dir $(PY_THEME_CSS))
+	uv run python -c '$(PY_THEME_CMD)' > $(PY_THEME_CSS)
+
+.PHONY: py-check-theme
+py-check-theme: ## [py] Check the precompiled default page_chat theme CSS is up to date
+	@echo ""
+	@echo "🎨 Checking default page_chat theme is up to date"
+	@tmp=$$(mktemp) && \
+		uv run python -c '$(PY_THEME_CMD)' > "$$tmp" && \
+		{ diff -q "$$tmp" $(PY_THEME_CSS) > /dev/null || { \
+			echo "$(PY_THEME_CSS) is stale. Run 'make py-update-theme' and commit the result."; \
+			rm -f "$$tmp"; exit 1; }; } && \
+		rm -f "$$tmp"
 
 .PHONY: py-update-dist
 py-update-dist: ## [py] Update shinychat web assets
