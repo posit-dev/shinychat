@@ -74,7 +74,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="../site_libs/quarto-html/quarto-syntax-highlighting-dbde6ece91fc58bf30abbd8587d2285d.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="../site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="../site_libs/bootstrap/bootstrap-1d18ced517f5790ae7fe74e3f90a0e3a.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="../site_libs/bootstrap/bootstrap-9719afc674ce289e30349337073dd759.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -451,7 +451,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h1>page_chat_theme</h1>
 <div class="sourceCode" id="cb1"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a>page_chat_theme(preset<span class="op">=</span><span class="st">'shiny'</span>, <span class="op">**</span>variables)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 <p>Create a theme for :func:<code>~shinychat.page_chat</code>.</p>
-<p>The default layers page-scoped surface, chat-radius, and density tokens and system typography over Shiny’s <code>"shiny"</code> preset. Pass another <code>preset</code> or Sass-variable overrides to apply application branding while retaining the page-chat layout treatment. Pass a :class:<code>shiny.ui.Theme</code> directly to :func:<code>~shinychat.page_chat</code> to use a completely custom theme.</p>
+<p>The default layers page-scoped surface, chat-radius, and density tokens and system typography over Shiny’s <code>"shiny"</code> preset, and is served from precompiled CSS. Pass another <code>preset</code> or Sass-variable overrides to apply application branding while retaining the page-chat layout treatment; this compiles Sass at runtime and requires <code>libsass</code> (install it with <code>pip install "shinychat[theme]"</code>). Pass a :class:<code>shiny.ui.Theme</code> directly to :func:<code>~shinychat.page_chat</code> to use a completely custom theme.</p>
 <section id="parameters" class="level2 doc-section doc-section-parameters">
 <h2 class="doc-section doc-section-parameters anchored" data-anchor-id="parameters">Parameters</h2>
 <table class="caption-top table">
