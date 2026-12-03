@@ -174,52 +174,66 @@ class MarkdownStream:
 
         @reactive.extended_task
         async def _task():
-            if clear:
-                await self._send_content_message(
-                    "",
-                    "replace",
-                    [],
-                    trusted=False,
-                    segment_start=True,
-                )
+            # This task runs under py-shiny's `ExtendedTask` `DenialContext`,
+            # which denies all reactive reads. `content` is commonly a
+            # chatlas stream (`chat_client.stream_async(...)`), and chatlas
+            # invokes any registered tool while producing it, even when the
+            # content the tool call produced isn't itself yielded (as with
+            # the default `content="text"`). A tool is a snapshot read of
+            # app state, not a reactive dependency -- the model decides when
+            # to call it -- so `isolate()` turns every reactive read for the
+            # rest of this stream into such a snapshot instead of raising.
+            # Nothing in an extended task can take a dependency anyway, so
+            # this doesn't change what's allowed, only whether reading raises.
+            with reactive.isolate():
+                if clear:
+                    await self._send_content_message(
+                        "",
+                        "replace",
+                        [],
+                        trusted=False,
+                        segment_start=True,
+                    )
 
-            result = ""
-            async with self._streaming_dot():
-                async for x in content:
-                    if isinstance(x, dict):
-                        # An already-structured block ships as one complete
-                        # block message.
-                        block_type = x.get("type")
-                        if block_type not in _STREAM_BLOCK_TYPES:
-                            raise ValueError(
-                                "Unsupported structured block in a markdown "
-                                f"stream: {block_type!r}. "
-                                "MarkdownStream.stream() accepts only "
-                                "html_block and web_* blocks (web_search, "
-                                "web_search_results, web_search_citations, "
-                                "web_fetch); other block "
-                                "types (e.g. tool blocks) are dropped by the "
-                                "client and so are rejected here."
-                            )
-                        await self._send_block_message(x, [])
-                        continue
-                    segments = split_content_by_trust(x)
-                    composite = not isinstance(x, str) or len(segments) > 1
-                    for index, (trusted, segment) in enumerate(segments):
-                        if trusted:
-                            result += await self._send_trusted_segment(segment)
-                        else:
-                            text = str(segment)
-                            result += text
-                            await self._send_content_message(
-                                text,
-                                "append",
-                                [],
-                                trusted=False,
-                                segment_start=composite or index > 0,
-                            )
+                result = ""
+                async with self._streaming_dot():
+                    async for x in content:
+                        if isinstance(x, dict):
+                            # An already-structured block ships as one complete
+                            # block message.
+                            block_type = x.get("type")
+                            if block_type not in _STREAM_BLOCK_TYPES:
+                                raise ValueError(
+                                    "Unsupported structured block in a markdown "
+                                    f"stream: {block_type!r}. "
+                                    "MarkdownStream.stream() accepts only "
+                                    "html_block and web_* blocks (web_search, "
+                                    "web_search_results, web_search_citations, "
+                                    "web_fetch); other block "
+                                    "types (e.g. tool blocks) are dropped by the "
+                                    "client and so are rejected here."
+                                )
+                            await self._send_block_message(x, [])
+                            continue
+                        segments = split_content_by_trust(x)
+                        composite = not isinstance(x, str) or len(segments) > 1
+                        for index, (trusted, segment) in enumerate(segments):
+                            if trusted:
+                                result += await self._send_trusted_segment(
+                                    segment
+                                )
+                            else:
+                                text = str(segment)
+                                result += text
+                                await self._send_content_message(
+                                    text,
+                                    "append",
+                                    [],
+                                    trusted=False,
+                                    segment_start=composite or index > 0,
+                                )
 
-            return result
+                return result
 
         _task()
 

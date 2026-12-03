@@ -12,6 +12,8 @@
 
 ## Bug fixes
 
+* A tool that reads a reactive value -- `input$x`, a `reactiveVal()`, a `reactive()` -- no longer fails when the model calls it from `chat_server()`, with "Can't access reactive value ... outside of reactive consumer." The read now returns a snapshot of the current value, since a tool call isn't a reactive dependency: the model decides when to call it. (#475)
+
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
 
 * Expanding a running tool call's row in a tool group now shows its arguments. Previously the panel stayed empty until the call finished. (#424)

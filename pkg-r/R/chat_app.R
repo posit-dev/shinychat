@@ -471,27 +471,31 @@ chat_server <- function(
 
   append_stream_task <- shiny::ExtendedTask$new(
     function(client, ui_id, user_input, controller = NULL) {
-      stream <- client$stream_async(
-        !!!user_input,
-        stream = "content",
-        controller = controller
-      )
+      shiny::isolate({
+        stream <- client$stream_async(
+          !!!user_input,
+          stream = "content",
+          controller = controller
+        )
 
-      p <- promises::promise_resolve(stream)
-      promises::then(p, function(stream) {
-        chat_append(ui_id, stream)
+        p <- promises::promise_resolve(stream)
+        promises::then(p, function(stream) {
+          chat_append(ui_id, stream)
+        })
       })
     }
   )
 
   greeting_stream_task <- shiny::ExtendedTask$new(
     function(ui_id, greeting, session) {
-      result <- chat_set_greeting(ui_id, greeting, session = session)
-      if (is.null(result)) {
-        promises::promise_resolve(NULL)
-      } else {
-        result
-      }
+      shiny::isolate({
+        result <- chat_set_greeting(ui_id, greeting, session = session)
+        if (is.null(result)) {
+          promises::promise_resolve(NULL)
+        } else {
+          result
+        }
+      })
     }
   )
 

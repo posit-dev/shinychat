@@ -2090,6 +2090,8 @@ class Chat:
         before invoking this worker; ``append_message_stream()`` does so
         synchronously in its prologue.
         """
+        from shiny import reactive
+
         # The stream was reserved in the caller's task (unowned); this
         # worker consumes it, so nested message_stream_context() checks must
         # see this task as the owner. If the stream was already closed or
@@ -2108,10 +2110,22 @@ class Chat:
         status: Literal["cancelled", "error"] | None = None
         error: str | None = None
         try:
-            async for msg in message:
-                await self._append_message_chunk(
-                    msg, chunk=True, stream_id=stream_id
-                )
+            # This worker runs inside `append_message_stream()`'s extended
+            # task, which py-shiny denies all reactive reads from. Producing
+            # `message`'s chunks commonly runs a chatlas tool that reads
+            # current app state (an `input.*()`, a `reactive.Value`, a
+            # shinywidgets `.selected_rows()`...) -- a snapshot read, not a
+            # reactive dependency, since the model decides when to call the
+            # tool. `isolate()` turns every reactive read for the rest of
+            # this stream into such a snapshot instead of raising. Nothing in
+            # an extended task can take a dependency anyway, so this doesn't
+            # change what the stream (or a tool within it) is allowed to do,
+            # only whether reading raises.
+            with reactive.isolate():
+                async for msg in message:
+                    await self._append_message_chunk(
+                        msg, chunk=True, stream_id=stream_id
+                    )
             # Same string spelling as the stored message's .content
             return flatten_segments_content(
                 self._transcript.stream_segments(stream_id)
