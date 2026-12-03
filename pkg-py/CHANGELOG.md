@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changes
 
+* `libsass` is no longer a required dependency. The default `page_chat()` theme now ships as precompiled CSS, so installing shinychat no longer compiles `libsass` from source on platforms without a wheel (such as ARM Linux). Passing a different `preset` or Sass variables to `page_chat_theme()`, or building a custom `shiny.ui.Theme`, still compiles Sass at runtime and requires `libsass`; install it with `pip install "shinychat[theme]"`. (#478)
+
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
 * `Chat.append_message_stream()` now starts its stream before returning. Calling `append_message()` or starting another stream while a response is streaming now raises `RuntimeError` instead of queuing the message. Apps that send follow-up messages should wait for the stream to finish; see the [migration guide](docs/migrating-to-0.8.0.qmd). (#417, #418)
