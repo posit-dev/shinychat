@@ -1,11 +1,12 @@
 # Stop settles the open exchange as a cancelled terminal (shinychat#fd2d):
 # `cancelled` with an `invalid` checkpoint, holding the accepted input and the
 # display R actually emitted for it (pending UI and the partial reply its
-# receipt folded). Nothing is read from or captured for the shared client or
-# the app, a late producer result writes nothing, ordinary continuation from
-# the cancelled leaf is refused, and Retry restores the valid parent once the
-# stopped stream has drained. Python reads the same record shape
-# (pkg-py/tests/test_history_cancelled_terminal.py).
+# receipt folded). Stop itself reads and captures nothing. A late producer
+# result writes nothing, and Retry restores the valid parent once the stopped
+# stream has drained. An ordinary input stream's final drain additionally
+# promotes the node to a checkpoint (shinychat#y0tb); claimed slash streams
+# and clients that never pulled stay display-only. Python reads the same record
+# shape (pkg-py/tests/test_history_cancelled_terminal.py).
 
 cx_private <- function(owner) owner$.__enclos_env__$private
 
@@ -209,7 +210,7 @@ held_handle <- function() {
   handle
 }
 
-test_that("a held ordinary Stop is cancelled, refuses continuation, and retries after drain", {
+test_that("a held ordinary Stop is display-only until it drains, then continues", {
   held <- held_handle()
   client <- deterministic_chat(
     tail_for = function(seq) if (seq == 2L) held$promise else ""
@@ -241,14 +242,13 @@ test_that("a held ordinary Stop is cancelled, refuses continuation, and retries 
       expect_identical(node$status, "cancelled")
       expect_identical(node$checkpoint, "invalid")
       expect_identical(cx_display(node), "assistant: echo: held")
-      # Stop runs no app capture and writes no model entry; only the
+      # Stop itself runs no app capture and writes no model entry; only the
       # admission values entry, written before Stop, remains.
       expect_identical(saves, saves_before)
       expect_null(node$state[["shinychat:turns"]])
       expect_null(node$state[["shinychat:system_prompt"]])
 
-      # Ordinary continuation from the cancelled leaf stays refused, both while
-      # stopping and after the drain.
+      # While the producer may still be pulling, typed input is refused.
       expect_warning(
         expect_null(submit_chat_input(session, "typed")),
         "Could not send message"
@@ -259,13 +259,45 @@ test_that("a held ordinary Stop is cancelled, refuses continuation, and retries 
           !identical(shiny::isolate(chat$status()), "streaming")
       })
       cx_pump(session)
-      expect_length(store$puts, puts + 1L)
+      # The final drain captured the client's context, then the app values
+      # after reactive settlement: two more writes, nothing displayed.
+      expect_length(store$puts, puts + 3L)
       expect_false(cx_shown(spy, "late tail"))
-      expect_error(owner$on_user_input("typed again"), "Cannot continue")
-      expect_length(store$puts, puts + 1L)
-      expect_true(cx_last(spy, "history_update")$active_can_resubmit)
+      expect_identical(saves, saves_before + 1L)
+      captured <- store$puts[[puts + 2L]]$nodes$n_0002
+      expect_identical(captured$checkpoint, "candidate")
+      settled <- store$puts[[puts + 3L]]$nodes$n_0002
+      expect_identical(settled$status, "cancelled")
+      expect_identical(settled$checkpoint, "valid")
+      expect_identical(cx_display(settled), "assistant: echo: held")
+      expect_false(is.null(settled$state[["shinychat:turns"]]))
+      expect_false(is.null(settled$state[["shinychat:values"]]))
+      expect_identical(
+        owner$record@nodes$n_0002@checkpoint,
+        "valid"
+      )
+      # A writable checkpoint leaf is not a read-only recovery view.
+      update <- cx_last(spy, "history_update")
+      expect_false(update$active_read_only)
+      expect_false(update$active_can_resubmit)
 
-      # Retry restores the valid parent and opens a sibling.
+      # Continuation is allowed and carries the stopped exchange's context.
+      submit_chat_input(session, "typed")
+      wait_for(session, function() {
+        identical(owner$record@nodes[[owner$record@active_leaf]]@status, "ok")
+      })
+      leaf <- owner$record@active_leaf
+      expect_identical(owner$record@nodes[[leaf]]@parent_id, "n_0002")
+      expect_identical(
+        vapply(client$get_turns(), function(turn) turn@text, ""),
+        c("first", "echo: first", "held", "echo: held", "typed", "echo: typed")
+      )
+
+      # Retry of the checkpointed cancelled row restores its valid parent.
+      row <- cx_last(spy, "update_exchange_metadata")$data[["2"]]
+      expect_identical(row$status, "cancelled")
+      expect_true(row$retryable)
+      expect_null(row$preparation_failed)
       spy$messages <- list()
       session$setInputs(
         chat_message_resubmit = list(
@@ -275,11 +307,10 @@ test_that("a held ordinary Stop is cancelled, refuses continuation, and retries 
         )
       )
       wait_for(session, function() {
-        identical(owner$record@nodes[[owner$record@active_leaf]]@status, "ok")
+        leaf <- owner$record@active_leaf
+        identical(owner$record@nodes[[leaf]]@status, "ok") &&
+          identical(owner$record@nodes[[leaf]]@parent_id, "n_0001")
       })
-      leaf <- owner$record@active_leaf
-      expect_false(identical(leaf, "n_0002"))
-      expect_identical(owner$record@nodes[[leaf]]@parent_id, "n_0001")
       expect_identical(owner$record@nodes$n_0002@status, "cancelled")
       expect_identical(
         vapply(client$get_turns(), function(turn) turn@text, ""),

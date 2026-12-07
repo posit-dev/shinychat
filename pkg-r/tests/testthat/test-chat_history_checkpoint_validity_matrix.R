@@ -32,7 +32,7 @@ validity_matrix <- jsonlite::read_json(
 
 test_that("checkpoint validity matrix shape", {
   expect_identical(validity_matrix$schema_version, 2L)
-  expect_length(validity_matrix$cases, 19L)
+  expect_length(validity_matrix$cases, 20L)
 })
 
 check_validity_case <- function(case) {

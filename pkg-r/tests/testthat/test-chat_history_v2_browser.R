@@ -396,14 +396,20 @@ test_that("a new browser continues the exact saved provider context", {
   expect_true(fresh$get_js(
     "!lateActions.some(type => type.startsWith('chunk'))"
   ))
-  expect_identical(read_record(), stopped)
-  # leaving the cancelled exchange goes through New chat. Through
-  # public registration clear() no longer resets the cancelled record
-  # (reset_cancelled_stream is gone), and input onto the cancelled leaf
-  # is refused; New chat leaves the stored cancelled record untouched
-  # (save_live_model skips the non-valid leaf) and the
-  # next exchange opens a fresh conversation, the same contract as the
-  # unit test in test-chat_history_v2_turn_storage.R.
+  # The held ordinary stream's final drain captured the stopped client: the
+  # cancelled node is now a checkpoint with a model entry, and the late chunk
+  # is nowhere in the record.
+  drained <- read_record()
+  expect_identical(drained$nodes$n_0003$status, "cancelled")
+  expect_identical(drained$nodes$n_0003$checkpoint, "valid")
+  expect_false(is.null(drained$nodes$n_0003$state[["shinychat:turns"]]))
+  expect_identical(
+    drained$nodes$n_0003$messages,
+    stopped$nodes$n_0003$messages
+  )
+  # leaving the checkpointed cancelled exchange goes through New chat; New
+  # chat leaves the stored record untouched (save_live_model skips a leaf
+  # with no change) and the next exchange opens a fresh conversation.
   fresh$run_js(
     "Shiny.setInputValue('chat_history_new', {requestId: 'after-cancel'}, {priority: 'event'}); Shiny.setInputValue('hold_terminal', false)"
   )
@@ -413,7 +419,7 @@ test_that("a new browser continues the exact saved provider context", {
   response(fresh, "echo: new exchange")
   fresh$wait_for_idle()
   expect_equal(fresh$get_value(export = "provider_calls"), 3)
-  expect_identical(read_record(), stopped)
+  expect_identical(read_record(), drained)
   new_file <- setdiff(
     list.files(
       history_dir,

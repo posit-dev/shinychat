@@ -1,8 +1,10 @@
 # Stop after a bound stream enters `stopping` until the stream drains: its
 # final settlement (or an exit where no producer pull will start) releases
 # the gate. While stopping, client-rewriting transitions are refused without
-# mutation. Drain is a pull-protocol signal, not producer quiescence, and it
-# never reads, writes, or captures the client.
+# mutation. Drain is a pull-protocol signal, not producer quiescence. Only the
+# final drain of an ordinary input stream that opened captures the client
+# (test-chat_history_v2_cancelled.R); every other drain leaves the client and
+# the display-only cancelled terminal alone.
 
 held_promise <- function() {
   handle <- new.env(parent = emptyenv())
@@ -424,12 +426,17 @@ test_that("a stopped ordinary producer drains before transitions proceed", {
         !identical(shiny::isolate(chat$status()), "streaming")
     })
     expect_false(shown(spy, "late chunk"))
-    expect_identical(length(store$puts), before$puts)
-    # Once drained, the cancelled leaf offers Retry from its valid parent.
+    # The ordinary stream's final drain promoted the cancelled leaf: one
+    # capture write, and its partial context is the client's actual turns.
+    expect_identical(length(store$puts), before$puts + 1L)
+    expect_identical(owner$record@nodes$n_0001@status, "cancelled")
+    expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
+    # A checkpoint leaf offers Retry from its valid parent.
     expect_true(
       latest_action(spy, "update_exchange_metadata")$data[["0"]]$retryable
     )
-    expect_true(latest_action(spy, "history_update")$active_can_resubmit)
+    # The checkpoint leaf is writable, not a read-only recovery view.
+    expect_false(latest_action(spy, "history_update")$active_read_only)
     session$setInputs(
       chat_message_edit = list(
         requestId = "edit-after",
@@ -462,6 +469,9 @@ test_that("a receipt stopped before streaming drains when the task skips it", {
     expect_length(client$get_turns(), 0L)
     expect_length(store$puts, 2L)
     expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
+    # No pull: nothing to capture, so the terminal stays display-only.
+    expect_identical(store$puts[[2]]$nodes$n_0001$checkpoint, "invalid")
+    expect_identical(owner$record@nodes$n_0001@checkpoint, "invalid")
   })
 })
 
@@ -500,6 +510,12 @@ test_that("a receipt stopped while its task is queued drains when the task start
       store$puts[[length(store$puts)]]$nodes$n_0002$status,
       "cancelled"
     )
+    # The queued task skipped its producer: a no-pull drain never captures.
+    expect_identical(
+      store$puts[[length(store$puts)]]$nodes$n_0002$checkpoint,
+      "invalid"
+    )
+    expect_identical(owner$record@nodes$n_0002@checkpoint, "invalid")
   })
 })
 
@@ -645,5 +661,7 @@ test_that("set_client() during a stopped ordinary response waits for its task", 
     wait_for(session, function() identical(chat$client, replacement))
     expect_false(owner$is_stopping())
     expect_identical(owner$get_client(), replacement)
+    # The drain captured the stopped client before the swap applied.
+    expect_identical(owner$record@nodes$n_0001@checkpoint, "valid")
   })
 })
