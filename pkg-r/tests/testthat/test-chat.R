@@ -585,7 +585,7 @@ test_that("a stream whose ownership is revoked releases without display", {
       set_open = function(open) NULL,
       note_chunk = function() NULL,
       streamed = function() FALSE,
-      drained = function() drains <<- drains + 1L
+      drained = function(final = NULL) drains <<- drains + 1L
     )
     held <- held_stream()
     p <- chat_append_stream("chat", held$stream, ownership = ownership)
@@ -630,7 +630,7 @@ test_that("a stale ownership that never settles does not strand the reservation"
       set_open = function(open) NULL,
       note_chunk = function() NULL,
       streamed = function() FALSE,
-      drained = function() drains <<- drains + 1L
+      drained = function(final = NULL) drains <<- drains + 1L
     )
     # A synchronous stream whose first read observes the revocation and
     # returns early, before the final chunk.
