@@ -105,8 +105,10 @@ deterministic_chat <- function(
 
 # A deterministic client whose every exchange also records one tool call
 # (user input, tool request, tool result, final assistant text). The turns are
-# real ellmer turns, so the display derived from them at capture carries the
-# registered tool's rendered icon and any HTML dependencies it brings.
+# real ellmer turns, and the stream yields the same content objects ellmer's
+# `stream = "content"` does, so the display the stream emits (and history
+# captures) carries the registered tool's rendered icon and any HTML
+# dependencies it brings.
 DeterministicToolChat <- R6::R6Class(
   "DeterministicToolChat",
   inherit = DeterministicChat,
@@ -138,6 +140,8 @@ DeterministicToolChat <- R6::R6Class(
           ellmer::Turn("assistant", list(ellmer::ContentText("tool answer"))),
           log_tokens = FALSE
         )
+        yield(request)
+        yield(result)
         yield("tool answer")
       })()
     }

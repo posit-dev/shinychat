@@ -100,16 +100,14 @@ v1_fixture_store <- function(case, dir) {
 }
 
 # The exchange-tree display projection, straight off the record,
-# mirroring the owner's replay_display: an exchange's captured messages
-# (which, under the R-native shape -- a recorded design decision
-# -- lead with the input row as an identity copy), plus the input itself
-# only for a not-sent row, whose messages are empty. Proves rendering an
-# imported record needs no live provider client or session.
+# mirroring the owner's replay_display: each input-bearing exchange's `input`
+# row (the sole owner of the user's row), then its captured messages. Proves
+# rendering an imported record needs no live provider client or session.
 v1_display_projection <- function(record) {
   projected <- list()
   for (nid in hist_v2_path_node_ids(record)) {
     node <- record@nodes[[nid]]
-    if (hist_v2_node_not_sent(node)) {
+    if (!is.null(node@input)) {
       projected[[length(projected) + 1L]] <- v1_project_message(
         node@input@role,
         node@input@segments,
@@ -857,17 +855,14 @@ test_that("A branching v1 record now imports", {
     v1_message_content(record@nodes[["n_0002"]]@input),
     "Hello"
   )
-  # Recorded design decision (R-native shape): the input row
-  # also leads the exchange's messages as a captured identity copy, so
-  # imported records are structurally indistinguishable from native v2
-  # records.
+  # `input` alone owns the input row, as in native v2 and Python records.
   expect_identical(
     v1_message_contents(record@nodes[["n_0002"]]@messages),
-    c("Hello", "First")
+    "First"
   )
   expect_identical(
     v1_message_contents(record@nodes[["n_0003"]]@messages),
-    c("Hello", "Second")
+    "Second"
   )
   v1_expect_valid_v2(record)
 })
@@ -897,9 +892,8 @@ test_that("A linear record pairs into one exchange per turn", {
   expect_identical(pair@status, "ok")
   expect_identical(pair@input@role, "user")
   expect_identical(v1_message_content(pair@input), "Hello")
-  # Recorded design decision (R-native shape): the input row
-  # also leads the messages as a captured identity copy.
-  expect_identical(v1_message_contents(pair@messages), c("Hello", "Hi there"))
+  # The input row lives in `input` only.
+  expect_identical(v1_message_contents(pair@messages), "Hi there")
 
   # Every synthesized node gets the record's created_at.
   expect_true(all(vapply(
@@ -967,16 +961,10 @@ test_that("Regenerate responses become sibling exchanges sharing input", {
   expect_identical(regenerated@parent_id, "n_0000")
   expect_identical(v1_message_content(first@input), "Hello")
   expect_identical(v1_message_content(regenerated@input), "Hello")
-  # Recorded design decision (R-native shape): each sibling's
-  # messages lead with the shared input row as a captured identity copy.
-  expect_identical(
-    v1_message_contents(first@messages),
-    c("Hello", "First try")
-  )
-  expect_identical(
-    v1_message_contents(regenerated@messages),
-    c("Hello", "Regenerated")
-  )
+  # Each sibling's messages hold only its own response; the shared input
+  # row lives in each `input`.
+  expect_identical(v1_message_contents(first@messages), "First try")
+  expect_identical(v1_message_contents(regenerated@messages), "Regenerated")
   # Each sibling owns only its own turn delta; both fold to v1's path.
   expect_identical(
     record@nodes[["n_0002"]]@state[["shinychat:turns"]]@data,
@@ -1187,10 +1175,8 @@ test_that("An interrupted input becomes a cancelled bare exchange", {
   # exchange under n_0002.
   bare <- record@nodes[["n_0003"]]
   expect_identical(v1_message_content(bare@input), "u2")
-  # Recorded design decision (R-native shape): the input row
-  # leads the messages as a captured identity copy even on a cancelled
-  # bare exchange, so the input still displays after restore.
-  expect_identical(v1_message_contents(bare@messages), "u2")
+  # A cancelled bare exchange displays only its `input`.
+  expect_length(bare@messages, 0L)
   expect_identical(bare@status, "cancelled")
   # A legacy cancelled checkpoint, not Stop's terminal incomplete shape.
   expect_identical(bare@checkpoint, "valid")
@@ -1287,10 +1273,8 @@ test_that("An input-node leaf ends the path at its bare exchange", {
   bare <- record@nodes[["n_0003"]]
   expect_identical(bare@parent_id, "n_0002")
   expect_identical(v1_message_content(bare@input), "Try again")
-  # Recorded design decision (R-native shape): the input row
-  # leads the messages as a captured identity copy even on a cancelled
-  # bare exchange.
-  expect_identical(v1_message_contents(bare@messages), "Try again")
+  # A cancelled bare exchange displays only its `input`.
+  expect_length(bare@messages, 0L)
   expect_identical(bare@status, "cancelled")
   expect_null(bare@selected_child)
   # Both responses pair with the input as off-path sibling alternatives
@@ -1304,11 +1288,9 @@ test_that("An input-node leaf ends the path at its bare exchange", {
     pair <- record@nodes[[pair_id]]
     expect_identical(pair@parent_id, "n_0002")
     expect_identical(v1_message_content(pair@input), "Try again")
-    # Recorded design decision (R-native shape): the input row
-    # leads the messages as a captured identity copy.
     expect_identical(
       v1_message_contents(pair@messages),
-      c("Try again", answers[[pair_id]])
+      answers[[pair_id]]
     )
     expect_identical(pair@status, "ok")
     expect_false(pair_id %in% hist_v2_path_node_ids(record))

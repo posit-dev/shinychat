@@ -314,3 +314,16 @@ open_conversation <- function(app, id) {
     Sys.sleep(0.1)
   }
 }
+
+# The rows an exchange node displays, as `role: text` strings, in replay
+# order: its `input` (the sole owner of the user's row), then its messages.
+node_display <- function(node) {
+  rows <- c(list(node$input), node$messages)
+  vapply(
+    Filter(Negate(is.null), rows),
+    function(message) {
+      paste0(message$role, ": ", message$segments[[1]]$content)
+    },
+    character(1)
+  )
+}

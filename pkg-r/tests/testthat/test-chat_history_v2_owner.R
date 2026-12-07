@@ -55,10 +55,10 @@ test_that("a wire-admitted exchange is captured as one admission and one coheren
     expect_identical(node$children, list())
     expect_identical(node$input$role, "user")
     expect_identical(node$input$segments[[1]]$content, "hello")
+    # `input` owns the user's row; messages hold only what followed it.
     roles <- vapply(node$messages, function(m) m$role, character(1))
-    expect_identical(roles, c("user", "assistant"))
-    expect_identical(node$messages[[1]]$segments[[1]]$content, "hello")
-    expect_identical(node$messages[[2]]$segments[[1]]$content, "echo: hello")
+    expect_identical(roles, "assistant")
+    expect_identical(node$messages[[1]]$segments[[1]]$content, "echo: hello")
 
     # Turn state is a delta against the root's (empty) snapshot, and the
     # resolved recorded turns match the live client exactly.
@@ -99,7 +99,7 @@ test_that("a second exchange extends the exact-prefix delta chain", {
       function(m) m$role,
       character(1)
     )
-    expect_identical(roles, c("user", "assistant"))
+    expect_identical(roles, "assistant")
     # No system prompt effective: nothing recorded for it.
     expect_null(record$nodes$n_0000$state[["shinychat:system_prompt"]])
 
@@ -487,7 +487,7 @@ test_that("stored snapshots are detached plain lists, not the owner's record", {
     owner$record@nodes$n_0001@messages <- list()
     after <- only_record(store, partition)
     expect_identical(after$title, "one")
-    expect_length(after$nodes$n_0001$messages, 2L)
+    expect_length(after$nodes$n_0001$messages, 1L)
 
     # Admission and completion wrote distinct snapshots.
     expect_identical(store$puts[[1]]$nodes$n_0001$status, "pending")
@@ -1074,6 +1074,12 @@ test_that("a failed terminal prompt capture preserves display but not partial st
     owner <- resolve_history_owner(session, "chat")
     owner$on_user_input("question")
     receipt <- owner$bind_stream(client)
+    receipt$note_emitted(list(
+      role = "assistant",
+      segments = list(list(content = "answer", content_type = "markdown")),
+      deps = list(),
+      icon = NULL
+    ))
     client$set_turns(list(
       ellmer::Turn("user", "question"),
       ellmer::Turn("assistant", "answer")
@@ -1092,7 +1098,7 @@ test_that("a failed terminal prompt capture preserves display but not partial st
     node <- record$nodes$n_0001
     expect_identical(node$status, "ok")
     expect_identical(node$checkpoint, "invalid")
-    expect_identical(node$messages[[2]]$segments[[1]]$content, "answer")
+    expect_identical(node_display(node), c("user: question", "assistant: answer"))
     expect_null(node$state[["shinychat:turns"]])
     expect_identical(record$response_count, 1L)
     expect_false(receipt$current())
@@ -1374,12 +1380,10 @@ test_that("an owned provider error is a notification, not a live message, and re
       "The response stream could not be completed."
     )
     # The input plus the partial reply the stream emitted before it failed.
-    messages <- record$nodes$n_0001$messages
     expect_identical(
-      vapply(messages, function(m) m$role, ""),
-      c("user", "assistant")
+      node_display(record$nodes$n_0001),
+      c("user: hello", "assistant: partial reply")
     )
-    expect_identical(messages[[2]]$segments[[1]]$content, "partial reply")
     expect_false(grepl("provider failed", jsonlite::toJSON(record)))
     # The turns the client holds are the checkpoint, so the chat continues.
     expect_length(record$nodes$n_0001$state[["shinychat:turns"]]$data, 2L)
@@ -1394,17 +1398,6 @@ test_that("an owned provider error is a notification, not a live message, and re
     expect_identical(calls, 2L)
   })
 })
-
-# Messages an exchange node displays, as `role: text` strings, in order.
-node_display <- function(node) {
-  vapply(
-    node$messages,
-    function(message) {
-      paste0(message$role, ": ", message$segments[[1]]$content)
-    },
-    character(1)
-  )
-}
 
 # A deterministic client whose `stream_async()` appends the given complete
 # messages through `chat_append()` before its reply stream opens, as an app
@@ -1543,7 +1536,7 @@ test_that("several out-of-band notices keep their commit order between input and
       node_display(store$puts[[4]]$nodes$n_0001)[[2]],
       "assistant: notice one"
     )
-    expect_length(store$puts[[4]]$nodes$n_0001$messages, 5L)
+    expect_length(store$puts[[4]]$nodes$n_0001$messages, 4L)
   })
 })
 
@@ -1707,7 +1700,7 @@ test_that("a slash notice shown before a claimed stream is kept once, ahead of t
     expect_identical(
       node_display(store$puts[[2]]$nodes$n_0001),
       c(
-        "user: real stream",
+        "user: /claimed",
         "assistant: slash notice",
         "assistant: echo: real stream"
       )
@@ -1760,13 +1753,13 @@ test_that("slash notice capture preserves the pending UI boundary", {
           "assistant: slash notice"
         ),
         claim = c(
-          "user: native input",
+          "user: /notice",
           "assistant: prior pending UI",
           "assistant: slash notice",
           "assistant: echo: native input"
         ),
         c(
-          "user: native input",
+          "user: /notice",
           "assistant: prior pending UI",
           "assistant: echo: native input"
         )
@@ -2255,13 +2248,13 @@ test_that("a synchronous slash dispatch uses echoed input independently of model
     expect_length(hist_v2_resolve_turns(hist_v2_record_from_list(failed)), 0L)
     expect_identical(
       vapply(node$messages, `[[`, "", "role"),
-      c("user", "user", "assistant")
+      c("user", "assistant")
     )
     expect_identical(
       node_display(node)[1:2],
       c("user: /broken", "user: user notice")
     )
-    rich <- node$messages[[3]]$segments
+    rich <- node$messages[[2]]$segments
     expect_length(rich, 2L)
     expect_identical(rich[[1]]$html_deps[[1]]$name, "slash-rich")
     expect_match(rich[[2]]$content, "rich notice", fixed = TRUE)
@@ -2305,14 +2298,14 @@ test_that("returning from a stale slash scope does not trim replacement pending 
     expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
     expect_identical(
       node_display(store$puts[[2]]$nodes$n_0001),
-      "assistant: stale scoped notice"
+      c("user: /stale", "assistant: stale scoped notice")
     )
     chat$append(client$stream_async("fresh native input"))
     wait_for(session, function() length(store$puts) == 4L)
     expect_identical(
       node_display(store$puts[[4]]$nodes$n_0001),
       c(
-        "user: fresh native input",
+        "user: /replacement",
         "assistant: replacement notice",
         "assistant: echo: fresh native input"
       )

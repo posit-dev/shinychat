@@ -385,15 +385,19 @@ hist_v2_path_node_ids <- function(record, node_id = NULL) {
   path
 }
 
-# Zero-based message offsets along the selected path. Inputless positions
-# also contribute displayed messages.
+# Zero-based display offsets along the selected path, matching Python's
+# `iter_visible_inputs()`: an input-bearing node's `input` occupies one row of
+# the rendered transcript and each stored message occupies one more.
+# Inputless positions contribute only their messages.
 hist_v2_display_path <- function(record) {
   nodes <- record@nodes[hist_v2_path_node_ids(record)]
   offsets <- integer(length(nodes))
   offset <- 0L
   for (i in seq_along(nodes)) {
     offsets[[i]] <- offset
-    offset <- offset + length(nodes[[i]]@messages)
+    offset <- offset +
+      as.integer(!is.null(nodes[[i]]@input)) +
+      length(nodes[[i]]@messages)
   }
   list(nodes = nodes, offsets = offsets)
 }

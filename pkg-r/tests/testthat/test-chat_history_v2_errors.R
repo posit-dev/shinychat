@@ -217,7 +217,7 @@ pe_meta_node <- function(record, index) {
     if (!is.null(node@input) && identical(at, index)) {
       return(node_id)
     }
-    at <- at + length(node@messages)
+    at <- at + as.integer(!is.null(node@input)) + length(node@messages)
   }
   NULL
 }
@@ -383,10 +383,10 @@ test_that("A pre-stream rejection is a valid error checkpoint with the user inpu
     expect_identical(node$error$message, HIST_V2_ERROR_STREAM_START)
     expect_identical(raw$active_leaf, "n_0002")
     expect_identical(raw$response_count, 2L)
-    # The display is the user's input and nothing else.
-    expect_length(node$messages, 1L)
-    expect_identical(node$messages[[1]]$role, "user")
-    expect_identical(node$messages[[1]]$segments[[1]]$content, "hello")
+    # The display is the user's input and nothing else: `input` alone owns
+    # the row, and no assistant row is fabricated.
+    expect_length(node$messages, 0L)
+    expect_identical(node_display(node), "user: hello")
     # No new turns: the node resolves to its parent's context, which the
     # live client still holds.
     expect_length(node$state[["shinychat:turns"]]$data, 0L)
@@ -550,10 +550,9 @@ for (terminal_turns in c(FALSE, TRUE)) {
         expect_identical(node$error$message, HIST_V2_ERROR_STREAM_TERMINAL)
         # The input plus the partial reply the stream emitted; neither comes
         # from the client's turns.
-        expect_length(node$messages, 2L)
-        expect_identical(node$messages[[1]]$role, "user")
-        expect_identical(node$messages[[2]]$role, "assistant")
-        expect_identical(node$messages[[2]]$segments[[1]]$content, "echo: B")
+        expect_length(node$messages, 1L)
+        expect_identical(node$messages[[1]]$role, "assistant")
+        expect_identical(node_display(node), c("user: B", "assistant: echo: B"))
 
         live <- pe_live(fx$client)
         stored <- pe_resolved(fx, "n_0002")
@@ -865,7 +864,7 @@ test_that("A mid-stream failure's partial reply reloads with its footer and Retr
   # What the file keeps is what the live stream displayed.
   expect_identical(live, "echo: B")
   stored <- pe_raw(fx)$nodes$n_0002
-  expect_identical(stored$messages[[2]]$segments[[1]]$content, live)
+  expect_identical(stored$messages[[1]]$segments[[1]]$content, live)
   pe_reset_client(fx)
   seen <- pe_notifications()
   before <- pe_bytes(fx)
@@ -1406,16 +1405,8 @@ for (callback in c(FALSE, TRUE)) {
           # The slash display is retained: the command and what the handler
           # showed before it failed.
           expect_identical(
-            node$messages[[1]]$segments[[1]]$content,
-            "/broken now"
-          )
-          expect_identical(
-            vapply(node$messages, function(m) m$role, ""),
-            c("user", "assistant")
-          )
-          expect_identical(
-            node$messages[[2]]$segments[[1]]$content,
-            "handler note"
+            node_display(node),
+            c("user: /broken now", "assistant: handler note")
           )
           expect_identical(pe_resolved(fx, "n_0002"), pe_live(fx$client))
           expect_identical(pe_meta(spy, 2)$error_message, HIST_V2_ERROR_GENERIC)
