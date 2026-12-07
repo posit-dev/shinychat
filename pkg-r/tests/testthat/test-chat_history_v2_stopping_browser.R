@@ -135,7 +135,19 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
   app$wait_for_idle()
   expect_identical(app$get_value(export = "stream_status"), "idle")
   expect_false(app$get_js("logText().includes('late ordinary chunk')"))
-  expect_identical(records(), before)
+  # The ordinary stream's final drain captured the stopped client: the
+  # cancelled node is now a checkpoint with a model entry, and the late chunk
+  # is nowhere in the record.
+  held_record <- Filter(
+    function(text) grepl("held ordinary", text[[1]], fixed = TRUE),
+    records()
+  )
+  expect_length(held_record, 1L)
+  expect_false(grepl("late ordinary chunk", held_record[[1]], fixed = TRUE))
+  node <- jsonlite::fromJSON(held_record[[1]], simplifyVector = FALSE)$nodes$n_0001
+  expect_identical(node$status, "cancelled")
+  expect_identical(node$checkpoint, "valid")
+  expect_false(is.null(node$state[["shinychat:turns"]]))
   expect_identical(new_chat_outcome("new-after-ordinary"), "accepted")
   app$wait_for_js("logText().trim() === ''")
 })

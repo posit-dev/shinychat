@@ -994,7 +994,8 @@ test_that("cancellation revokes a suspended stream before its next send", {
     wait_for(session, function() any(grepl("echo: held", unlist(spy$messages))))
     expect_length(store$puts, 1L)
     session$setInputs(chat_cancel = 1L)
-    # Stop settles the exchange as cancelled, without a checkpoint.
+    # Stop settles the exchange as cancelled, without a checkpoint; the
+    # ordinary stream's final drain captures it later.
     expect_length(store$puts, 2L)
     expect_identical(store$puts[[2]]$nodes$n_0001$status, "cancelled")
     expect_identical(store$puts[[2]]$nodes$n_0001$checkpoint, "invalid")
@@ -1024,16 +1025,18 @@ test_that("cancellation revokes a suspended stream before its next send", {
       !identical(shiny::isolate(chat$status()), "streaming")
     })
     expect_false(any(grepl("late chunk", unlist(spy$messages))))
-    expect_length(store$puts, 2L)
+    # The drain wrote the captured checkpoint, and nothing from the late chunk.
+    expect_length(store$puts, 3L)
+    expect_identical(store$puts[[3]]$nodes$n_0001$checkpoint, "valid")
     # leaving the cancelled exchange goes through New chat (clear()
     # refuses whenever history is on, B); the cancelled exchange is never
     # saved as a new conversation's record.
     shiny::isolate(chat$new_chat())
     submit_chat_input(session, "fresh")
-    wait_for(session, function() length(store$puts) == 4L)
+    wait_for(session, function() length(store$puts) == 5L)
     expect_true(any(grepl("fresh tail", unlist(spy$messages))))
-    expect_false(identical(store$puts[[1]]$id, store$puts[[4]]$id))
-    expect_identical(store$puts[[4]]$nodes$n_0001$checkpoint, "valid")
+    expect_false(identical(store$puts[[1]]$id, store$puts[[5]]$id))
+    expect_identical(store$puts[[5]]$nodes$n_0001$checkpoint, "valid")
   })
 })
 

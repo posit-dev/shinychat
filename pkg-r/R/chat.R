@@ -1984,6 +1984,15 @@ chat_append_stream <- function(
     session = session,
     ownership = ownership
   )
+  # Only a stream that fulfilled after running may be captured by a Stop's
+  # final drain; a rejection never certifies the stopped client context.
+  fulfilled <- FALSE
+  if (!is.null(ownership)) {
+    result <- promises::then(result, function(value) {
+      fulfilled <<- TRUE
+      value
+    })
+  }
   # Handle erroneous result...
   result <- promises::catch(result, function(reason) {
     # ...but rethrow the error as a silent error, so the caller can also handle
@@ -1992,10 +2001,15 @@ chat_append_stream <- function(
     cnd_signal(reason)
   })
   # The single final-settlement choke point: once the coroutine has settled,
-  # no pull of the producer is outstanding, so a stopped receipt drains.
-  # This is not producer quiescence; detached producer work is out of scope.
+  # no pull of the producer is outstanding, so a stopped receipt drains. Any
+  # ellmer generator cleanup has already run, so this is where an ordinary
+  # Stop captures its partial turn, before the caller's ExtendedTask resolves
+  # and a pending client replacement is applied. This is not producer
+  # quiescence; detached producer work is out of scope.
   if (!is.null(ownership)) {
-    result <- promises::finally(result, function() ownership$drained())
+    result <- promises::finally(result, function() {
+      ownership$drained(final = fulfilled)
+    })
   }
 
   promises::catch(result, function(reason) {

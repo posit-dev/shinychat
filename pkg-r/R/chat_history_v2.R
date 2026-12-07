@@ -913,6 +913,8 @@ HistoryOwnerV2 <- R6::R6Class(
         return(NULL)
       }
       identity <- new.env(parent = emptyenv())
+      identity$client <- client
+      identity$admitted_turns <- private$admitted_parent_turns(client)
       private$stream_identity <- identity
       current <- function() {
         identical(private$phases$responding, node_id) &&
@@ -961,11 +963,14 @@ HistoryOwnerV2 <- R6::R6Class(
         # The final settlement of whatever pulls this receipt's producer, or
         # an exit where no pull will start. No pull is outstanding after
         # this, so it releases a Stop's `stopping` gate for this receipt.
-        # It is not proof that the producer is quiescent and never reads,
-        # writes, or captures the client. Idempotent.
-        drained = function() {
+        # It is not proof that the producer is quiescent. `final` is TRUE
+        # only for the settlement of a stream that fulfilled after running
+        # (never a no-pull exit or a rejection): the one drain that may
+        # capture a continuable Stop (`capture_stopped()`) before the gate
+        # is released. Idempotent.
+        drained = function(final = FALSE) {
           identity$drained <- TRUE
-          private$release_stopping(identity)
+          private$release_stopping(identity, capture = isTRUE(final))
         },
         finish = function() {
           # Called by the terminal response path, after capture/publication
@@ -1185,6 +1190,16 @@ HistoryOwnerV2 <- R6::R6Class(
       stopping <- private$enter_stopping(identity, node_id)
       private$end_open_stream()
       settled <- private$settle_cancelled(node_id, identity)
+      if (stopping && settled) {
+        # Only an ordinary input stream that actually opened can be captured
+        # when it drains; the display-only terminal just written stays the
+        # fallback for every other case.
+        identity$continuable <- identical(
+          private$pending_input_source,
+          "input"
+        ) &&
+          isTRUE(identity$started)
+      }
       private$revoke_stream()
       private$phases$responding <- NULL
       if (stopping || settled) {
@@ -2094,7 +2109,7 @@ HistoryOwnerV2 <- R6::R6Class(
           !private$restriction_allows_resubmit(target) ||
             (identical(kind, "retry") &&
               rlang::is_string(target) &&
-              identical(record@nodes[[target]]@status, "error") &&
+              record@nodes[[target]]@status %in% c("error", "cancelled") &&
               !hist_v2_node_not_sent(record@nodes[[target]]))
         ) {
           hist_v2_reject_transition("read_only")
@@ -2178,7 +2193,7 @@ HistoryOwnerV2 <- R6::R6Class(
       if (hist_v2_node_not_sent(node)) {
         return(identical(target, record@active_leaf))
       }
-      identical(node@status, "error") && !is.null(node@input)
+      node@status %in% c("error", "cancelled") && !is.null(node@input)
     },
 
     # The one staged path shared by Edit and Retry: stage a new sibling under
@@ -2411,7 +2426,7 @@ HistoryOwnerV2 <- R6::R6Class(
       node <- record@nodes[[node_id]]
       if (
         is.null(node) ||
-          !(node@status %in% c("ok", "error")) ||
+          !(node@status %in% c("ok", "error", "cancelled")) ||
           !identical(node@checkpoint, "candidate")
       ) {
         return(invisible())
@@ -2659,7 +2674,7 @@ HistoryOwnerV2 <- R6::R6Class(
                   identical(id, record@active_leaf) && private$can_resubmit()
                 } else {
                   # The click checks producer state and preflights the parent.
-                  failed &&
+                  (failed || identical(node@status, "cancelled")) &&
                     parent_editable &&
                     private$live_model_trustworthy() &&
                     !private$in_phase("stopping")
@@ -2862,17 +2877,36 @@ HistoryOwnerV2 <- R6::R6Class(
       TRUE
     },
 
-    # Drain only clears the matching entry and republishes transition state.
-    # It never reads, writes, captures, or clears the client.
-    release_stopping = function(identity) {
+    # A drain clears the matching entry and republishes transition state.
+    # Only the final settlement of a continuable Stop (`capture`) first
+    # attempts the model capture; the gate is released after that attempt,
+    # whatever its outcome, so continuation is published only once the
+    # checkpoint is known. The client is never written or cleared.
+    release_stopping = function(identity, capture = FALSE) {
       entries <- private$phases$stopping
-      remaining <- Filter(
-        function(entry) !identical(entry$identity, identity),
+      matched <- Filter(
+        function(entry) identical(entry$identity, identity),
         entries
       )
-      if (length(remaining) == length(entries)) {
+      if (!length(matched)) {
         return(invisible(FALSE))
       }
+      if (capture && isTRUE(identity$continuable)) {
+        identity$continuable <- FALSE
+        shiny::withReactiveDomain(
+          private$session,
+          tryCatch(
+            private$capture_stopped(matched[[1]]),
+            error = function(e) {
+              notify_error("Could not capture the stopped response", e)
+            }
+          )
+        )
+      }
+      remaining <- Filter(
+        function(entry) !identical(entry$identity, identity),
+        private$phases$stopping
+      )
       private$phases$stopping <- if (length(remaining)) remaining
       if (is.null(private$phases$stopping) && private$still_attached()) {
         private$publish_transition_state()
@@ -2882,14 +2916,119 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible(TRUE)
     },
 
-    # Stop's terminal write: `cancelled` with an invalid checkpoint, holding
-    # only what R displayed for the exchange (its pending UI and the partial
-    # reply the receipt folded). The accepted input replays from `input`, as
-    # for any terminal incomplete position. Nothing is read from or captured
-    # for the client or the app: the producer may still be running, so no
-    # model or values entry is written and the node never continues; Retry
-    # restores its valid parent once the stream drains. Returns whether the
-    # exchange was settled. A failed write is reported, never raised.
+    # The final drain of an ordinary Stop promotes the cancelled terminal to
+    # an ordinary checkpoint: the client's context, which ellmer has by now
+    # closed off with the partial assistant turn, is captured through the
+    # normal model path, and app values follow reactive settlement
+    # (`settle_response()`). Every identity must still match: record, node
+    # (this receipt's childless, still-selected cancelled terminal), receipt
+    # and client. The captured tail must be the accepted input followed by
+    # an assistant outcome; with no pull ever made, the client holds only
+    # parent context and the node stays display-only without a report. A
+    # failure in capture or in the write leaves the `cancelled` + `invalid`
+    # terminal that Stop wrote (and its display) in memory and in the store,
+    # and is reported. Returns whether the promoted record was written.
+    capture_stopped = function(entry) {
+      identity <- entry$identity
+      node_id <- entry$node_id
+      record <- self$record
+      node <- if (!is.null(record)) record@nodes[[node_id]]
+      client <- identity$client
+      if (
+        !private$still_attached() ||
+          is.null(node) ||
+          !identical(record@id, entry$record_id) ||
+          !identical(node@status, "cancelled") ||
+          !identical(node@checkpoint, "invalid") ||
+          is.null(node@input) ||
+          !identical(record@active_leaf, node_id) ||
+          hist_v2_has_children(record, node_id) ||
+          !identical(client, private$client) ||
+          !private$source_writable()
+      ) {
+        return(FALSE)
+      }
+      if (!private$stopped_tail_matches(client, identity$admitted_turns, node)) {
+        return(FALSE)
+      }
+      turns <- get_turns_recorded(client)
+      captured <- private$capture_model(record, node_id, client, turns)
+      hist_v2_check_serializable(captured)
+      settle <- length(private$save_callbacks) > 0L
+      captured@nodes[[node_id]]@checkpoint <- if (settle) {
+        "candidate"
+      } else {
+        "valid"
+      }
+      if (!settle) {
+        captured@response_count <- captured@response_count + 1L
+      }
+      self$record <- captured
+      written <- tryCatch(
+        {
+          private$put_record()
+          TRUE
+        },
+        error = function(e) {
+          self$record <- record
+          notify_error("Could not save the stopped response", e)
+          FALSE
+        }
+      )
+      if (!written) {
+        return(FALSE)
+      }
+      private$model_attached <- TRUE
+      if (settle) {
+        private$schedule_settlement(node_id, record@id)
+      }
+      TRUE
+    },
+
+    # Whether the client turns after the admitted context open with the
+    # accepted user input and end with an assistant turn. A stream that
+    # never pulled (parent context only) or a client the producer rewrote
+    # does not match; the node then stays display-only, which is not an
+    # error.
+    stopped_tail_matches = function(client, admitted_turns, node) {
+      turns <- client$get_turns()
+      count <- length(turns)
+      ok <- count >= admitted_turns + 2L &&
+        identical(turns[[admitted_turns + 1L]]@role, "user") &&
+        identical(turns[[count]]@role, "assistant")
+      if (ok) {
+        sent <- paste(
+          unlist(
+            lapply(turns[[admitted_turns + 1L]]@contents, function(content) {
+              if (S7::S7_inherits(content, ellmer::ContentText)) {
+                content@text
+              }
+            }),
+            use.names = FALSE
+          ),
+          collapse = "\n"
+        )
+        accepted <- paste(
+          map_chr(node@input@segments, function(segment) {
+            as.character(segment[["content"]] %||% "")
+          }),
+          collapse = "\n"
+        )
+        ok <- identical(sent, accepted)
+      }
+      ok
+    },
+
+    # Stop's immediate terminal write: `cancelled` with an invalid checkpoint,
+    # holding only what R displayed for the exchange (its pending UI and the
+    # partial reply the receipt folded). The accepted input replays from
+    # `input`, as for any terminal incomplete position. Nothing is read from
+    # or captured for the client or the app here: the producer may still be
+    # pulling, so this write is display-only and Retry restores the valid
+    # parent. An ordinary input stream is promoted to a checkpoint when it
+    # drains (`capture_stopped()`); every other producer keeps this terminal.
+    # Returns whether the exchange was settled. A failed write is reported,
+    # never raised.
     settle_cancelled = function(node_id, identity) {
       record <- self$record
       node <- if (!is.null(record) && !is.null(node_id)) {
