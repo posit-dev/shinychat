@@ -495,8 +495,9 @@ test_that("synchronous echoed slash commands capture only real client state", {
     jsonlite::fromJSON(files, simplifyVector = FALSE)
   }
   message_text <- function(record, id) {
+    # The rows the node displays: its `input`, then its stored messages.
     vapply(
-      record$nodes[[id]]$messages,
+      c(list(record$nodes[[id]]$input), record$nodes[[id]]$messages),
       function(message) {
         message$segments[[1]]$content
       },
@@ -1634,8 +1635,9 @@ test_that("idle slash can swap immediately and capture display with the live cli
     jsonlite::fromJSON(files, simplifyVector = FALSE)
   }
   message_text <- function(record, id) {
+    # The rows the node displays: its `input`, then its stored messages.
     vapply(
-      record$nodes[[id]]$messages,
+      c(list(record$nodes[[id]]$input), record$nodes[[id]]$messages),
       function(message) {
         message$segments[[1]]$content
       },
@@ -1825,14 +1827,14 @@ test_that("a fresh browser session registers the HTML dependencies of replayed d
     read_record()
   }
 
-  # Model-derived display: the live stream shows plain text, so only the
-  # captured tool card knows about its icon's dependency.
+  # Emitted model display: the stream's tool card arrives live with its icon's
+  # dependency, and the stored message carries the same dependency.
   submit("go")
   app$wait_for_js(
-    "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === 'tool answer'"
+    "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText.includes('tool answer')"
   )
   settled("n_0001")
-  expect_false(app$get_js("window.hdModelDep === true"))
+  expect_true(app$get_js("window.hdModelDep === true"))
 
   # Slash display: the live append registers its dependency on arrival.
   submit("/widget now")

@@ -103,15 +103,14 @@ test_that("public composer: an attachment on ordinary input reaches the wire, th
   ))
   expect_identical(pub_output(app, "provider_calls"), "1")
 
-  # The stored exchange carries the attachment on the input and the message.
+  # The stored exchange carries the attachment on the input only.
   step <- pub_wait_for_node(history_dir, "n_0001")
   expect_identical(step$nodes$n_0001$input$segments[[1]]$content, "with file")
   expect_identical(step$nodes$n_0001$input$attachments[[1]]$name, "draft.txt")
   expect_identical(step$nodes$n_0001$input$attachments[[1]]$mime, "text/plain")
-  expect_identical(
-    step$nodes$n_0001$messages[[1]]$attachments,
-    step$nodes$n_0001$input$attachments
-  )
+  # `input` alone owns the user's row: messages hold only the reply.
+  expect_identical(step$nodes$n_0001$messages[[1]]$role, "assistant")
+  expect_null(step$nodes$n_0001$messages[[1]]$attachments)
 })
 
 test_that("public composer: a refused draft keeps its text and its staged attachment", {
@@ -255,10 +254,9 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
     step$nodes$n_0001$input$attachments[[1]]$name,
     "programmatic.txt"
   )
-  expect_identical(
-    step$nodes$n_0001$messages[[1]]$attachments,
-    step$nodes$n_0001$input$attachments
-  )
+  # `input` alone owns the user's row: messages hold only the reply.
+  expect_identical(step$nodes$n_0001$messages[[1]]$role, "assistant")
+  expect_null(step$nodes$n_0001$messages[[1]]$attachments)
 
   # Programmatic submit = TRUE: one wire send for the new value, admitted
   # once and answered once.
