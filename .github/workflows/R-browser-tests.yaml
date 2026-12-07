@@ -44,9 +44,8 @@ jobs:
         working-directory: pkg-r
         shell: Rscript {0}
         run: |
-          options(testthat.progress.max_fails = Inf)
           devtools::test(
             filter = "browser",
-            reporter = "progress",
+            reporter = "check",
             stop_on_failure = TRUE
           )
