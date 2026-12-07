@@ -39,10 +39,11 @@ Suggests:
     covr,
     knitr,
     later,
+    paparazzi,
     rmarkdown,
-    shinytest2,
     testthat (>= 3.0.0),
     withr
+Remotes: posit-dev/paparazzi
 VignetteBuilder: 
     knitr,
     rmarkdown
