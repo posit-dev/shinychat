@@ -111,7 +111,8 @@ test_that("browser records a provider error, restores its footer and retries it 
   expect_identical(failed$nodes$n_0002$status, "error")
   expect_identical(failed$nodes$n_0002$checkpoint, "valid")
   expect_identical(failed$nodes$n_0002$error$message, error_text)
-  expect_length(failed$nodes$n_0002$messages, 1L)
+  # The input is the node's only row: no assistant row is fabricated.
+  expect_length(failed$nodes$n_0002$messages, 0L)
   expect_false(grepl("private-detail-4711", rawToChar(bytes()), fixed = TRUE))
   seed$stop()
   on_disk <- bytes()
@@ -236,9 +237,9 @@ test_that("browser keeps the partial reply of a failed stream live and after rel
   expect_identical(node$checkpoint, "valid")
   expect_identical(
     vapply(node$messages, function(m) m$role, ""),
-    c("user", "assistant")
+    "assistant"
   )
-  expect_identical(node$messages[[2]]$segments[[1]]$content, "echo: second")
+  expect_identical(node$messages[[1]]$segments[[1]]$content, "echo: second")
   expect_false(grepl("private-detail-4711", jsonlite::toJSON(failed)))
   seed$stop()
 

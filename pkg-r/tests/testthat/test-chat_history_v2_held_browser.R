@@ -136,10 +136,8 @@ test_that("held edits retain files on refusal and replay accepted files", {
   record <- jsonlite::fromJSON(file, simplifyVector = FALSE)
   accepted <- record$nodes[[record$active_leaf]]
   expect_identical(accepted$input$attachments[[1]]$name, "draft.txt")
-  expect_identical(
-    accepted$messages[[1]]$attachments,
-    accepted$input$attachments
-  )
+  # `input` alone owns the attachment row.
+  expect_null(accepted$messages[[1]]$attachments)
   app$run_js(sprintf(
     "inject({type: 'history_update', enabled: true, conversations: [], active_id: '%s', active_read_only: true});",
     record$id

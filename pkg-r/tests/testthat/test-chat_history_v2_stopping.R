@@ -261,7 +261,8 @@ test_that("Retry metadata is disabled while stopping and enabled after drain", {
     )
     run_slash(session, "held", "held")
     wait_for(session, function() shown(spy, "echo: held input"))
-    index <- as.character(length(owner$record@nodes$n_0001@messages))
+    # One row for the failed exchange's input plus its stored messages.
+    index <- as.character(1L + length(owner$record@nodes$n_0001@messages))
 
     spy$messages <- list()
     session$setInputs(chat_cancel = 1L)

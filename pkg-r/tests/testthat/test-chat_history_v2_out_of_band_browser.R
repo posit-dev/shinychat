@@ -62,10 +62,11 @@ test_that("an out-of-band notice keeps its position through a fresh browser rest
   }
   record <- read_record()
   expect_length(files(), 1L)
-  # One exchange, no sibling position for the notice, three stored messages.
+  # One exchange, no sibling position for the notice, and the question held
+  # once in `input` ahead of two stored messages.
   expect_named(record$nodes, c("n_0000", "n_0001"))
   stored <- vapply(
-    record$nodes$n_0001$messages,
+    c(list(record$nodes$n_0001$input), record$nodes$n_0001$messages),
     function(message) message$segments[[1]]$content,
     character(1)
   )

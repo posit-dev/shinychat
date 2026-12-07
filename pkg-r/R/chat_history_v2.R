@@ -20,16 +20,18 @@
 #    including a staged edit that has already admitted a response.
 # 2. `bind_stream()` associates the response with its opening node. Chunks
 #    update display without persisting partial replies; the receipt also
-#    folds what the stream emitted, kept only if the exchange fails or is
-#    stopped. Stop (`cancel_stream()`) settles the exchange as a display-only
-#    cancelled terminal and revokes the receipt, so a late result cannot
-#    update the record.
+#    folds what the stream emitted, which is the exchange's stored reply
+#    whatever its outcome. Stop (`cancel_stream()`) settles the exchange as
+#    a display-only cancelled terminal and revokes the receipt, so a late
+#    result cannot update the record.
 #    `append_ui()` and `begin_ui_stream()` share `ui_append_kind()` to route
 #    programmatic content to an open exchange, an inputless position, or
 #    display only. Complete appends inside a slash scope use the same pending
 #    buffer as other UI for that exchange.
-# 3. `conclude_exchange()` uses `derive_exchange_display()` to assemble the
-#    exchange's messages. `conclude_position()` records the outcome and
+# 3. `conclude_exchange()` stores the exchange's displayed messages
+#    (`captured_display()`: pending UI plus the emitted reply; the accepted
+#    input replays from `input`), independent of the model capture.
+#    `conclude_position()` records the outcome and
 #    validates captured model state with `hist_v2_check_serializable()`.
 #    When model capture succeeds and `on_save` callbacks are registered,
 #    the node stays a candidate until `settle_response()` captures app values
@@ -825,7 +827,7 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Publish only a complete terminal frame; content can survive a failed capture.
-    on_response = function(ownership, input_display = FALSE) {
+    on_response = function(ownership, no_producer = FALSE) {
       if (private$in_phase("replaying")) {
         return(invisible())
       }
@@ -846,8 +848,8 @@ HistoryOwnerV2 <- R6::R6Class(
         "ok",
         NULL,
         ownership$client,
-        ownership$display_parent_turns,
-        input_display,
+        ownership$admitted_turns,
+        no_producer,
         ownership
       )
     },
@@ -858,7 +860,7 @@ HistoryOwnerV2 <- R6::R6Class(
     # generic message. Without a stream association, use the live client.
     on_response_error = function(
       error = HIST_V2_ERROR_GENERIC,
-      input_display = FALSE,
+      no_producer = FALSE,
       ownership = NULL
     ) {
       node_id <- private$phases$responding
@@ -879,9 +881,9 @@ HistoryOwnerV2 <- R6::R6Class(
         if (is.null(ownership)) {
           private$admitted_parent_turns(client)
         } else {
-          ownership$display_parent_turns
+          ownership$admitted_turns
         },
-        input_display,
+        no_producer,
         ownership
       )
     },
@@ -919,7 +921,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       list(
         client = client,
-        display_parent_turns = private$admitted_parent_turns(client),
+        admitted_turns = private$admitted_parent_turns(client),
         exchange_id = node_id,
         owner = self,
         set_open = function(open) {
@@ -1021,7 +1023,7 @@ HistoryOwnerV2 <- R6::R6Class(
             private$end_open_stream()
             self$on_response_error(
               HIST_V2_ERROR_GENERIC,
-              input_display = is.null(private$stream_identity)
+              no_producer = is.null(private$stream_identity)
             )
           } else if (is.null(private$stream_identity)) {
             deferred <- isTRUE(scope$deferred) ||
@@ -1036,7 +1038,7 @@ HistoryOwnerV2 <- R6::R6Class(
               if (!is.null(ownership)) {
                 # No producer: the handler already returned.
                 ownership$drained()
-                self$on_response(ownership, input_display = TRUE)
+                self$on_response(ownership, no_producer = TRUE)
               }
             } else if (!is.null(scope$pending_prefix)) {
               # No producer claimed these appends before handler return.
@@ -1812,22 +1814,12 @@ HistoryOwnerV2 <- R6::R6Class(
     replay_display = function(record) {
       chat_clear(private$chat_id, session = private$session)
       chat_set_greeting(private$chat_id, NULL, session = private$session)
-      for (node_id in hist_v2_path_node_ids(record)) {
-        node <- record@nodes[[node_id]]
-        if (hist_v2_node_not_sent(node)) {
-          restore_history_message(
-            private$chat_id,
-            hist_v2_stored_message_to_list(node@input),
-            session = private$session
-          )
-        }
-        for (message in node@messages) {
-          restore_history_message(
-            private$chat_id,
-            hist_v2_captured_message_to_list(message),
-            session = private$session
-          )
-        }
+      for (message in hist_v2_display_messages(record)) {
+        restore_history_message(
+          private$chat_id,
+          message,
+          session = private$session
+        )
       }
     },
 
@@ -2912,9 +2904,9 @@ HistoryOwnerV2 <- R6::R6Class(
         return(FALSE)
       }
       record <- hist_v2_finish_exchange(record, node_id, "cancelled", NULL)
-      record@nodes[[node_id]]@messages <- c(
-        private$pending_ui_for(node_id),
-        Filter(Negate(is.null), list(private$stream_partial(identity)))
+      record@nodes[[node_id]]@messages <- private$captured_display(
+        node_id,
+        identity = identity
       )
       record@nodes[[node_id]]@checkpoint <- "invalid"
       self$record <- record
@@ -2954,13 +2946,26 @@ HistoryOwnerV2 <- R6::R6Class(
       }
     },
 
+    # Conclude an exchange from its captured display and its model capture,
+    # which are independent facts correlated here. The display is what the
+    # exchange actually showed: out-of-band UI buffered for it plus the reply
+    # its receipt folded as the stream emitted it, whatever the outcome. The
+    # accepted input replays from `input` and is not part of it. Model turns
+    # never reconstruct display.
+    #
+    # `admitted_turns` and `no_producer` serve only the model capture: a
+    # client whose context shrank below the one admitted for the exchange
+    # cannot record a coherent checkpoint. A replacement client can start
+    # with less context than the saved parent; only a shrink relative to
+    # its own admitted context fails. A slash handler with no producer is
+    # not expected to grow the client.
     conclude_exchange = function(
       node_id,
       status,
       error,
       client,
-      display_parent_turns,
-      input_display,
+      admitted_turns,
+      no_producer,
       ownership,
       turns = get_turns_recorded(client),
       turns_entry = private$model_turns_entry(record, node_id, turns)
@@ -2970,39 +2975,14 @@ HistoryOwnerV2 <- R6::R6Class(
         node_id,
         status,
         error,
-        messages = {
-          n_turns <- length(turns)
-          # A replacement client can start with less context than the saved
-          # parent. Only a shrink relative to its own admitted context fails.
-          if (!input_display && n_turns < display_parent_turns) {
+        messages = private$captured_display(node_id, ownership),
+        capture = function(record) {
+          if (!no_producer && length(turns) < admitted_turns) {
             rlang::abort(
               "Client turn history shrank below the admitted context.",
               class = "shinychat_error_invalid_record"
             )
           }
-          # Keep the existing display on a turn read/entry error. A later
-          # prompt or detach error keeps the display derived below instead.
-          if (!hist_v2_has_children(record, node_id)) {
-            force(turns_entry)
-          }
-          private$derive_exchange_display(
-            record@nodes[[node_id]],
-            client,
-            turns,
-            display_parent_turns,
-            input_display,
-            status,
-            private$pending_ui_for(node_id),
-            partial = if (!identical(status, "ok")) {
-              if (is.null(ownership)) {
-                private$stream_partial(private$stream_identity)
-              } else {
-                ownership$partial()
-              }
-            }
-          )
-        },
-        capture = function(record) {
           private$capture_model(
             record,
             node_id,
@@ -3015,6 +2995,23 @@ HistoryOwnerV2 <- R6::R6Class(
         client = client,
         ownership = ownership
       )
+    },
+
+    # The messages an exchange displayed after its accepted input, in commit
+    # order: buffered pending UI, then the reply its receipt folded as
+    # emitted (none when it displayed nothing). Without a receipt, the
+    # owner's open stream association supplies the reply.
+    captured_display = function(
+      node_id,
+      ownership = NULL,
+      identity = private$stream_identity
+    ) {
+      reply <- if (is.null(ownership)) {
+        private$stream_partial(identity)
+      } else {
+        ownership$partial()
+      }
+      c(private$pending_ui_for(node_id), Filter(Negate(is.null), list(reply)))
     },
 
     # Finish and publish one position. A derived display survives a failure
@@ -3122,90 +3119,6 @@ HistoryOwnerV2 <- R6::R6Class(
         )
       }
       invisible()
-    },
-
-    derive_exchange_display = function(
-      node,
-      client,
-      turns,
-      display_parent_turns,
-      input_display,
-      status,
-      ui_messages,
-      partial = NULL
-    ) {
-      # Out-of-band UI sits between the accepted input, which every display
-      # starts with, and the response. It is in-memory composition: the
-      # stored node holds ordinary messages only.
-      with_ui <- function(messages, after) {
-        append(messages, ui_messages, after = after)
-      }
-      if (input_display || !identical(status, "ok")) {
-        # A synchronous slash handler displays its echoed input and appends,
-        # not a reply inferred from turns. A failed exchange also starts from
-        # the accepted input and keeps the partial reply its stream emitted
-        # (`partial`), not one inferred from turns; the failure itself is a
-        # notification, not part of the record.
-        user <- list(
-          role = "user",
-          segments = node@input@segments,
-          attachments = node@input@attachments
-        )
-        if (length(user$attachments)) {
-          user <- strip_stored_attachment_content(user)
-        }
-        return(c(
-          with_ui(
-            list(new_hist_v2_captured_message(
-              "user",
-              user$segments,
-              attachments = user$attachments
-            )),
-            1L
-          ),
-          if (!is.null(partial)) list(partial)
-        ))
-      }
-
-      # The display offset belongs to the admitted client, not the baseline
-      # used to store a turn delta. Those can differ after a client swap.
-      n_turns <- length(turns)
-      new_turns <- if (n_turns > display_parent_turns) {
-        turns[(display_parent_turns + 1L):n_turns]
-      } else {
-        list()
-      }
-      live_groups <- group_ellmer_turns(lapply(
-        new_turns,
-        ellmer::contents_replay,
-        tools = client$get_tools()
-      ))
-      stored_messages <- derive_stored_ui_messages(
-        live_groups,
-        tools = client$get_tools(),
-        session = private$session
-      )
-      user <- match("user", map_chr(stored_messages, function(m) m[["role"]]))
-      if (!is.na(user) && length(node@input@attachments)) {
-        stored_messages[[user]]$attachments <- node@input@attachments
-        stored_messages[[user]] <- strip_stored_attachment_content(
-          stored_messages[[user]]
-        )
-      }
-      captured <- lapply(stored_messages, function(message) {
-        new_hist_v2_captured_message(
-          role = message$role,
-          segments = segments_with_html_deps(
-            message$segments,
-            message$htmlDeps
-          ),
-          attachments = message$attachments
-        )
-      })
-      c(
-        node@messages,
-        with_ui(captured, if (is.na(user)) 0L else user)
-      )
     },
 
     # --- Record repository and eviction -----------------------------------

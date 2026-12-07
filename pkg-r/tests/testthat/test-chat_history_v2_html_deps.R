@@ -1,8 +1,8 @@
 # HTML dependencies a message needs ride in the v2 record on the message's
 # first string segment (`html_deps`, the shared record's home for them), so a
 # fresh session replaying the conversation registers them again. Both display
-# capture paths are covered: model-turn-derived display and slash-command
-# display.
+# capture paths are covered: the display a model stream emitted and
+# slash-command display.
 
 hd_dependency <- function(name, env = parent.frame()) {
   dir <- withr::local_tempdir(.local_envir = env)
@@ -22,7 +22,8 @@ hd_dep_names <- function(deps) {
   vapply(deps, function(dep) dep$name, character(1))
 }
 
-# The `html_deps` carried by each message of the one exchange node.
+# The `html_deps` carried by each stored message of the one exchange node (the
+# user's `input` row is not among them).
 hd_message_deps <- function(raw, node_id = "n_0001") {
   lapply(raw$nodes[[node_id]]$messages, function(message) {
     unlist(lapply(message$segments, function(seg) hd_dep_names(seg$html_deps)))
@@ -106,7 +107,7 @@ test_that("captured message deps survive the record round trip and stay absent w
   expect_identical(hist_v2_detach_record(parsed), raw)
 })
 
-test_that("model-derived display keeps tool-card dependencies for a fresh session", {
+test_that("emitted model-stream display keeps tool-card dependencies for a fresh session", {
   dep <- hd_dependency("hd-model-dep")
   store <- InMemoryConversationStore$new()
   raw <- NULL
@@ -158,9 +159,10 @@ test_that("slash display keeps its dependencies for a fresh session", {
     raw <<- only_record(store, partition)
   })
   deps <- hd_message_deps(raw)
-  # The echoed user command carries none; the displayed answer carries it.
-  expect_length(deps[[1]], 0L)
-  expect_true("hd-slash-dep" %in% deps[[length(deps)]])
+  # The echoed user command is the node's `input`; the one stored message is
+  # the displayed answer, which carries the dependency.
+  expect_length(deps, 1L)
+  expect_true("hd-slash-dep" %in% deps[[1]])
 
   envelopes <- hd_replay_envelopes(raw)
   sent <- unlist(lapply(envelopes, function(e) hd_dep_names(e$html_deps)))
@@ -216,11 +218,11 @@ test_that("an out-of-band notice keeps its dependencies for a fresh session", {
     raw <<- only_record(store, partition)
   })
   deps <- hd_message_deps(raw)
-  # user input, notice, streamed reply: only the notice needs the dependency.
-  expect_length(deps, 3L)
-  expect_length(deps[[1]], 0L)
-  expect_true("hd-notice-dep" %in% deps[[2]])
-  expect_length(deps[[3]], 0L)
+  # notice, streamed reply (the user input is the node's `input`): only the
+  # notice needs the dependency.
+  expect_length(deps, 2L)
+  expect_true("hd-notice-dep" %in% deps[[1]])
+  expect_length(deps[[2]], 0L)
 
   envelopes <- hd_replay_envelopes(raw)
   sent <- unlist(lapply(envelopes, function(e) hd_dep_names(e$html_deps)))

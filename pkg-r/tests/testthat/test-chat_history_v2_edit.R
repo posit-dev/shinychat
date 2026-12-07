@@ -550,8 +550,8 @@ test_that("navigation preflights target state and restricts a failed app restore
     )[[1]]$data
     # With `exchange_id` gone from the wire shape (it matches Python's
     # ExchangeMetadata), locate the entry's node through the record instead:
-    # metadata keys are the path message index where each node's exchange
-    # starts.
+    # metadata keys are the path display index where each node's exchange
+    # starts: one row for its input, then each stored message.
     metadata_node <- function(record, key) {
       at <- 0L
       for (node_id in hist_v2_path_node_ids(record)) {
@@ -559,7 +559,7 @@ test_that("navigation preflights target state and restricts a failed app restore
         if (!is.null(node@input) && identical(at, key)) {
           return(node_id)
         }
-        at <- at + length(node@messages)
+        at <- at + as.integer(!is.null(node@input)) + length(node@messages)
       }
       NULL
     }

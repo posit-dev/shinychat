@@ -63,15 +63,7 @@ stored_text <- function(store) {
   )
 }
 
-node_texts <- function(node) {
-  vapply(
-    node$messages,
-    function(message) {
-      paste0(message$role, ": ", message$segments[[1]]$content)
-    },
-    character(1)
-  )
-}
+node_texts <- node_display
 
 ui_dependency <- function(name, env = parent.frame()) {
   dir <- withr::local_tempdir(.local_envir = env)
@@ -127,7 +119,7 @@ test_that("a non-root inputless stream persists a marker, never its chunks", {
     expect_length(child$messages, 0L)
     expect_identical(marker$active_leaf, "n_0002")
     # The earlier exchange is untouched.
-    expect_length(marker$nodes$n_0001$messages, 2L)
+    expect_length(marker$nodes$n_0001$messages, 1L)
 
     # Chunks are display-only: no store write, and the node stays empty.
     ui$resolve(1, "par")

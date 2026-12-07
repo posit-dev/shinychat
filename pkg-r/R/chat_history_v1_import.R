@@ -5,14 +5,11 @@
 # inputs and the damaged records (stale or one-sided pointers, orphaned
 # parents, dangling current_leaf) that import best-effort.
 #
-# One deliberate divergence from the Python record shape (a recorded design
-# decision): an input-bearing exchange's messages lead
-# with the input row as a captured identity copy, exactly like native
-# v2 capture, because R's display replay and exchange-index bookkeeping
-# count the input row inside `messages`. Python instead keeps the input
-# out of `node.messages` and projects it separately on replay. Imported
-# records are therefore structurally indistinguishable from native v2
-# records.
+# An input-bearing exchange's first display message is its `input`; its
+# `messages` hold only what followed, as in Python and native v2 capture.
+# Display replay and exchange-index bookkeeping count the input row once from
+# `input`, so imported records are structurally indistinguishable from native
+# v2 records.
 #
 # The transform is pure data: no session, no store, no IO, and the input
 # v1 plain list is never mutated. Lossy steps (dropped display messages)
@@ -455,10 +452,10 @@ hist_v2_import_v1_record <- function(record) {
     ) {
       # A response node pairs with its input parent u into one exchange
       # (id = the response id): the input is u's first display message and
-      # the pair's display content is the rest of u plus the response, the
-      # pair re-parents under the exchange covering u's own content, and
-      # the input row also leads the captured messages (R-native shape;
-      # a recorded design decision). A pair exchange is
+      # the pair's display content is the rest of u plus the response, and
+      # the pair re-parents under the exchange covering u's own content.
+      # `input` alone owns the input row; the captured messages hold only
+      # what followed it, as in Python. A pair exchange is
       # turns_missing-marked if either of its two nodes is.
       u <- node$parent
       u_node <- nodes[[u]]
@@ -466,10 +463,6 @@ hist_v2_import_v1_record <- function(record) {
       content <- c(
         lapply(display[[u]][-1], v1_captured_message),
         lapply(display[[nid]], v1_captured_message)
-      )
-      messages <- c(
-        v1_captured_message(display[[u]][[1]]),
-        content
       )
       turns <- as.list(c(u_node$turns, node$turns))
       turns_missing <- isTRUE(u_node$turns_missing) ||
@@ -479,9 +472,8 @@ hist_v2_import_v1_record <- function(record) {
       # Any other kept node -- a bare input, a neutral node, or a
       # response whose parent is missing or not an input -- keeps its own
       # exchange under its id, with the display's first message as the
-      # input when the node is input-bearing. As above (R-native shape),
-      # an input-bearing exchange's messages lead with the input row as a
-      # captured identity copy.
+      # input when the node is input-bearing. As above, that row lives in
+      # `input` only.
       input_message <- if (identical(node_class, "input")) {
         v1_input_message(display[[nid]][[1]])
       } else {
@@ -491,11 +483,6 @@ hist_v2_import_v1_record <- function(record) {
         lapply(display[[nid]][-1], v1_captured_message)
       } else {
         lapply(display[[nid]], v1_captured_message)
-      }
-      messages <- if (identical(node_class, "input")) {
-        c(v1_captured_message(display[[nid]][[1]]), content)
-      } else {
-        content
       }
       turns <- as.list(node$turns)
       turns_missing <- isTRUE(node$turns_missing)
@@ -539,7 +526,7 @@ hist_v2_import_v1_record <- function(record) {
       created_at = record$created_at
     )
     exchange@input <- input_message
-    exchange@messages <- messages
+    exchange@messages <- content
     exchange@state[["shinychat:turns"]] <- turns_entry
     exchanges[[nid]] <- exchange
   }

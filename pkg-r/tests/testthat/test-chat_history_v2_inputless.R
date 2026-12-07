@@ -209,7 +209,7 @@ test_that("assistant UI records an empty turns delta, or the delta the app added
     expect_identical(unchanged$checkpoint, "valid")
     expect_identical(store$puts[[3]]$response_count, 2L)
     # The earlier exchange is untouched.
-    expect_length(store$puts[[3]]$nodes$n_0001$messages, 2L)
+    expect_length(store$puts[[3]]$nodes$n_0001$messages, 1L)
     expect_identical(
       store$puts[[3]]$nodes$n_0001$status,
       "ok"
