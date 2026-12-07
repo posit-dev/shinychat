@@ -14,6 +14,7 @@
 # app) is proven not to warn through the same window.
 
 test_that("public history: uninitialized expected history warns in the client console and Send stays blocked", {
+  skip_if_shinytest2_unavailable()
   app <- shinytest2::AppDriver$new(test_path("apps/history-uninitialized"))
   withr::defer(app$stop())
 
