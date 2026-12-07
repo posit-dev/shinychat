@@ -350,7 +350,9 @@ test_that("a new browser continues the exact saved provider context", {
     "Shiny.setInputValue('release_terminal', {text: ''})"
   )
   paparazzi::pz_wait_for_shiny_idle(app)
-  terminal <- read_record()
+  # Idle can be observed before the server has handled the release, so wait
+  # for the checkpoint itself.
+  terminal <- wait_for_valid_history(read_record, "n_0001")
   expect_identical(terminal$nodes$n_0001$checkpoint, "valid")
   expect_equal(terminal$response_count, 1)
   terminal <- hist_v2_record_from_list(terminal)
@@ -871,6 +873,9 @@ test_that("client replacement retains ownership through a held terminal", {
     app,
     "Shiny.setInputValue('release_terminal', {text: ''})"
   )
+  # Wait for the positive final state: idle can be observed before the server
+  # has handled the release.
+  paparazzi::pz_expect_shiny_value(app, TRUE, export = "replacement_active")
   paparazzi::pz_wait_for_shiny_idle(app)
   expect_true(paparazzi::pz_get_shiny_value(app, export = "replacement_active"))
   expect_true(paparazzi::pz_get_shiny_value(app, export = "same_owner"))
@@ -1389,6 +1394,9 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
     app,
     "Shiny.setInputValue('swap_client', {sync: false, seed: true})"
   )
+  # Wait for the positive final state: idle can be observed before the server
+  # has handled the release.
+  paparazzi::pz_expect_shiny_value(app, TRUE, export = "replacement_active")
   paparazzi::pz_wait_for_shiny_idle(app)
   expect_true(paparazzi::pz_get_shiny_value(app, export = "replacement_active"))
   expect_true(paparazzi::pz_get_shiny_value(app, export = "same_owner"))
@@ -1706,6 +1714,9 @@ exercise_claimed_slash_swap <- function(mode) {
     app,
     "Shiny.setInputValue('release_terminal', {text: ''})"
   )
+  # Wait for the positive final state: idle can be observed before the server
+  # has handled the release.
+  paparazzi::pz_expect_shiny_value(app, TRUE, export = "replacement_active")
   paparazzi::pz_wait_for_shiny_idle(app)
   expect_true(paparazzi::pz_get_shiny_value(app, export = "replacement_active"))
   expect_true(paparazzi::pz_get_shiny_value(app, export = "same_owner"))
