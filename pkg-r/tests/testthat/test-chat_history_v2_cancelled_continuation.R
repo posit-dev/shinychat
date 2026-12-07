@@ -112,7 +112,10 @@ test_that("Stop between a producer yield and the consumer resume drops the chunk
     session$setInputs(chat_cancel = 1L)
     wait_for(session, function() !owner$is_stopping())
     expect_identical(ct_node(owner)@checkpoint, "valid")
-    expect_identical(turn_texts(transport$client$get_turns()), c("hello", "seen"))
+    expect_identical(
+      turn_texts(transport$client$get_turns()),
+      c("hello", "seen")
+    )
     shown <- unlist(lapply(wire_actions(spy), function(a) a$message$segments))
     expect_false(any(grepl("unseen", shown)))
     expect_identical(
@@ -141,7 +144,10 @@ test_that("a pending set_client swap applies after the stopped capture", {
     node <- ct_node(owner)
     expect_identical(node@checkpoint, "valid")
     # The captured context is the stopped client's, not the replacement's.
-    expect_identical(turn_texts(transport$client$get_turns()), c("hello", "partial"))
+    expect_identical(
+      turn_texts(transport$client$get_turns()),
+      c("hello", "partial")
+    )
     expect_identical(turn_texts(replacement$get_turns()), c("hello", "partial"))
     expect_identical(
       hist_v2_detach_record(owner$record)$nodes$n_0001$checkpoint,

@@ -2948,7 +2948,9 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         return(FALSE)
       }
-      if (!private$stopped_tail_matches(client, identity$admitted_turns, node)) {
+      if (
+        !private$stopped_tail_matches(client, identity$admitted_turns, node)
+      ) {
         return(FALSE)
       }
       turns <- get_turns_recorded(client)

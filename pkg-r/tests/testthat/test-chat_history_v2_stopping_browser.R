@@ -144,7 +144,10 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
   )
   expect_length(held_record, 1L)
   expect_false(grepl("late ordinary chunk", held_record[[1]], fixed = TRUE))
-  node <- jsonlite::fromJSON(held_record[[1]], simplifyVector = FALSE)$nodes$n_0001
+  node <- jsonlite::fromJSON(
+    held_record[[1]],
+    simplifyVector = FALSE
+  )$nodes$n_0001
   expect_identical(node$status, "cancelled")
   expect_identical(node$checkpoint, "valid")
   expect_false(is.null(node$state[["shinychat:turns"]]))
