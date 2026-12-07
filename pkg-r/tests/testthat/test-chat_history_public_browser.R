@@ -22,7 +22,7 @@
 # in its own file named `test-chat_history_public_<topic>_browser.R`, using
 # helper-history-public.R. Files: B = test-chat_history_v2_browser.R
 # (admission app), F = test-chat_history_v2_failed_browser.R, H =
-# test-chat_history_v2_held_browser.R, S = test-history-shinytest2.R,
+# test-chat_history_v2_held_browser.R, S = test-chat_history_restore_on_reload_browser.R,
 # R = test-chat_history_v2_recovery_browser.R, U = test-chat-ui-history-browser.R,
 # P = this file.
 #
