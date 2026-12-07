@@ -511,7 +511,7 @@ for (fail in c(FALSE, TRUE)) {
           )
           expect_identical(
             hist_v2_resolve_turns(recorded, child),
-            hist_v2_json_roundtrip(get_turns_recorded(client))
+            get_turns_recorded(client)
           )
           expect_identical(
             hist_v2_resolve_system_prompt(recorded, child),

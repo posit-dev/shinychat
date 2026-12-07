@@ -27,9 +27,11 @@ turn_fallback_markdown <- function(recorded_turn) {
   paste0(texts, collapse = "")
 }
 
-# JSON arrays come back as lists, and jsonlite writes typed NA as "NA".
-# Restore the R types required by ellmer without converting arbitrary text
-# or the provider's JSON payload.
+# Repair a v1 recorded turn that went through plain JSON: arrays come back as
+# lists, and jsonlite writes typed NA as "NA". v2 stores recorded turns with
+# `serializeJSON()` instead, so only the v1 importer needs this. It restores
+# the R types required by ellmer without converting arbitrary text or the
+# provider's JSON payload.
 ellmer_record_from_json <- function(x) {
   is_recorded <- function(value) {
     is.list(value) && all(c("version", "class", "props") %in% names(value))

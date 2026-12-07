@@ -8,7 +8,15 @@ ts_turn <- function(role, text) {
 
 ts_canon <- function(turns) lapply(turns, hist_v2_canonical_turn_json)
 
-ts_entry <- function(raw, id) raw$nodes[[id]]$state[["shinychat:turns"]]
+# The stored entry with its turns decoded: the store holds each recorded turn
+# as a type-preserving `serializeJSON()` string.
+ts_entry <- function(raw, id) {
+  entry <- raw$nodes[[id]]$state[["shinychat:turns"]]
+  if (!is.null(entry)) {
+    entry$data <- lapply(entry$data, hist_v2_decode_turn)
+  }
+  entry
+}
 
 ts_resolved <- function(raw, id) {
   ts_canon(hist_v2_resolve_turns(hist_v2_record_from_list(raw), id))
@@ -864,4 +872,41 @@ test_that("provider errors record the live turns and cancellation never leaks in
       )
     )
   })
+})
+
+test_that("recorded turns keep their R types through the store's JSON", {
+  turn <- ellmer::AssistantTurn(
+    list(ellmer::ContentText("hi")),
+    tokens = c(1, 2, 3),
+    cost = NA_real_,
+    finish_reason = "stop"
+  )
+  partial <- ellmer::AssistantPartialTurn(list(ellmer::ContentText("par")))
+  turns <- lapply(list(turn, partial), ellmer::contents_record)
+
+  entry <- new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", turns)
+  wire <- jsonlite::toJSON(
+    hist_v2_state_entry_to_list(entry),
+    auto_unbox = TRUE,
+    null = "null"
+  )
+  restored <- hist_v2_state_entry_from_list(
+    jsonlite::fromJSON(wire, simplifyVector = FALSE)
+  )
+
+  expect_identical(restored@data, turns)
+  expect_no_error(lapply(restored@data, ellmer::contents_replay))
+})
+
+test_that("a stored turn that is not a recorded turn is an invalid record", {
+  data <- list(
+    kind = "shinychat:turns",
+    version = 1L,
+    mode = "snapshot",
+    data = list("not serializeJSON output")
+  )
+  expect_error(
+    hist_v2_state_entry_from_list(data),
+    class = "shinychat_error_invalid_record"
+  )
 })

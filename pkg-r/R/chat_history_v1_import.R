@@ -464,7 +464,10 @@ hist_v2_import_v1_record <- function(record) {
         lapply(display[[u]][-1], v1_captured_message),
         lapply(display[[nid]], v1_captured_message)
       )
-      turns <- as.list(c(u_node$turns, node$turns))
+      turns <- lapply(
+        as.list(c(u_node$turns, node$turns)),
+        ellmer_record_from_json
+      )
       turns_missing <- isTRUE(u_node$turns_missing) ||
         isTRUE(node$turns_missing)
       parent_id <- cover(u_node$parent)
@@ -484,7 +487,9 @@ hist_v2_import_v1_record <- function(record) {
       } else {
         lapply(display[[nid]], v1_captured_message)
       }
-      turns <- as.list(node$turns)
+      # v1 stored turns as plain JSON; restore the R types ellmer needs, as v2
+      # keeps recorded turns type-preserving.
+      turns <- lapply(as.list(node$turns), ellmer_record_from_json)
       turns_missing <- isTRUE(node$turns_missing)
       parent_id <- cover(node$parent)
     }

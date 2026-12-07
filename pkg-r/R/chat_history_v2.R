@@ -1821,7 +1821,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
     model_turns = function(record, node_id) {
       lapply(
-        lapply(hist_v2_resolve_turns(record, node_id), ellmer_record_from_json),
+        hist_v2_resolve_turns(record, node_id),
         ellmer::contents_replay,
         tools = private$client$get_tools()
       )

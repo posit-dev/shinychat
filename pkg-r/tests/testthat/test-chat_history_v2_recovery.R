@@ -125,7 +125,9 @@ rc_unsupported <- function(entry) {
 
 rc_unreplayable <- function(entry) {
   if (length(entry$data)) {
-    entry$data[[1]]$class <- "ellmer::NoSuchTurn"
+    turn <- hist_v2_decode_turn(entry$data[[1]])
+    turn$class <- "ellmer::NoSuchTurn"
+    entry$data[[1]] <- hist_v2_encode_turn(turn)
   }
   entry
 }

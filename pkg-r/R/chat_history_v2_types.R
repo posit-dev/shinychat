@@ -642,6 +642,34 @@ hist_v2_merge_extra <- function(out, extra) {
   out
 }
 
+# Recorded model turns hold R types plain JSON cannot represent (a double
+# `version`, typed `NA` usage fields, numeric vectors). They are stored as
+# type-preserving `serializeJSON()` strings, so reading one back needs no
+# repair. A turn that is already a plain list (a fixture shared with Python,
+# which has no R types) passes through unchanged.
+hist_v2_encode_turn <- function(turn) {
+  if (is.list(turn)) {
+    as.character(jsonlite::serializeJSON(turn))
+  } else {
+    turn
+  }
+}
+
+hist_v2_decode_turn <- function(turn) {
+  if (!is.character(turn) || length(turn) != 1L) {
+    return(turn)
+  }
+  tryCatch(
+    jsonlite::unserializeJSON(turn),
+    error = function(e) {
+      hist_v2_invalid_record(
+        "StateEntry turn is not a recorded turn.",
+        parent = e
+      )
+    }
+  )
+}
+
 hist_v2_state_entry_to_list <- function(entry) {
   out <- list(
     kind = entry@kind,
@@ -649,7 +677,11 @@ hist_v2_state_entry_to_list <- function(entry) {
     mode = entry@mode
   )
   # Null is a state value, not an absent entry: `data` is always written.
-  out["data"] <- list(entry@data)
+  data <- entry@data
+  if (identical(entry@kind, "shinychat:turns") && is.list(data)) {
+    data <- lapply(data, hist_v2_encode_turn)
+  }
+  out["data"] <- list(data)
   hist_v2_merge_extra(out, entry@extra)
 }
 
@@ -829,11 +861,15 @@ hist_v2_state_entry_from_list <- function(data) {
   ) {
     hist_v2_invalid_record("StateEntry version must be an integer.")
   }
+  entry_data <- data$data
+  if (identical(data$kind, "shinychat:turns") && is.list(entry_data)) {
+    entry_data <- lapply(entry_data, hist_v2_decode_turn)
+  }
   entry <- HistV2StateEntry(
     kind = as.character(data$kind),
     version = as.integer(data$version),
     mode = as.character(data$mode),
-    data = data$data,
+    data = entry_data,
     extra = hist_v2_extract_extra(
       data,
       c("kind", "version", "mode", "data")
