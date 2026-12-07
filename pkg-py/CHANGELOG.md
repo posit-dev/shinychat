@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Conversation history has been rewritten so that saved model context and application values follow the selected exchange and branch. Existing conversations continue to load and are converted to a new format when next saved. If possible, we recommend backing up the complete conversation history directory before upgrading: converted history cannot be read by shinychat v0.7.2, so downgrading requires restoring your backup and discarding any later changes. Apps with custom conversation stores must support the new record format. See [Conversation history](#conversation-history) below for an overview and [Migrating to v0.8.0](docs/migrating-to-0.8.0.qmd) for upgrade instructions. (#431, #433, #437)
 
+* `Chat.history.enable()` now requires a `client` and raises `ValueError` without one. This supersedes the 0.6.0 note that suggested wiring history up manually for apps that don't use `client=`. A `Chat` without a client has no history to wire up and unlocks the message box on its own; pass `history=False` to be explicit.
+
 ### New features
 
 * `Chat.history.title()` is a new reactive read of the active conversation's title. It is `None` until the conversation is first saved, then follows user renames, automatic retitling, restores, and conversation switches. (#471)
@@ -21,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changes
 
-* `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. The default leaves the markup unchanged. Pass `history=False` when you write the chat loop yourself instead of using conversation history, so the message box isn't locked waiting for a history server. A server-side `Chat(history=False)` is unaffected. `Chat.history.enable()` requires a `client`: it raises `ValueError` without one, so for apps that don't use `client=`, use `history=False` instead of enabling history manually. This supersedes the 0.6.0 note that suggested wiring history up manually without a client.
+* `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. With history on, the message box stays locked until a server-side history owner is ready. A `Chat` with `client=` provides one, and a `Chat` without a client or with `history=False` unlocks the message box on its own. Pass `history=False` to `chat_ui()` only when no server-side `Chat` backs the message box, so it isn't left waiting for history. If the message box is still waiting after five seconds, the browser logs a warning that suggests this. The warning is a diagnostic: it never unlocks the message box, and a slow history restore can trigger it too.
 
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
