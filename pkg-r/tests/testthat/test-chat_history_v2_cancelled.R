@@ -1,11 +1,12 @@
 # Stop settles the open exchange as a cancelled terminal (shinychat#fd2d):
 # `cancelled` with an `invalid` checkpoint, holding the accepted input and the
 # display R actually emitted for it (pending UI and the partial reply its
-# receipt folded). Nothing is read from or captured for the shared client or
-# the app, a late producer result writes nothing, ordinary continuation from
-# the cancelled leaf is refused, and Retry restores the valid parent once the
-# stopped stream has drained. Python reads the same record shape
-# (pkg-py/tests/test_history_cancelled_terminal.py).
+# receipt folded). Stop itself reads and captures nothing. A late producer
+# result writes nothing, and Retry restores the valid parent once the stopped
+# stream has drained. An ordinary input stream's final drain additionally
+# promotes the node to a checkpoint (shinychat#y0tb); claimed slash streams
+# and clients that never pulled stay display-only. Python reads the same record
+# shape (pkg-py/tests/test_history_cancelled_terminal.py).
 
 cx_private <- function(owner) owner$.__enclos_env__$private
 

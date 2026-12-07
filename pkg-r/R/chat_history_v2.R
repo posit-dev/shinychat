@@ -23,7 +23,8 @@
 #    folds what the stream emitted, which is the exchange's stored reply
 #    whatever its outcome. Stop (`cancel_stream()`) settles the exchange as
 #    a display-only cancelled terminal and revokes the receipt, so a late
-#    result cannot update the record.
+#    result cannot update the record. The final drain of an ordinary input
+#    stream then promotes that terminal to a checkpoint (`capture_stopped()`).
 #    `append_ui()` and `begin_ui_stream()` share `ui_append_kind()` to route
 #    programmatic content to an open exchange, an inputless position, or
 #    display only. Complete appends inside a slash scope use the same pending
