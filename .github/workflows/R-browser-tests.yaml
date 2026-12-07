@@ -33,11 +33,11 @@ jobs:
         with:
           use-public-rspm: true
 
-      # `needs: tests` installs Config/Needs/tests (posit-dev/paparazzi).
+      # `needs: browser-tests` installs Config/Needs/browser-tests (posit-dev/paparazzi).
       - uses: r-lib/actions/setup-r-dependencies@v2
         with:
           extra-packages: any::devtools, local::.
-          needs: tests
+          needs: browser-tests
           working-directory: pkg-r
 
       - name: Run browser tests

@@ -47,7 +47,7 @@ VignetteBuilder:
     rmarkdown
 Config/Needs/website: tidyverse/tidytemplate, rmarkdown, weathR, gt, glue,
     bsicons, reactable, htmlwidgets
-Config/Needs/tests: posit-dev/paparazzi
+Config/Needs/browser-tests: posit-dev/paparazzi
 Config/roxygen2/version: 8.1.2
 Config/testthat/edition: 3
 Encoding: UTF-8
