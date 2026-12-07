@@ -1,17 +1,12 @@
 test_that("R drawer actions render dynamic Shiny content and preserve state", {
-  skip_if_shinytest2_unavailable()
-
-  app <- shinytest2::AppDriver$new(
+  page <- history_pz_open(
     test_path("apps/page-chat-drawer"),
-    name = "page-chat-drawer",
-    width = 1440,
-    height = 900,
-    timeout = 30 * 1000
+    viewport = c(1440, 900)
   )
-  withr::defer(app$stop())
 
   drawer_state <- function() {
-    jsonlite::fromJSON(app$get_js(
+    jsonlite::fromJSON(paparazzi::pz_evaluate(
+      page,
       paste(
         "(() => {",
         "const panel = document.querySelector('#chat .shiny-chat-drawer');",
@@ -32,27 +27,27 @@ test_that("R drawer actions render dynamic Shiny content and preserve state", {
     ))
   }
 
-  app$wait_for_js(
-    "document.querySelector('#chat .shiny-chat-drawer') !== null;",
-    timeout = 30 * 1000
+  paparazzi::pz_wait_for_js(
+    page,
+    "document.querySelector('#chat .shiny-chat-drawer') !== null"
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
 
   initial <- drawer_state()
   expect_true(isTRUE(initial$hidden))
   expect_identical(initial$title, "Initial drawer")
 
-  app$click(input = "show_drawer")
-  app$wait_for_js(
+  paparazzi::pz_act_click(page, "#show_drawer")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector(",
       "'#chat .shiny-chat-drawer:not([hidden]) .drawer-content-label'",
-      ")?.innerText === 'Initial content';",
+      ")?.innerText === 'Initial content'",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
 
   shown <- drawer_state()
   expect_false(isTRUE(shown$hidden))
@@ -61,28 +56,27 @@ test_that("R drawer actions render dynamic Shiny content and preserve state", {
   expect_identical(shown$value, "Initial")
   expect_identical(shown$border, "rgb(24, 119, 242)")
 
-  app$set_inputs(drawer_text = "browser value")
-  app$wait_for_js(
+  paparazzi::pz_set_value(page, "browser value", target = "#drawer_text")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector('#chat #drawer_echo')?.innerText ===",
       jsonlite::toJSON("Echo: browser value", auto_unbox = TRUE),
-      ";",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
 
-  app$click(input = "update_drawer")
-  app$wait_for_js(
+  paparazzi::pz_act_click(page, "#update_drawer")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector(",
       "'#chat .shiny-chat-drawer:not([hidden]) h2'",
-      ")?.innerText === 'Updated drawer';",
+      ")?.innerText === 'Updated drawer'",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
 
   updated <- drawer_state()
   expect_identical(updated$title, "Updated drawer")
@@ -90,67 +84,70 @@ test_that("R drawer actions render dynamic Shiny content and preserve state", {
   expect_identical(updated$value, "Updated")
   expect_identical(updated$border, "rgb(24, 119, 242)")
 
-  app$click(input = "hide_drawer")
-  app$wait_for_js(
-    "document.querySelector('#chat .shiny-chat-drawer')?.hidden === true;",
-    timeout = 30 * 1000
+  paparazzi::pz_act_click(page, "#hide_drawer")
+  paparazzi::pz_wait_for_js(
+    page,
+    "document.querySelector('#chat .shiny-chat-drawer')?.hidden === true"
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
 
-  app$click(input = "show_preserved")
-  app$wait_for_js(
+  paparazzi::pz_act_click(page, "#show_preserved")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector(",
       "'#chat .shiny-chat-drawer:not([hidden]) #drawer_text'",
-      ")?.value === 'Updated';",
+      ")?.value === 'Updated'",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
   preserved <- drawer_state()
   expect_false(isTRUE(preserved$hidden))
   expect_identical(preserved$title, "Updated drawer")
   expect_identical(preserved$value, "Updated")
 
-  app$click(input = "toggle_drawer")
-  app$wait_for_js(
-    "document.querySelector('#chat .shiny-chat-drawer')?.hidden === true;",
-    timeout = 30 * 1000
+  paparazzi::pz_act_click(page, "#toggle_drawer")
+  paparazzi::pz_wait_for_js(
+    page,
+    "document.querySelector('#chat .shiny-chat-drawer')?.hidden === true"
   )
-  app$click(input = "toggle_drawer")
-  app$wait_for_js(
+  paparazzi::pz_act_click(page, "#toggle_drawer")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector(",
       "'#chat .shiny-chat-drawer:not([hidden]) #drawer_text'",
-      ")?.value === 'Updated';",
+      ")?.value === 'Updated'",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
 
-  app$click(selector = "button[data-page-target='settings']")
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_act_click(page, "button[data-page-target='settings']")
+  paparazzi::pz_wait_for_shiny_idle(page)
   expect_true(
-    app$get_js(paste(
-      "document.querySelector('#chat')?.closest(",
-      "'.shiny-chat-page-panel')?.hidden === true;",
-      sep = "\n"
-    ))
+    paparazzi::pz_evaluate(
+      page,
+      paste(
+        "document.querySelector('#chat')?.closest(",
+        "'.shiny-chat-page-panel')?.hidden === true",
+        sep = "\n"
+      )
+    )
   )
 
-  app$click(selector = "button[data-page-home]")
-  app$wait_for_js(
+  paparazzi::pz_act_click(page, "button[data-page-home]")
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector('shiny-chat-page')?.dataset.activePage ===",
       "'__home__' && document.querySelector(",
       "'#chat .shiny-chat-drawer:not([hidden]) #drawer_text'",
-      ")?.value === 'Updated';",
+      ")?.value === 'Updated'",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_wait_for_shiny_idle(page)
   after_navigation <- drawer_state()
   expect_false(isTRUE(after_navigation$hidden))
   expect_identical(after_navigation$title, "Updated drawer")

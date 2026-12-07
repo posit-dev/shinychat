@@ -58,28 +58,23 @@ test_that("page-chat R examples parse and construct", {
 })
 
 test_that("page-chat navigation example mounts inline history", {
-  skip_if_shinytest2_unavailable()
-
-  app <- shinytest2::AppDriver$new(
+  page <- history_pz_open(
     page_chat_example_path("page-chat-navigation"),
-    name = "page-chat-navigation-example",
-    width = 1440,
-    height = 900,
-    timeout = 30 * 1000
+    viewport = c(1440, 900)
   )
-  withr::defer(app$stop())
 
-  app$wait_for_js(
+  paparazzi::pz_wait_for_js(
+    page,
     paste(
       "document.querySelector(",
       "'.shiny-chat-page-sidebar-panel[data-sidebar-for=\"home\"] ' +",
-      "'.shiny-chat-history-inline') !== null;",
+      "'.shiny-chat-history-inline') !== null",
       sep = "\n"
-    ),
-    timeout = 30 * 1000
+    )
   )
   expect_equal(
-    app$get_js(
+    paparazzi::pz_evaluate(
+      page,
       paste(
         "document.querySelectorAll(",
         "'.shiny-chat-page-sidebar-panel[data-sidebar-for=\"home\"] ' +",
@@ -92,49 +87,33 @@ test_that("page-chat navigation example mounts inline history", {
 })
 
 test_that("page-chat navigation example answers and lists the conversation", {
-  skip_if_shinytest2_unavailable()
-
-  app <- shinytest2::AppDriver$new(
+  page <- history_pz_open(
     page_chat_example_path("page-chat-navigation"),
-    name = "page-chat-navigation-answer-example",
-    width = 1440,
-    height = 900,
-    timeout = 30 * 1000
+    viewport = c(1440, 900)
   )
-  withr::defer(app$stop())
-  browser <- app$get_chromote_session()
 
   # The composer unlocks once the history owner's first history_update lands.
   box <- "document.querySelector('#chat [role=\"textbox\"]')"
-  app$wait_for_js(
-    paste0(box, "?.getAttribute('aria-readonly') === null"),
-    timeout = 30 * 1000
+  paparazzi::pz_wait_for_js(
+    page,
+    paste0(box, "?.getAttribute('aria-readonly') === null")
   )
-  app$run_js(paste0(
-    box,
-    ".focus(); document.execCommand('insertText', false, 'tide pools');"
-  ))
-  for (event in c("keyDown", "keyUp")) {
-    browser$Input$dispatchKeyEvent(
-      type = event,
-      code = "Enter",
-      key = "Enter",
-      windowsVirtualKeyCode = 13,
-      nativeVirtualKeyCode = 13
-    )
-  }
+  history_pz_enter(page, "tide pools")
   log <- "document.querySelector('#chat [role=\"log\"]')"
   reply <- "Sonnet [med] replied to your message: tide pools"
-  app$wait_for_js(
-    paste0(log, "?.lastElementChild?.innerText === '", reply, "';"),
-    timeout = 30 * 1000
+  paparazzi::pz_wait_for_js(
+    page,
+    paste0(log, "?.lastElementChild?.innerText === '", reply, "'")
   )
   expect_identical(
-    unlist(app$get_js(paste0(
-      "Array.from(",
-      log,
-      ".children, (el) => el.innerText)"
-    ))),
+    unlist(paparazzi::pz_evaluate(
+      page,
+      paste0(
+        "Array.from(",
+        log,
+        ".children, (el) => el.innerText)"
+      )
+    )),
     c("tide pools", reply)
   )
 
@@ -144,53 +123,55 @@ test_that("page-chat navigation example answers and lists the conversation", {
     "'.shiny-chat-page-sidebar-panel[data-sidebar-for=\"home\"] ",
     ".shiny-chat-history-item')"
   )
-  app$wait_for_js(paste0(items, ".length === 1;"), timeout = 30 * 1000)
-  expect_equal(app$get_js(paste0(items, ".length")), 1)
+  paparazzi::pz_wait_for_js(page, paste0(items, ".length === 1"))
+  expect_equal(paparazzi::pz_evaluate(page, paste0(items, ".length")), 1)
 
   # The drawer content follows the submitted request.
-  app$wait_for_js(
+  paparazzi::pz_wait_for_js(
+    page,
     paste0(
       "document.querySelector('#chat .shiny-chat-drawer')",
-      "?.innerText.includes('Latest request: tide pools');"
-    ),
-    timeout = 30 * 1000
+      "?.innerText.includes('Latest request: tide pools')"
+    )
   )
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat .shiny-chat-drawer').innerText.includes('Latest request: tide pools')"
   ))
 })
 
 test_that("page-chat navigation example returns home before showing artifact", {
-  skip_if_shinytest2_unavailable()
-
-  app <- shinytest2::AppDriver$new(
+  page <- history_pz_open(
     page_chat_example_path("page-chat-navigation"),
-    name = "page-chat-navigation-artifact-example",
-    width = 1440,
-    height = 900,
-    timeout = 30 * 1000
+    viewport = c(1440, 900)
   )
-  withr::defer(app$stop())
 
-  app$wait_for_js(
-    "document.querySelector('shiny-chat-page #chat [role=\"textbox\"]') !== null;",
-    timeout = 30 * 1000
+  paparazzi::pz_wait_for_js(
+    page,
+    "document.querySelector('shiny-chat-page #chat [role=\"textbox\"]') !== null"
   )
-  app$click(selector = "button[data-page-target='Sources']")
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_act_click(page, "button[data-page-target='Sources']")
+  paparazzi::pz_wait_for_shiny_idle(page)
   expect_identical(
-    app$get_js("document.querySelector('shiny-chat-page')?.dataset.activePage"),
+    paparazzi::pz_evaluate(
+      page,
+      "document.querySelector('shiny-chat-page')?.dataset.activePage"
+    ),
     "Sources"
   )
 
-  app$click(selector = "#show_preview")
-  app$wait_for_idle(timeout = 30 * 1000)
+  paparazzi::pz_act_click(page, "#show_preview_sources")
+  paparazzi::pz_wait_for_shiny_idle(page)
   expect_identical(
-    app$get_js("document.querySelector('shiny-chat-page')?.dataset.activePage"),
+    paparazzi::pz_evaluate(
+      page,
+      "document.querySelector('shiny-chat-page')?.dataset.activePage"
+    ),
     "__home__"
   )
   expect_true(
-    isTRUE(app$get_js(
+    isTRUE(paparazzi::pz_evaluate(
+      page,
       "document.querySelector('#chat .shiny-chat-drawer')?.hidden === false"
     ))
   )
