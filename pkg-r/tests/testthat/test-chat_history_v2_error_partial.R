@@ -63,14 +63,8 @@ ep_notifications <- function(env = parent.frame()) {
   seen
 }
 
-# One `role: first segment` line per stored message.
-ep_display <- function(node) {
-  vapply(
-    node$messages,
-    function(m) paste0(m$role, ": ", m$segments[[1]]$content),
-    ""
-  )
-}
+# One `role: first segment` line per displayed row (input, then messages).
+ep_display <- node_display
 
 # Start an ordinary exchange or a claimed slash stream over `stream` and return
 # the stream's promise. `before` runs after admission and before the stream
@@ -185,7 +179,7 @@ for (slash in c(FALSE, TRUE)) {
         expect_identical(node$status, "error")
         expect_identical(
           vapply(node$messages, function(m) m$role, ""),
-          c("user", "assistant", "assistant")
+          c("assistant", "assistant")
         )
         expect_identical(
           ep_display(node)[1:2],
@@ -194,7 +188,7 @@ for (slash in c(FALSE, TRUE)) {
 
         # One assistant message: joined text, then the HTML island with its
         # dependency, as the live stream rendered them.
-        partial <- node$messages[[3]]$segments
+        partial <- node$messages[[2]]$segments
         expect_identical(partial[[1]]$content, "partial")
         expect_identical(partial[[1]]$content_type, "markdown")
         types <- vapply(partial, function(seg) seg$type %||% "text", "")
@@ -284,7 +278,7 @@ test_that("a stopped stream's late chunks and failure write nothing", {
     stopped <- store$puts[[2]]$nodes$n_0001
     expect_identical(stopped$status, "cancelled")
     expect_identical(stopped$checkpoint, "invalid")
-    expect_identical(ep_display(stopped), "assistant: early")
+    expect_identical(ep_display(stopped), c("user: hello", "assistant: early"))
     before <- store$puts
     suppressWarnings({
       gate$resolve(2, " late")

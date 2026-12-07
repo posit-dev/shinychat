@@ -103,7 +103,7 @@ b2_projection <- function(record) {
   projected <- list()
   for (nid in hist_v2_path_node_ids(record)) {
     node <- record@nodes[[nid]]
-    if (hist_v2_node_not_sent(node)) {
+    if (!is.null(node@input)) {
       projected[[length(projected) + 1L]] <- b2_project_message(
         node@input@role,
         node@input@segments,

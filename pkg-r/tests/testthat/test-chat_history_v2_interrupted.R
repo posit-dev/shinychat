@@ -696,7 +696,7 @@ test_that("A viewer never overwrites a producer that is still streaming", {
     expect_identical(final@response_count, 2L)
     expect_identical(final@title, producer$record@title)
     expect_identical(
-      final@nodes$n_0002@messages[[2]]@segments[[1]]$content,
+      final@nodes$n_0002@messages[[1]]@segments[[1]]$content,
       "echo: held"
     )
     expect_identical(

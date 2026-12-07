@@ -1038,16 +1038,8 @@ test_that("replay emits message actions with structured blocks inline in segment
   node <- record@nodes[[leaf]]
   node@status <- "ok"
   node@checkpoint <- "valid"
-  # The R-native shape: the captured messages lead with the input row as
-  # an identity copy.
+  # `input` owns the user's row; the captured messages hold only the reply.
   node@messages <- list(
-    new_hist_v2_captured_message(
-      "user",
-      list(list(
-        content = "what's the weather?",
-        content_type = "markdown"
-      ))
-    ),
     new_hist_v2_captured_message("assistant", stored$segments)
   )
   record@nodes[[leaf]] <- node
@@ -1065,6 +1057,7 @@ test_that("replay emits message actions with structured blocks inline in segment
       function(action) identical(action$type, "message"),
       wire_actions(spy)
     )
+    # The user's input row, then the reply.
     expect_length(message_actions, 2L)
     # The replayed wire message action carries the block segments inline,
     # in order, between their surrounding text segments.
