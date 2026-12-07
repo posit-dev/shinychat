@@ -619,4 +619,29 @@ describe("ShinyTransport", () => {
       expect(receivedB).toHaveLength(0)
     })
   })
+
+  describe("showClientMessage", () => {
+    it("delivers the payload to Shiny's window-level shiny:client-message listener", () => {
+      // Shiny registers its listener on `window`; the event must bubble
+      // out of `document` for Shiny to log it and feed the dev-mode
+      // Shiny Client Console.
+      const received: unknown[] = []
+      const listener = (event: Event) => {
+        received.push((event as CustomEvent).detail)
+      }
+      window.addEventListener("shiny:client-message", listener)
+      try {
+        new ShinyTransport().showClientMessage({
+          status: "warning",
+          message: "probe warning",
+        })
+      } finally {
+        window.removeEventListener("shiny:client-message", listener)
+      }
+
+      expect(received).toEqual([
+        { headline: "", message: "probe warning", status: "warning" },
+      ])
+    })
+  })
 })

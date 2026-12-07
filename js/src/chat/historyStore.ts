@@ -3,7 +3,27 @@ import type {
   ChatTransport,
   ReadOnlyReason,
 } from "../transport/types"
+import { getShinyTransport } from "../transport/shiny-transport"
 import { uuid } from "../utils/uuid"
+
+/**
+ * How long an expected-history chat may wait for the server's first
+ * `history_update` before the diagnostic warning fires. The warning is
+ * purely informational: it never changes admission or unlocks the composer.
+ */
+const HISTORY_INIT_WARNING_MS = 5000
+
+function historyInitWarningMessage(elementId: string): string {
+  const chat = elementId ? `Chat "${elementId}"` : "This chat"
+  return (
+    `${chat} is still waiting for the server to initialize chat history ` +
+    "(no history_update has arrived), so the message box stays locked. " +
+    "The server may still be starting up or restoring a conversation. " +
+    "If this app manages its own chat loop without chat_server(), " +
+    "disable history in the UI: chat_ui(history = FALSE) in R or " +
+    "chat_ui(history = False) in Python."
+  )
+}
 
 export interface HistorySnapshot {
   initialized: boolean
@@ -60,6 +80,7 @@ export class HistoryStore {
   private listeners = new Set<Listener>()
   private transport: ChatTransport | null = null
   private editProjectionApplied = false
+  private initWarningTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(readonly elementId: string) {}
 
@@ -126,10 +147,30 @@ export class HistoryStore {
    * restoring a conversation, so the attribute is the only signal that
    * submissions must hold for the server's answer. The first
    * `history_update` replaces the seed with `enabled`.
+   *
+   * Seeding also arms a one-shot diagnostic warning: if the server never
+   * sends `history_update` (for example a manual `chat_ui()` +
+   * `chat_append()` loop with the new history default), the developer
+   * should hear about it. The warning is cancelled by the first update and
+   * by teardown, never mutates state, and fires at most once per element
+   * lifecycle; a chat without the expectation attribute never arms it.
    */
   expectHistory(): void {
     if (this.snapshot.initialized || this.snapshot.holdsInputForServer) return
     this.publish({ ...this.snapshot, holdsInputForServer: true })
+    this.armInitWarning()
+  }
+
+  /**
+   * Stop the diagnostic warning without touching any history state. The
+   * registry teardown calls this so a store removed with its chat element
+   * cannot warn afterwards.
+   */
+  dispose(): void {
+    if (this.initWarningTimer !== null) {
+      clearTimeout(this.initWarningTimer)
+      this.initWarningTimer = null
+    }
   }
 
   updateHistory({
@@ -147,6 +188,11 @@ export class HistoryStore {
     readOnlyReason?: ReadOnlyReason
     canResubmit?: boolean
   }): void {
+    // Any `history_update`, enabled or disabled, is the authoritative answer
+    // to "is a history owner coming?"; the diagnostic warning is no longer
+    // needed either way.
+    this.dispose()
+
     const nextConversations = conversationsEqual(
       this.snapshot.conversations,
       conversations,
@@ -233,6 +279,23 @@ export class HistoryStore {
 
   private hasHistoryOwner(): boolean {
     return this.snapshot.holdsInputForServer
+  }
+
+  private armInitWarning(): void {
+    if (this.snapshot.initialized) return
+    this.dispose()
+    this.initWarningTimer = setTimeout(() => {
+      this.initWarningTimer = null
+      // One-shot: the timer is not rearmed, and expectHistory() early-returns
+      // while the seed stands, so a still-uninitialized chat warns at most
+      // once per element lifecycle. Re-emitting would not help a developer
+      // who has already seen the warning.
+      if (this.snapshot.initialized) return
+      getShinyTransport().showClientMessage({
+        status: "warning",
+        message: historyInitWarningMessage(this.elementId),
+      })
+    }, HISTORY_INIT_WARNING_MS)
   }
 
   private beginTransition(): string {
@@ -344,6 +407,7 @@ function cleanupRegistryEntry(elementId: string, store: HistoryStore): void {
       current.owners.size === 0 &&
       store.listenerCount === 0
     ) {
+      store.dispose()
       registry.delete(elementId)
     }
   })
@@ -389,6 +453,9 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
 }
 
 export function resetHistoryStoreRegistryForTests(): void {
+  for (const entry of registry.values()) {
+    entry.store.dispose()
+  }
   registry.clear()
 }
 

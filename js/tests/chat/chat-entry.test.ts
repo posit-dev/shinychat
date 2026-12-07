@@ -11,6 +11,7 @@ import { act, waitFor } from "@testing-library/react"
 import { installShinyWindowStub } from "../helpers/mocks"
 import {
   getHistoryStore,
+  isHistorySubmissionBlocked,
   type HistorySnapshot,
 } from "../../src/chat/historyStore"
 
@@ -75,6 +76,82 @@ describe("chat-entry custom element boot", () => {
       initialized: false,
       holdsInputForServer: false,
     })
+  })
+
+  it("warns through shiny:client-message when marked history never initializes", async () => {
+    const events: Array<{ message: string; status?: string }> = []
+    const listener = (event: Event) => {
+      events.push((event as CustomEvent).detail)
+    }
+    document.addEventListener("shiny:client-message", listener)
+
+    const marked = document.createElement("shiny-chat-container")
+    marked.setAttribute("id", "marked-chat")
+    marked.setAttribute("data-shinychat-history", "")
+    marked.innerHTML =
+      "<shiny-chat-messages></shiny-chat-messages><shiny-chat-input></shiny-chat-input>"
+
+    const legacy = document.createElement("shiny-chat-container")
+    legacy.setAttribute("id", "legacy-chat")
+    legacy.innerHTML =
+      "<shiny-chat-messages></shiny-chat-messages><shiny-chat-input></shiny-chat-input>"
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        document.body.append(marked, legacy)
+      })
+      expect(marked.querySelector("[role=textbox]")).not.toBeNull()
+
+      const store = getHistoryStore("marked-chat")
+      const seeded = store.getSnapshot()
+      expect(isHistorySubmissionBlocked(seeded)).toBe(true)
+      // The draft stays editable: no read-only block is rendered.
+      expect(marked.querySelector(".shiny-chat-readonly-message")).toBeNull()
+
+      await act(async () => {
+        vi.advanceTimersByTime(4999)
+      })
+      expect(events).toHaveLength(0)
+      await act(async () => {
+        vi.advanceTimersByTime(1)
+      })
+
+      // The warning payload goes through the real transport path that
+      // Shiny's `shiny:client-message` listener consumes.
+      expect(events).toHaveLength(1)
+      expect(events[0]!.status).toBe("warning")
+      expect(events[0]!.message).toContain('"marked-chat"')
+      expect(events[0]!.message).toContain(
+        "still waiting for the server to initialize chat history",
+      )
+      // The unmarked legacy chat never warns.
+      expect(JSON.stringify(events)).not.toContain("legacy-chat")
+
+      // Diagnostic only: no admission or composer state changed.
+      expect(store.getSnapshot()).toBe(seeded)
+      expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(true)
+      expect(marked.querySelector(".shiny-chat-readonly-message")).toBeNull()
+
+      // Element teardown cancels the pending diagnostic; nothing fires
+      // afterwards and the store leaves the registry.
+      await act(async () => {
+        marked.remove()
+        legacy.remove()
+        // The deferred teardown timer, then Tiptap's destroy deferral.
+        vi.advanceTimersByTime(100)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(60000)
+      })
+      expect(events).toHaveLength(1)
+    } finally {
+      document.removeEventListener("shiny:client-message", listener)
+      vi.useRealTimers()
+    }
   })
 
   it("caps raw thinking delays at one minute", () => {
