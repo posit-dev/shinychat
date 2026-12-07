@@ -95,10 +95,8 @@ b2_expected_display <- function(case) {
 }
 
 # The exchange-tree display projection, straight off the record,
-# mirroring the owner's replay_display: an exchange's captured messages
-# (which, under the R-native shape -- a recorded design decision
-# -- lead with the input row as an identity copy), plus the input itself
-# only for a not-sent row, whose messages are empty.
+# mirroring the owner's replay_display: each input-bearing exchange's `input`
+# row, then its captured messages.
 b2_projection <- function(record) {
   projected <- list()
   for (nid in hist_v2_path_node_ids(record)) {

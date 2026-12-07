@@ -2904,9 +2904,9 @@ HistoryOwnerV2 <- R6::R6Class(
         return(FALSE)
       }
       record <- hist_v2_finish_exchange(record, node_id, "cancelled", NULL)
-      record@nodes[[node_id]]@messages <- c(
-        private$pending_ui_for(node_id),
-        Filter(Negate(is.null), list(private$stream_partial(identity)))
+      record@nodes[[node_id]]@messages <- private$captured_display(
+        node_id,
+        identity = identity
       )
       record@nodes[[node_id]]@checkpoint <- "invalid"
       self$record <- record
@@ -3001,9 +3001,13 @@ HistoryOwnerV2 <- R6::R6Class(
     # order: buffered pending UI, then the reply its receipt folded as
     # emitted (none when it displayed nothing). Without a receipt, the
     # owner's open stream association supplies the reply.
-    captured_display = function(node_id, ownership = NULL) {
+    captured_display = function(
+      node_id,
+      ownership = NULL,
+      identity = private$stream_identity
+    ) {
       reply <- if (is.null(ownership)) {
-        private$stream_partial(private$stream_identity)
+        private$stream_partial(identity)
       } else {
         ownership$partial()
       }
