@@ -280,6 +280,9 @@ export class ShinyTransport implements ChatTransport, ShinyLifecycle {
   }
 
   showClientMessage(msg: ShinyClientMessage): void {
+    // Shiny's `shiny:client-message` listener is registered on `window` and
+    // its own event class bubbles, so the event must bubble from document
+    // or Shiny never sees it (no console log, no dev-mode Client Console).
     document.dispatchEvent(
       new CustomEvent("shiny:client-message", {
         detail: {
@@ -287,6 +290,8 @@ export class ShinyTransport implements ChatTransport, ShinyLifecycle {
           message: msg.message,
           status: msg.status ?? "warning",
         },
+        bubbles: true,
+        cancelable: true,
       }),
     )
   }
