@@ -1,8 +1,12 @@
 # shinychat (development version)
 
-## New features and improvements
+## Breaking changes
 
-* `chat_ui()` and `page_chat()` gain a `history` argument (default `TRUE`). By default, the message box now waits until a history-enabled `chat_server()` is ready. Apps that build the chat loop by hand with `chat_ui()` and `chat_append()` should pass `history = FALSE`, or their message box stays locked. A `chat_server(history = FALSE)` unlocks its message box right away by announcing at startup that history is disabled.
+* `chat_ui()` and `page_chat()` gain a `history` argument that defaults to `TRUE`. With history on, the message box stays locked until a history-enabled `chat_server()` is ready. Apps that build the chat loop by hand with `chat_ui()` and `chat_append()` must now pass `history = FALSE`, or Send stays blocked after upgrading. A `chat_server(history = FALSE)` unlocks its message box right away by announcing at startup that history is disabled. If the message box is still waiting for the server after five seconds, the browser logs a warning that suggests `history = FALSE` for apps that manage their own loop. The warning is a diagnostic only: it also appears in Shiny's Client Console in developer mode, and it never unlocks the message box. A slow history restore can trigger it too.
+
+* `chat_enable_history()` now requires `chat_server()`: it errors unless `chat_server()` has registered the chat, so call it after `chat_server(id, client, history = FALSE)`. It is also soft-deprecated in favor of `chat_server(history = history_options(...))`, and its `restore_ui` argument is deprecated and has no effect. `set_client()` keeps the active conversation on screen. An app with its own chat loop has no history to wire up: pass `chat_ui(history = FALSE)` instead.
+
+## New features and improvements
 
 * `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first message is admitted, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)
 
@@ -10,6 +14,7 @@
 
 * Conversation history in `chat_server()` and `chat_app()` now uses an exchange tree. In this structure, a user's message starts an exchange that the assistant's replies complete. A conversation is a series of exchanges between the user and an LLM, organized as a tree: follow-up exchanges extend the current branch, while Retry or Edit starts a new branch just before the original exchange. History stores the tree so users can navigate between branches and edit past messages without losing the original.
     * History files written by shinychat 0.5.0 are read as they are and upgraded to the new format the first time a conversation is written. There is no downgrade: back up your history directory before upgrading if you might go back to 0.5.0.
+    * A saved conversation reloads what the chat displayed, not a rebuild from the model's turns. This holds for every outcome, including slash commands that answer without the model and streams your app transforms before display, and your message is saved once.
     * Messages, and history actions such as switching, renaming, deleting, and new chat, now wait until the stored conversation has loaded, so the message box stays locked briefly at page start.
     * `chat$clear()` always errors when history is on, even on an empty chat; use `chat$new_chat()`.
     * With `history_options(restore_mode = "bookmark")`, switching conversations now happens in place and updates `?_state_id_=` without reloading the page.
@@ -17,12 +22,14 @@
     * Before a Retry or Edit, `on_restore` callbacks receive the app values saved just before the original exchange.
     * If a conversation can't continue from a position in the tree because its model context can't be restored or `on_restore` failed, users can still browse the saved messages. They can send again after restoring a compatible position. An interrupted conversation can still be browsed, but users can't send new messages in it.
     * Saved app values are never migrated or repaired. Handle missing or renamed keys in `on_restore` (for example, `values$key %||% default`).
-    * `chat_enable_history()` is soft-deprecated in favor of `chat_server(history = history_options(...))`, and it now requires `chat_server()`: it errors unless `chat_server()` has registered the chat, so call it after `chat_server(id, client, history = FALSE)`. Its `restore_ui` argument is deprecated and has no effect; `set_client()` keeps the active conversation on screen.
-    * Apps that run their own chat loop with `chat_ui()` and `chat_append()` have no history to wire up; pass `chat_ui(history = FALSE)` there (see above).
+    * See Breaking changes above for the new `history = TRUE` default of `chat_ui()` and `page_chat()` and the `chat_server()` requirement of `chat_enable_history()`.
 
 * When a provider or `chat_append()` stream fails, or a slash command handler errors, the error is now reported only by an error notification, as in the Python package, instead of also being written into the chat as assistant markdown. The notification follows `shiny.sanitize.errors`: a generic message when sanitizing, the actual message otherwise. History still records the failed exchange with its error footer and Retry. A failed streamed reply (including one from a slash command that hands off to a stream) now keeps the partial reply it displayed, so it reloads as it appeared rather than with only your message.
 
-* With `chat_server()` history enabled, pressing Stop now saves the exchange as cancelled instead of leaving it unfinished, so it no longer reloads as an interrupted, read-only conversation. The saved exchange keeps your message and whatever the reply displayed before Stop, including app-appended messages, but no model or app state: the stopped provider call may still be running, so a cancelled exchange is never continued. Retry (or Edit) starts again from the exchange before it, and becomes available once the stopped stream has finished; a stream that never finishes keeps Retry and other history actions unavailable until reload. Typing a new message at a cancelled exchange is refused, as for a message that was not sent. The Python package keeps its own Stop behavior, which saves a cancelled exchange you can continue from, and reads a cancelled exchange saved this way like R does.
+* With `chat_server()` history enabled, pressing Stop now saves the exchange as cancelled instead of leaving it unfinished, so it no longer reloads as an interrupted, read-only conversation. The saved exchange keeps your message and whatever the reply displayed before Stop, including app-appended messages.
+    * For an ordinary response from the `chat_server()` ellmer client, history waits for the stopped stream to finish and then saves the partial reply as model context, along with any app values from your `on_save` callbacks. You can type a follow-up in the same conversation, and Retry and Edit are available as well. Retry and Edit become available once the stopped stream has finished; a stream that never finishes keeps Retry and other history actions unavailable until reload.
+    * A stopped slash command or `chat_append()` stream is saved as display only. So is a stop before the model started its reply, or when the partial reply cannot be captured or saved (a failure is reported by an error notification). Typing a new message at such an exchange is refused, as for a message that was not sent; Retry or Edit starts again from the exchange before it.
+    * Reloading the page after a stopped response currently restores the conversation read-only: you can browse it and use Retry or Edit, but not continue from the stopped reply.
 
 * Each chat now allows one foreground stream at a time, with or without history. See "One active stream at a time" in `?chat_append`.
     * While a stream is active, `chat_append()` rejects a second stream, a complete message, or a tool result. This applies whether the active stream came from `chat_server()` or from `chat_append()`.
