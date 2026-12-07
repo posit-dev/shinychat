@@ -1,8 +1,8 @@
 test_that("R drawer actions render dynamic Shiny content and preserve state", {
   page <- history_pz_open(
-    test_path("apps/page-chat-drawer"),
-    viewport = c(1440, 900)
+    test_path("apps/page-chat-drawer")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   drawer_state <- function() {
     jsonlite::fromJSON(paparazzi::pz_evaluate(

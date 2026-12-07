@@ -1,8 +1,8 @@
 test_that("page_chat navigation and sidebars work in a real Shiny app", {
   page <- history_pz_open(
-    test_path("apps/page-chat-drawer"),
-    viewport = c(1440, 900)
+    test_path("apps/page-chat-drawer")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   page_state <- function() {
     jsonlite::fromJSON(paparazzi::pz_evaluate(
@@ -146,7 +146,7 @@ test_that("page_chat navigation and sidebars work in a real Shiny app", {
   expect_identical(settings_return$toolbarValue, "settings toolbar state")
   expect_equal(settings_return$visibleToolbarContentCount, 1)
 
-  history_pz_set_viewport(page, 700, 900)
+  paparazzi::pz_device(page, width = 700, height = 900)
   paparazzi::pz_wait_for_shiny_idle(page)
   narrow <- page_state()
   expect_match(narrow$controls, "mount-mobile", fixed = TRUE)
@@ -252,9 +252,9 @@ nav_visibility_open_offcanvas <- function(page) {
 
 test_that("page_chat supports bslib nav_select in a real Shiny app", {
   page <- history_pz_open(
-    test_path("apps/page-chat-nav-visibility"),
-    viewport = c(1440, 900)
+    test_path("apps/page-chat-nav-visibility")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   # The input binding round-trips the initial home value to the server.
   paparazzi::pz_wait_for_js(
@@ -301,9 +301,9 @@ test_that("page_chat supports bslib nav_select in a real Shiny app", {
 
 test_that("page_chat supports bslib nav_hide/nav_show in a real Shiny app", {
   page <- history_pz_open(
-    test_path("apps/page-chat-nav-visibility"),
-    viewport = c(1440, 900)
+    test_path("apps/page-chat-nav-visibility")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   paparazzi::pz_wait_for_js(
     page,

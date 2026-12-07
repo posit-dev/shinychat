@@ -31,7 +31,6 @@ history_pz_dev_root <- function() {
 history_pz_open <- function(
   app_dir,
   envvars = character(),
-  viewport = NULL,
   env = parent.frame()
 ) {
   skip_if_paparazzi_unavailable()
@@ -44,21 +43,7 @@ history_pz_open <- function(
     timeout = 15,
     .env = env
   )
-  if (!is.null(viewport)) {
-    history_pz_set_viewport(page, viewport[[1]], viewport[[2]])
-  }
   page
-}
-
-# Resize the emulated viewport (width, height in CSS pixels).
-history_pz_set_viewport <- function(page, width, height) {
-  page$page$session$Emulation$setDeviceMetricsOverride(
-    width = width,
-    height = height,
-    deviceScaleFactor = 1,
-    mobile = FALSE
-  )
-  invisible(page)
 }
 
 # Pages opened from an app path own their PaparazziServe handle.

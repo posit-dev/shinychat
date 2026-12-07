@@ -59,9 +59,9 @@ test_that("page-chat R examples parse and construct", {
 
 test_that("page-chat navigation example mounts inline history", {
   page <- history_pz_open(
-    page_chat_example_path("page-chat-navigation"),
-    viewport = c(1440, 900)
+    page_chat_example_path("page-chat-navigation")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   paparazzi::pz_wait_for_js(
     page,
@@ -88,9 +88,9 @@ test_that("page-chat navigation example mounts inline history", {
 
 test_that("page-chat navigation example answers and lists the conversation", {
   page <- history_pz_open(
-    page_chat_example_path("page-chat-navigation"),
-    viewport = c(1440, 900)
+    page_chat_example_path("page-chat-navigation")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   # The composer unlocks once the history owner's first history_update lands.
   box <- "document.querySelector('#chat [role=\"textbox\"]')"
@@ -142,9 +142,9 @@ test_that("page-chat navigation example answers and lists the conversation", {
 
 test_that("page-chat navigation example returns home before showing artifact", {
   page <- history_pz_open(
-    page_chat_example_path("page-chat-navigation"),
-    viewport = c(1440, 900)
+    page_chat_example_path("page-chat-navigation")
   )
+  paparazzi::pz_device(page, width = 1440, height = 900)
 
   paparazzi::pz_wait_for_js(
     page,
