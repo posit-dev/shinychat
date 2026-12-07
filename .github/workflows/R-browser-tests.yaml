@@ -45,4 +45,8 @@ jobs:
         shell: Rscript {0}
         run: |
           options(testthat.progress.max_fails = Inf)
-          devtools::test(reporter = "progress", stop_on_failure = TRUE)
+          devtools::test(
+            filter = "browser",
+            reporter = "progress",
+            stop_on_failure = TRUE
+          )
