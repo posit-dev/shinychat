@@ -60,3 +60,21 @@ test_that("turn_fallback_markdown() joins multiple text contents", {
   )
   expect_equal(turn_fallback_markdown(recorded), "Part 1Part 2")
 })
+
+test_that("ellmer_record_from_json restores a JSON round-tripped partial turn", {
+  partial <- ellmer::AssistantPartialTurn(
+    contents = list(ellmer::ContentText("hi"))
+  )
+  round_tripped <- jsonlite::fromJSON(
+    history_json(ellmer::contents_record(partial)),
+    simplifyVector = FALSE
+  )
+
+  replayed <- ellmer::contents_replay(
+    ellmer_record_from_json(round_tripped),
+    tools = list()
+  )
+
+  expect_true(S7::S7_inherits(replayed, ellmer::AssistantPartialTurn))
+  expect_equal(ellmer::contents_text(replayed), "hi")
+})

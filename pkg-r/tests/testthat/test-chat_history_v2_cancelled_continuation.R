@@ -291,3 +291,37 @@ test_that("app values are captured only for a continuable stopped node", {
     }
   )
 })
+
+test_that("a stopped checkpoint restores continuable from a file store", {
+  store <- FileConversationStore$new(dir = withr::local_tempdir())
+  transport <- ellmer_transport()
+  id <- NULL
+  with_hist_v2_chat(transport$client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    ct_start(session, owner, transport)
+    transport$push("par")
+    transport$push("tial")
+    wait_for(session, transport$idle)
+    ct_stop(session, transport)
+    wait_for(session, function() !owner$is_stopping())
+    expect_identical(ct_node(owner)@checkpoint, "valid")
+    id <<- owner$record@id
+  })
+
+  # A fresh session reads the record back through JSON.
+  restored <- ellmer_transport()
+  with_hist_v2_chat(restored$client, store, restore_id = id, code = {
+    session$flushReact()
+    owner <- resolve_history_owner(session, "chat")
+    turns <- restored$client$get_turns()
+    expect_identical(turn_texts(turns), c("hello", "partial"))
+    expect_identical(ct_partial_count(turns), 1L)
+
+    submit_chat_input(session, "again")
+    wait_for(session, function() length(restored$requests()) >= 1L)
+    expect_identical(
+      turn_texts(restored$requests()[[1]]),
+      c("hello", "partial", "again")
+    )
+  })
+})

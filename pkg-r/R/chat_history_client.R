@@ -48,7 +48,13 @@ ellmer_record_from_json <- function(x) {
       value
     }
   })
-  if (identical(x$class, "ellmer::AssistantTurn")) {
+  # `AssistantPartialTurn` (a stopped reply) extends `AssistantTurn` and has
+  # the same typed-NA fields.
+  assistant_classes <- c(
+    "ellmer::AssistantTurn",
+    "ellmer::AssistantPartialTurn"
+  )
+  if ((x$class %||% "") %in% assistant_classes) {
     for (name in intersect(names(x$props), c("tokens", "cost", "duration"))) {
       value <- unlist(x$props[[name]])
       value[value == "NA"] <- NA
