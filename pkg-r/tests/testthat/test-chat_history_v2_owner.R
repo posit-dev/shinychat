@@ -1098,7 +1098,10 @@ test_that("a failed terminal prompt capture preserves display but not partial st
     node <- record$nodes$n_0001
     expect_identical(node$status, "ok")
     expect_identical(node$checkpoint, "invalid")
-    expect_identical(node_display(node), c("user: question", "assistant: answer"))
+    expect_identical(
+      node_display(node),
+      c("user: question", "assistant: answer")
+    )
     expect_null(node$state[["shinychat:turns"]])
     expect_identical(record$response_count, 1L)
     expect_false(receipt$current())

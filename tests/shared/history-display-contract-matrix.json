@@ -1,0 +1,251 @@
+{
+  "description": "Displayed-history contract for exchange-tree records: an input-bearing node's `input` is the sole owner of the user's row and `messages` hold only what followed, so the replayed display is each path node's input (when present) then its messages, and an input row occupies one display index. The stored display deliberately differs from the model turns (turns are opaque to display). `negative_control` mutates the expected display and must make the check fail. Consumers: pkg-py/tests/test_history_display_contract.py and pkg-r/tests/testthat/test-chat_history_display_contract.R (vendored by make r-sync-fixtures).",
+  "cases": [
+    {
+      "name": "display_differs_from_turns",
+      "record": {
+        "schema_version": 2,
+        "id": "c_display_differs",
+        "title": "t",
+        "response_count": 1,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "client_info": {},
+        "nodes": {
+          "n_0000": {
+            "children": [
+              "n_0001"
+            ],
+            "created_at": "2026-01-01T00:00:00Z",
+            "status": "ok",
+            "messages": [],
+            "state": {},
+            "checkpoint": "valid"
+          },
+          "n_0001": {
+            "children": [
+              "n_0002"
+            ],
+            "created_at": "2026-01-01T00:00:00Z",
+            "status": "ok",
+            "messages": [
+              {
+                "role": "assistant",
+                "segments": [
+                  {
+                    "content": "ECHO: QUIET WORDS",
+                    "content_type": "markdown"
+                  }
+                ]
+              }
+            ],
+            "state": {
+              "shinychat:turns": {
+                "kind": "shinychat:turns",
+                "version": 1,
+                "mode": "snapshot",
+                "data": [
+                  {
+                    "role": "user",
+                    "content": "quiet words"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "echo: quiet words"
+                  }
+                ]
+              }
+            },
+            "checkpoint": "valid",
+            "parent_id": "n_0000",
+            "input": {
+              "version": 1,
+              "role": "user",
+              "segments": [
+                {
+                  "content": "/shout",
+                  "content_type": "markdown"
+                }
+              ]
+            }
+          },
+          "n_0002": {
+            "children": [],
+            "created_at": "2026-01-01T00:00:00Z",
+            "status": "ok",
+            "messages": [
+              {
+                "role": "assistant",
+                "segments": [
+                  {
+                    "content": "notice",
+                    "content_type": "markdown"
+                  }
+                ]
+              },
+              {
+                "role": "assistant",
+                "segments": [
+                  {
+                    "content": "ECHO: AGAIN",
+                    "content_type": "markdown"
+                  }
+                ]
+              }
+            ],
+            "state": {
+              "shinychat:turns": {
+                "kind": "shinychat:turns",
+                "version": 1,
+                "mode": "snapshot",
+                "data": [
+                  {
+                    "role": "user",
+                    "content": "again"
+                  },
+                  {
+                    "role": "assistant",
+                    "content": "echo: again"
+                  }
+                ]
+              }
+            },
+            "checkpoint": "valid",
+            "parent_id": "n_0001",
+            "input": {
+              "version": 1,
+              "role": "user",
+              "segments": [
+                {
+                  "content": "again",
+                  "content_type": "markdown"
+                }
+              ]
+            }
+          }
+        },
+        "next_node_seq": 3,
+        "active_leaf": "n_0002"
+      },
+      "expect": {
+        "display": [
+          [
+            "user",
+            "/shout"
+          ],
+          [
+            "assistant",
+            "ECHO: QUIET WORDS"
+          ],
+          [
+            "user",
+            "again"
+          ],
+          [
+            "assistant",
+            "notice"
+          ],
+          [
+            "assistant",
+            "ECHO: AGAIN"
+          ]
+        ],
+        "visible_inputs": {
+          "n_0001": 0,
+          "n_0002": 2
+        }
+      }
+    },
+    {
+      "name": "inputless_position_offsets",
+      "record": {
+        "schema_version": 2,
+        "id": "c_inputless_offsets",
+        "title": "t",
+        "response_count": 1,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "client_info": {},
+        "nodes": {
+          "n_0000": {
+            "children": [
+              "n_0001"
+            ],
+            "created_at": "2026-01-01T00:00:00Z",
+            "status": "ok",
+            "messages": [
+              {
+                "role": "assistant",
+                "segments": [
+                  {
+                    "content": "programmatic welcome",
+                    "content_type": "markdown"
+                  }
+                ]
+              }
+            ],
+            "state": {},
+            "checkpoint": "valid"
+          },
+          "n_0001": {
+            "children": [],
+            "created_at": "2026-01-01T00:00:00Z",
+            "status": "ok",
+            "messages": [
+              {
+                "role": "assistant",
+                "segments": [
+                  {
+                    "content": "hello",
+                    "content_type": "markdown"
+                  }
+                ]
+              }
+            ],
+            "state": {},
+            "checkpoint": "valid",
+            "parent_id": "n_0000",
+            "input": {
+              "version": 1,
+              "role": "user",
+              "segments": [
+                {
+                  "content": "hi",
+                  "content_type": "markdown"
+                }
+              ]
+            }
+          }
+        },
+        "next_node_seq": 2,
+        "active_leaf": "n_0001"
+      },
+      "expect": {
+        "display": [
+          [
+            "assistant",
+            "programmatic welcome"
+          ],
+          [
+            "user",
+            "hi"
+          ],
+          [
+            "assistant",
+            "hello"
+          ]
+        ],
+        "visible_inputs": {
+          "n_0001": 1
+        }
+      }
+    }
+  ],
+  "negative_control": {
+    "case": "display_differs_from_turns",
+    "mutation": {
+      "display_index": 1,
+      "text": "echo: quiet words"
+    }
+  }
+}

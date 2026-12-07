@@ -1814,22 +1814,12 @@ HistoryOwnerV2 <- R6::R6Class(
     replay_display = function(record) {
       chat_clear(private$chat_id, session = private$session)
       chat_set_greeting(private$chat_id, NULL, session = private$session)
-      for (node_id in hist_v2_path_node_ids(record)) {
-        node <- record@nodes[[node_id]]
-        if (!is.null(node@input)) {
-          restore_history_message(
-            private$chat_id,
-            hist_v2_stored_message_to_list(node@input),
-            session = private$session
-          )
-        }
-        for (message in node@messages) {
-          restore_history_message(
-            private$chat_id,
-            hist_v2_captured_message_to_list(message),
-            session = private$session
-          )
-        }
+      for (message in hist_v2_display_messages(record)) {
+        restore_history_message(
+          private$chat_id,
+          message,
+          session = private$session
+        )
       }
     },
 

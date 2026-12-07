@@ -402,6 +402,28 @@ hist_v2_display_path <- function(record) {
   list(nodes = nodes, offsets = offsets)
 }
 
+# The messages the selected path displays, in replay order, as the wire-ready
+# message lists `restore_history_message()` takes: each input-bearing node's
+# `input` (the user's row), then its stored messages. Python's
+# `_replay_exchange_display()` produces the same sequence.
+hist_v2_display_messages <- function(record) {
+  messages <- list()
+  for (node_id in hist_v2_path_node_ids(record)) {
+    node <- record@nodes[[node_id]]
+    if (!is.null(node@input)) {
+      messages[[length(messages) + 1L]] <- hist_v2_stored_message_to_list(
+        node@input
+      )
+    }
+    for (message in node@messages) {
+      messages[[length(messages) + 1L]] <- hist_v2_captured_message_to_list(
+        message
+      )
+    }
+  }
+  messages
+}
+
 hist_v2_set_active_leaf <- function(record, node_id) {
   path <- hist_v2_path_node_ids(record, node_id)
   for (i in seq_along(path)) {

@@ -115,7 +115,10 @@ test_that("a transforming slash stream reloads what it displayed, with the input
 
     # Uppercase on the wire; the turns stay lowercase.
     expect_identical(dc_wire_rows(spy), "assistant: ECHO: QUIET WORDS")
-    expect_identical(dc_turn_texts(client), c("quiet words", "echo: quiet words"))
+    expect_identical(
+      dc_turn_texts(client),
+      c("quiet words", "echo: quiet words")
+    )
 
     node <- only_record(store, partition)$nodes$n_0001
     expect_identical(node$status, "ok")
