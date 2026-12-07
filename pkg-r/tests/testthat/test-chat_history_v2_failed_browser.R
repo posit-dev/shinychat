@@ -5,12 +5,15 @@
 fa_browser_helpers <- function(history_dir, files_dir) {
   box <- "#chat [role=textbox]"
   retry_button <- '#chat button[aria-label="Retry message"]'
-  sibling_nav <- pz_loc("#chat .shiny-chat-sibling-nav span", which = "first")
+  sibling_nav <- paparazzi::pz_loc(
+    "#chat .shiny-chat-sibling-nav span",
+    which = "first"
+  )
   not_sent <- ".shiny-chat-message-not-sent"
   readonly_message <- "#chat .shiny-chat-readonly-message"
 
   ready <- function(page) {
-    pz_expect_js(
+    paparazzi::pz_expect_js(
       page,
       "el => el.getAttribute('aria-readonly') === null",
       target = box
@@ -20,90 +23,96 @@ fa_browser_helpers <- function(history_dir, files_dir) {
     history_pz_submit(page, text)
   }
   set_fault <- function(page, mode) {
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       sprintf("Shiny.setInputValue('fault', '%s')", mode)
     )
     page |>
-      pz_expect_shiny_value(
+      paparazzi::pz_expect_shiny_value(
         mode,
         output = "fault_mode",
         compare = identical
       ) |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_wait_for_shiny_idle()
   }
   attach_to_editor <- function(page, name) {
     path <- file.path(files_dir, name)
     writeBin(charToRaw("hello attachment"), path)
     page |>
-      pz_set_files(path, target = ".shiny-chat-edit-box input[type=file]") |>
-      pz_expect_text(
-        pz_regex(name, fixed = TRUE),
+      paparazzi::pz_set_files(
+        path,
+        target = ".shiny-chat-edit-box input[type=file]"
+      ) |>
+      paparazzi::pz_expect_text(
+        paparazzi::pz_regex(name, fixed = TRUE),
         target = ".shiny-chat-edit-box"
       )
   }
   edit_last <- function(page, text, attach = NULL) {
-    user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
-    edit_button <- pz_loc(
+    user_message <- paparazzi::pz_loc(
+      "#chat .shiny-chat-user-message",
+      which = "last"
+    )
+    edit_button <- paparazzi::pz_loc(
       "button[aria-label='Edit message']",
       within = user_message
     )
     edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
     page |>
-      pz_act_hover(user_message) |>
-      pz_act_click(edit_button) |>
-      pz_expect_visible(edit_box) |>
-      pz_act_click(edit_box) |>
-      pz_act_press("Mod+a") |>
-      pz_act_type(text)
+      paparazzi::pz_act_hover(user_message) |>
+      paparazzi::pz_act_click(edit_button) |>
+      paparazzi::pz_expect_visible(edit_box) |>
+      paparazzi::pz_act_click(edit_box) |>
+      paparazzi::pz_act_press("Mod+a") |>
+      paparazzi::pz_act_type(text)
     if (!is.null(attach)) {
       attach_to_editor(page, attach)
     }
-    pz_act_click(page, '#chat button[aria-label="Save and resend"]')
+    paparazzi::pz_act_click(page, '#chat button[aria-label="Save and resend"]')
   }
   click_retry <- function(page) {
     page |>
-      pz_expect_exists(retry_button) |>
-      pz_act_click(retry_button)
+      paparazzi::pz_expect_exists(retry_button) |>
+      paparazzi::pz_act_click(retry_button)
   }
   expect_sibling <- function(page, label) {
-    pz_expect_js(
+    paparazzi::pz_expect_js(
       page,
       sprintf("el => el.textContent.trim() === '%s'", label),
       target = sibling_nav
     )
   }
   expect_retry <- function(page) {
-    pz_expect_exists(page, retry_button)
+    paparazzi::pz_expect_exists(page, retry_button)
   }
   # Wait for `count` not-sent notices and for the app to go idle.
   not_sent_shown <- function(page, count = 1L) {
     page |>
-      pz_expect_count(count, target = not_sent) |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_expect_count(count, target = not_sent) |>
+      paparazzi::pz_wait_for_shiny_idle()
   }
   settled <- function(page, text) {
     page |>
       history_pz_expect_log(text) |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_wait_for_shiny_idle()
   }
   # Sibling navigation is operated from the keyboard: focus, then Enter.
   sibling_key <- function(page, label) {
     button <- sprintf('#chat button[aria-label="%s version"]', label)
     page |>
-      pz_expect_enabled(button) |>
-      pz_act_focus(button) |>
-      pz_expect_focused(button) |>
-      pz_act_press("Enter")
+      paparazzi::pz_expect_enabled(button) |>
+      paparazzi::pz_act_focus(button) |>
+      paparazzi::pz_expect_focused(button) |>
+      paparazzi::pz_act_press("Enter")
   }
   expect_read_only <- function(page) {
-    pz_expect_exists(page, readonly_message)
+    paparazzi::pz_expect_exists(page, readonly_message)
   }
   expect_editable <- function(page) {
-    pz_expect_count(page, 0L, target = readonly_message)
+    paparazzi::pz_expect_count(page, 0L, target = readonly_message)
   }
   occurrences <- function(page, text) {
-    as.integer(pz_evaluate(
+    as.integer(paparazzi::pz_evaluate(
       page,
       sprintf(
         "document.querySelector('#chat [role=log]').textContent.split(%s).length - 1",
@@ -112,7 +121,7 @@ fa_browser_helpers <- function(history_dir, files_dir) {
     ))
   }
   notices <- function(page) {
-    pz_get_count(page, target = not_sent)
+    paparazzi::pz_get_count(page, target = not_sent)
   }
   file <- function() {
     list.files(history_dir, "\\.json$", recursive = TRUE, full.names = TRUE)
@@ -123,7 +132,7 @@ fa_browser_helpers <- function(history_dir, files_dir) {
   }
   bytes <- function() readBin(file(), "raw", n = file.info(file())$size)
   expect_counter <- function(page, output, value) {
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       page,
       value,
       output = output,
@@ -205,7 +214,7 @@ test_that("browser browses and reloads a not-sent position by keyboard", {
   expect_identical(selected$active_leaf, "n_0003")
   expect_identical(selected$nodes$n_0003, failed$nodes$n_0003)
   expect_identical(selected$nodes$n_0002, healthy$nodes$n_0002)
-  pz_close(app)
+  paparazzi::pz_close(app)
   on_disk <- bytes()
 
   # A fresh browser reloads the not-sent selection.
@@ -231,7 +240,7 @@ test_that("browser browses and reloads a not-sent position by keyboard", {
   not_sent_shown(fresh)
   expect_counter(fresh, "restore_calls", "1")
   expect_counter(fresh, "provider_calls", "0")
-  pz_close(fresh)
+  paparazzi::pz_close(fresh)
   final <- parsed()
   expect_identical(final$active_leaf, "n_0003")
   expect_identical(final$nodes$n_0003, failed$nodes$n_0003)
@@ -283,9 +292,9 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
   expect_counter(app, "provider_calls", "2")
   expect_counter(app, "restore_calls", "1")
   expect_read_only(app)
-  pz_expect_text(
+  paparazzi::pz_expect_text(
     app,
-    pz_regex("This message was not sent", fixed = TRUE),
+    paparazzi::pz_regex("This message was not sent", fixed = TRUE),
     target = ".shiny-chat-readonly-message"
   )
   expect_retry(app)
@@ -312,7 +321,7 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
   expect_identical(browsed$active_leaf, "n_0003")
   expect_identical(browsed$nodes$n_0003, failed$nodes$n_0003)
   expect_identical(browsed$nodes$n_0002, healthy$nodes$n_0002)
-  pz_close(app)
+  paparazzi::pz_close(app)
 
   # A fresh browser reloads B' (the app is healthy again): nothing is called.
   reloaded_bytes <- bytes()
@@ -330,7 +339,7 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
 
   # A refused Edit of the not-sent row keeps the draft text and attachment.
   before <- bytes()
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     fresh,
     "
     window.sendInput = Shiny.setInputValue.bind(Shiny);
@@ -345,20 +354,23 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
     });
     "
   )
-  user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
+  user_message <- paparazzi::pz_loc(
+    "#chat .shiny-chat-user-message",
+    which = "last"
+  )
   edit_box <- ".shiny-chat-edit-box"
   editor <- ".shiny-chat-edit-box [role=textbox]"
   fresh |>
-    pz_act_hover(user_message) |>
-    pz_act_click(pz_loc(
+    paparazzi::pz_act_hover(user_message) |>
+    paparazzi::pz_act_click(paparazzi::pz_loc(
       "button[aria-label='Edit message']",
       within = user_message
     )) |>
-    pz_expect_visible(editor) |>
-    pz_act_click(editor) |>
-    pz_act_press("End") |>
-    pz_act_type(" again")
-  pz_evaluate(
+    paparazzi::pz_expect_visible(editor) |>
+    paparazzi::pz_act_click(editor) |>
+    paparazzi::pz_act_press("End") |>
+    paparazzi::pz_act_type(" again")
+  paparazzi::pz_evaluate(
     fresh,
     "
     window.editBox = () => document.querySelector('.shiny-chat-edit-box');
@@ -368,28 +380,36 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
   )
   attach_to_editor(fresh, "extra.txt")
   fresh |>
-    pz_act_click('.shiny-chat-edit-box button[aria-label="Save and resend"]') |>
-    pz_wait_for_js("typeof heldEdit !== 'undefined'")
-  pz_evaluate(
+    paparazzi::pz_act_click(
+      '.shiny-chat-edit-box button[aria-label="Save and resend"]'
+    ) |>
+    paparazzi::pz_wait_for_js("typeof heldEdit !== 'undefined'")
+  paparazzi::pz_evaluate(
     fresh,
     "
     window.firstRequest = heldEdit.requestId;
     sendInput('chat_message_edit', {...heldEdit, attachments: heldEdit.attachments.map(a => ({...a, mime: 'text/markdown'}))}, {priority: 'event'});
     "
   )
-  pz_wait_for_js(
+  paparazzi::pz_wait_for_js(
     fresh,
     "actions.some(x => x.type === 'history_transition_complete' && x.requestId === heldEdit.requestId)"
   )
   fresh |>
-    pz_expect_count(1L, target = edit_box) |>
-    pz_expect_js("el => el.textContent === window.draft", target = editor) |>
-    pz_expect_text(pz_regex("extra.txt", fixed = TRUE), target = edit_box)
+    paparazzi::pz_expect_count(1L, target = edit_box) |>
+    paparazzi::pz_expect_js(
+      "el => el.textContent === window.draft",
+      target = editor
+    ) |>
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("extra.txt", fixed = TRUE),
+      target = edit_box
+    )
   expect_identical(bytes(), before)
   expect_counter(fresh, "provider_calls", "0")
   fresh |>
-    pz_act_click(".shiny-chat-edit-cancel-outside") |>
-    pz_expect_count(0L, target = edit_box)
+    paparazzi::pz_act_click(".shiny-chat-edit-cancel-outside") |>
+    paparazzi::pz_expect_count(0L, target = edit_box)
 
   # Retry streams B'' from the stored input and attachment.
   click_retry(fresh)
@@ -399,7 +419,7 @@ test_that("browser Retry recovers a callback failure after keyboard browse and r
   expect_identical(notices(fresh), 0L)
   expect_editable(fresh)
   expect_sibling(fresh, "3 / 3")
-  pz_close(fresh)
+  paparazzi::pz_close(fresh)
   final <- parsed()
   fb5_check_file(final, healthy, "n_0003", "n_0004", "draft.txt")
 })
@@ -426,7 +446,7 @@ test_that("browser Retry recovers a narrow model fault", {
   settled(app, "echo: second")
   sibling_key(app, "Next")
   not_sent_shown(app)
-  pz_close(app)
+  paparazzi::pz_close(app)
 
   fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
@@ -438,7 +458,7 @@ test_that("browser Retry recovers a narrow model fault", {
   click_retry(fresh)
   settled(fresh, "echo: replacement")
   expect_counter(fresh, "provider_calls", "1")
-  pz_close(fresh)
+  paparazzi::pz_close(fresh)
   fb5_check_file(parsed(), healthy, "n_0003", "n_0004", "draft.txt")
 })
 
@@ -459,10 +479,10 @@ test_that("browser Retry recovers after two failed siblings", {
   # Flake fix: the old single wait read the sibling counter off a nav that
   # did not exist yet. Wait for the nav to exist and for the retry's own
   # restore to settle on the server (restore_calls) before reading it.
-  pz_expect_exists(app, "#chat .shiny-chat-sibling-nav span")
+  paparazzi::pz_expect_exists(app, "#chat .shiny-chat-sibling-nav span")
   expect_counter(app, "restore_calls", "2")
   expect_sibling(app, "3 / 3")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
   not_sent_shown(app)
   expect_identical(occurrences(app, "replacement"), 1L)
   expect_counter(app, "provider_calls", "2")
@@ -483,7 +503,7 @@ test_that("browser Retry recovers after two failed siblings", {
   expect_editable(app)
   expect_counter(app, "provider_calls", "3")
   expect_sibling(app, "4 / 4")
-  pz_close(app)
+  paparazzi::pz_close(app)
   final <- parsed()
   expect_identical(
     final$nodes$n_0001$children,

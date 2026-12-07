@@ -15,13 +15,13 @@ test_that("a streamed standalone message is saved at its end and restores in a f
     )
   )
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]')?.isContentEditable"
     )
   log <- "document.querySelector('#chat [role=log]')"
   displayed <- function() {
     unlist(
-      pz_evaluate(
+      paparazzi::pz_evaluate(
         page,
         paste0("Array.from(", log, ".children, el => el.innerText)")
       ),
@@ -29,18 +29,20 @@ test_that("a streamed standalone message is saved at its end and restores in a f
     )
   }
 
-  page <- page |> pz_act_click("#start")
+  page <- page |> paparazzi::pz_act_click("#start")
   # Wait for the start chunk to reach the page; the stream is still open.
-  page |> pz_wait_for_js(paste0(log, "?.children.length === 1"))
-  page <- page |> pz_act_click("#chunk1")
-  page |> pz_wait_for_js(paste0(log, "?.innerText.includes('streamed')"))
+  page |> paparazzi::pz_wait_for_js(paste0(log, "?.children.length === 1"))
+  page <- page |> paparazzi::pz_act_click("#chunk1")
+  page |>
+    paparazzi::pz_wait_for_js(paste0(log, "?.innerText.includes('streamed')"))
   # The first chunk is on screen and nothing is saved: a fresh root is not
   # published while it streams.
   Sys.sleep(0.5)
   expect_length(history_pz_records(history_dir), 0L)
 
-  page <- page |> pz_act_click("#chunk2")
-  page |> pz_wait_for_js("document.getElementById('us-widget') !== null")
+  page <- page |> paparazzi::pz_act_click("#chunk2")
+  page |>
+    paparazzi::pz_wait_for_js("document.getElementById('us-widget') !== null")
   record <- history_pz_wait_for_record(
     history_dir,
     function(record) identical(record$nodes$n_0000$checkpoint, "valid")
@@ -52,8 +54,8 @@ test_that("a streamed standalone message is saved at its end and restores in a f
   expect_length(record$nodes$n_0000$messages, 1L)
 
   page <- open_conversation(page, record$id)
-  page |> pz_wait_for_js(paste0(log, "?.children.length === 1"))
+  page |> paparazzi::pz_wait_for_js(paste0(log, "?.children.length === 1"))
   expect_match(displayed(), "streamed")
-  page |> pz_wait_for_js("window.usStreamDep === true")
-  page |> pz_expect_count(1L, target = "#us-widget")
+  page |> paparazzi::pz_wait_for_js("window.usStreamDep === true")
+  page |> paparazzi::pz_expect_count(1L, target = "#us-widget")
 })

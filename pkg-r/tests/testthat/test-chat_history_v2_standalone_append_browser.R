@@ -16,11 +16,11 @@ test_that("standalone assistant and user appends survive a fresh browser restore
     )
   )
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]')?.isContentEditable"
     )
   displayed <- function() {
-    unlist(pz_evaluate(
+    unlist(paparazzi::pz_evaluate(
       page,
       "Array.from(document.querySelector('#chat [role=log]').children, el => el.innerText)"
     ))
@@ -35,12 +35,14 @@ test_that("standalone assistant and user appends survive a fresh browser restore
   }
 
   page |>
-    pz_act_click("#append_assistant") |>
-    pz_wait_for_js("document.getElementById('sa-assistant') !== null")
+    paparazzi::pz_act_click("#append_assistant") |>
+    paparazzi::pz_wait_for_js(
+      "document.getElementById('sa-assistant') !== null"
+    )
   wait_for_node("n_0000")
   page |>
-    pz_act_click("#append_user") |>
-    pz_wait_for_js("document.getElementById('sa-user') !== null")
+    paparazzi::pz_act_click("#append_user") |>
+    paparazzi::pz_wait_for_js("document.getElementById('sa-user') !== null")
   record <- wait_for_node("n_0001")
   expect_identical(displayed(), c("standalone assistant", "standalone user"))
 
@@ -65,16 +67,16 @@ test_that("standalone assistant and user appends survive a fresh browser restore
   # dependencies' flags are not set until its replay registers them.
   page <- open_conversation(page, record$id)
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=log]')?.children.length === 2"
     )
   expect_identical(displayed(), c("standalone assistant", "standalone user"))
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "window.saAssistantDep === true && window.saUserDep === true"
     )
   expect_identical(
-    as.integer(pz_evaluate(
+    as.integer(paparazzi::pz_evaluate(
       page,
       "document.querySelectorAll('#sa-assistant').length + document.querySelectorAll('#sa-user').length"
     )),

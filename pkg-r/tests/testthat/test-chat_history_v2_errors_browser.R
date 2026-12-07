@@ -18,9 +18,15 @@ errors_browser_setup <- function(env = parent.frame()) {
   )
 
   box <- "#chat [role=textbox]"
-  footer <- pz_loc("#chat .shiny-chat-message-footer-error", which = "first")
+  footer <- paparazzi::pz_loc(
+    "#chat .shiny-chat-message-footer-error",
+    which = "first"
+  )
   retry_button <- '#chat button[aria-label="Retry message"]'
-  sibling_nav <- pz_loc("#chat .shiny-chat-sibling-nav span", which = "first")
+  sibling_nav <- paparazzi::pz_loc(
+    "#chat .shiny-chat-sibling-nav span",
+    which = "first"
+  )
 
   files <- function() {
     list.files(
@@ -38,7 +44,7 @@ errors_browser_setup <- function(env = parent.frame()) {
     retry_button = retry_button,
     sibling_nav = sibling_nav,
     ready = function(page) {
-      pz_expect_js(
+      paparazzi::pz_expect_js(
         page,
         "el => el.getAttribute('aria-readonly') === null",
         target = box
@@ -46,14 +52,14 @@ errors_browser_setup <- function(env = parent.frame()) {
     },
     # Flip an unbound provider input and wait for the app to absorb it.
     fault = function(page, input, on) {
-      pz_evaluate(
+      paparazzi::pz_evaluate(
         page,
         sprintf("Shiny.setInputValue('%s', %s)", input, tolower(on))
       )
-      pz_wait_for_shiny_idle(page)
+      paparazzi::pz_wait_for_shiny_idle(page)
     },
     count_of = function(page, text) {
-      as.integer(pz_evaluate(
+      as.integer(paparazzi::pz_evaluate(
         page,
         sprintf(
           "document.querySelector('#chat [role=log]').textContent.split(%s).length - 1",
@@ -67,7 +73,7 @@ errors_browser_setup <- function(env = parent.frame()) {
     },
     bytes = function() readBin(files(), "raw", n = file.info(files())$size),
     expect_counter = function(page, output, value) {
-      pz_expect_shiny_value(
+      paparazzi::pz_expect_shiny_value(
         page,
         value,
         output = output,
@@ -90,22 +96,25 @@ test_that("browser records a provider error, restores its footer and retries it 
   fault(seed, "provider_fault", TRUE)
   history_pz_enter(seed, "second")
   # The error footer and Retry are offered live, without a reload.
-  pz_expect_visible(seed, footer)
-  pz_expect_visible(seed, retry_button)
-  pz_expect_enabled(seed, retry_button)
-  expect_identical(pz_get_shiny_value(seed, output = "provider_calls"), "2")
+  paparazzi::pz_expect_visible(seed, footer)
+  paparazzi::pz_expect_visible(seed, retry_button)
+  paparazzi::pz_expect_enabled(seed, retry_button)
+  expect_identical(
+    paparazzi::pz_get_shiny_value(seed, output = "provider_calls"),
+    "2"
+  )
   history_pz_expect_log(seed, "second")
   history_pz_expect_log(seed, "echo: second", not = TRUE)
-  pz_expect_text(seed, error_text, target = footer)
+  paparazzi::pz_expect_text(seed, error_text, target = footer)
   # The failure is reported by an error notification, not as inline assistant
   # markdown in the transcript.
-  pz_expect_exists(
+  paparazzi::pz_expect_exists(
     seed,
     "#shiny-notification-panel .shiny-notification-error"
   )
   history_pz_expect_log(seed, "An error occurred", not = TRUE)
   history_pz_expect_log(seed, "private-detail-4711", not = TRUE)
-  pz_wait_for_shiny_idle(seed)
+  paparazzi::pz_wait_for_shiny_idle(seed)
   failed <- parsed()
   expect_identical(failed$active_leaf, "n_0002")
   expect_identical(failed$nodes$n_0002$status, "error")
@@ -114,7 +123,7 @@ test_that("browser records a provider error, restores its footer and retries it 
   # The input is the node's only row: no assistant row is fabricated.
   expect_length(failed$nodes$n_0002$messages, 0L)
   expect_false(grepl("private-detail-4711", rawToChar(bytes()), fixed = TRUE))
-  pz_close(seed)
+  paparazzi::pz_close(seed)
   on_disk <- bytes()
 
   # A fresh page shows the user bubble and the error affordance, not ordinary
@@ -124,25 +133,28 @@ test_that("browser records a provider error, restores its footer and retries it 
   # restore instead of the boot-time restore_id.
   app <- open_conversation(app, failed$id)
   history_pz_expect_log(app, "second")
-  pz_expect_visible(app, footer)
-  pz_expect_visible(app, retry_button)
-  pz_wait_for_shiny_idle(app)
-  pz_expect_text(app, error_text, target = footer)
+  paparazzi::pz_expect_visible(app, footer)
+  paparazzi::pz_expect_visible(app, retry_button)
+  paparazzi::pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_text(app, error_text, target = footer)
   history_pz_expect_log(app, "echo: second", not = TRUE)
-  expect_identical(pz_get_shiny_value(app, output = "provider_calls"), "0")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(app, output = "provider_calls"),
+    "0"
+  )
   expect_identical(bytes(), on_disk)
 
   # With a healthy provider, Retry streams once into a new sibling.
   fault(app, "provider_fault", FALSE)
-  pz_expect_enabled(app, retry_button)
-  pz_act_click(app, retry_button)
+  paparazzi::pz_expect_enabled(app, retry_button)
+  paparazzi::pz_act_click(app, retry_button)
   history_pz_expect_log(app, "echo: second")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
   expect_counter(app, "provider_calls", "1")
   expect_identical(count_of(app, "echo: second"), 1L)
-  pz_expect_text(app, "2 / 2", target = sibling_nav)
-  pz_expect_count(app, 0L, target = footer)
-  pz_close(app)
+  paparazzi::pz_expect_text(app, "2 / 2", target = sibling_nav)
+  paparazzi::pz_expect_count(app, 0L, target = footer)
+  paparazzi::pz_close(app)
 
   retried <- parsed()
   expect_identical(retried$active_leaf, "n_0003")
@@ -165,8 +177,8 @@ test_that("browser keeps the partial reply of a failed stream live and after rel
   fault(seed, "stream_fault", TRUE)
   history_pz_enter(seed, "second")
   history_pz_expect_log(seed, "echo: second")
-  pz_expect_exists(seed, footer)
-  pz_wait_for_shiny_idle(seed)
+  paparazzi::pz_expect_exists(seed, footer)
+  paparazzi::pz_wait_for_shiny_idle(seed)
   # The partial reply is displayed once, and the failure is not inline text.
   expect_identical(count_of(seed, "echo: second"), 1L)
   history_pz_expect_log(seed, "private-detail-4711", not = TRUE)
@@ -181,15 +193,18 @@ test_that("browser keeps the partial reply of a failed stream live and after rel
   )
   expect_identical(node$messages[[1]]$segments[[1]]$content, "echo: second")
   expect_false(grepl("private-detail-4711", jsonlite::toJSON(failed)))
-  pz_close(seed)
+  paparazzi::pz_close(seed)
 
   # The same display, once, from the file.
   app <- history_pz_open(app_dir)
   app <- open_conversation(app, failed$id)
   history_pz_expect_log(app, "echo: second")
-  pz_expect_exists(app, footer)
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_exists(app, footer)
+  paparazzi::pz_wait_for_shiny_idle(app)
   expect_identical(count_of(app, "echo: second"), 1L)
-  expect_identical(pz_get_shiny_value(app, output = "provider_calls"), "0")
-  pz_close(app)
+  expect_identical(
+    paparazzi::pz_get_shiny_value(app, output = "provider_calls"),
+    "0"
+  )
+  paparazzi::pz_close(app)
 })

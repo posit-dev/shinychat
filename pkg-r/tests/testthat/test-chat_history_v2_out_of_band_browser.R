@@ -16,11 +16,11 @@ test_that("an out-of-band notice keeps its position through a fresh browser rest
     )
   )
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]')?.isContentEditable === true"
     )
   displayed <- function(page) {
-    unlist(pz_evaluate(
+    unlist(paparazzi::pz_evaluate(
       page,
       "Array.from(document.querySelector('#chat [role=log]').children, el => el.innerText)"
     ))
@@ -29,7 +29,7 @@ test_that("an out-of-band notice keeps its position through a fresh browser rest
 
   page <- history_pz_submit(page, "first question")
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=log]')?.children.length === 3"
     )
   expect_identical(displayed(page), expected)
@@ -57,9 +57,9 @@ test_that("an out-of-band notice keeps its position through a fresh browser rest
   # A new document and Shiny session restores the stored conversation.
   page <- open_conversation(page, record$id)
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=log]')?.children.length === 3"
     )
   expect_identical(displayed(page), expected)
-  page |> pz_expect_count(1L, target = "#oob-marker")
+  page |> paparazzi::pz_expect_count(1L, target = "#oob-marker")
 })

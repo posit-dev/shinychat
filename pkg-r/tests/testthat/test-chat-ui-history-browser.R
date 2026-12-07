@@ -22,9 +22,9 @@
 # history_pz_enter() types and submits in one step).
 chat_ui_stage <- function(page, text) {
   page |>
-    pz_act_click("#chat [role=textbox]") |>
-    pz_act_press("Mod+a") |>
-    pz_act_type(text)
+    paparazzi::pz_act_click("#chat [role=textbox]") |>
+    paparazzi::pz_act_press("Mod+a") |>
+    paparazzi::pz_act_type(text)
 }
 
 send_button_target <- '#chat button[aria-label="Send message"]'
@@ -34,8 +34,8 @@ send_button_target <- '#chat button[aria-label="Send message"]'
 # unlocked.
 expect_send_button_unlocked <- function(page) {
   page |>
-    pz_expect_js("el => !el.disabled", target = send_button_target)
-  expect_true(pz_evaluate(
+    paparazzi::pz_expect_js("el => !el.disabled", target = send_button_target)
+  expect_true(paparazzi::pz_evaluate(
     page,
     sprintf(
       "(() => { const button = document.querySelector(%s); return button !== null && !button.disabled; })()",
@@ -46,14 +46,14 @@ expect_send_button_unlocked <- function(page) {
 
 expect_log_includes <- function(page, text) {
   page |>
-    pz_expect_js(
+    paparazzi::pz_expect_js(
       sprintf(
         "el => el.textContent.includes(%s)",
         jsonlite::toJSON(text, auto_unbox = TRUE)
       ),
       target = "#chat [role=log]"
     )
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     sprintf(
       "document.querySelector('#chat [role=log]').textContent.includes(%s)",
@@ -65,19 +65,19 @@ expect_log_includes <- function(page, text) {
 submit_and_expect_reply <- function(page, text, reply = NULL) {
   chat_ui_stage(page, text)
   expect_send_button_unlocked(page)
-  page |> pz_act_press("Enter")
+  page |> paparazzi::pz_act_press("Enter")
   expect_log_includes(page, text)
   if (!is.null(reply)) {
     expect_log_includes(page, reply)
   }
-  page |> pz_wait_for_shiny_idle()
+  page |> paparazzi::pz_wait_for_shiny_idle()
 }
 
 test_that("history-off chat_ui() accepts a typed message right after load", {
   page <- history_pz_open(test_path("apps/append-user-msg"))
 
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]') !== null"
     )
   # No history server is coming for this hand-built chat: the composer
@@ -98,14 +98,14 @@ test_that("history-off chat_server() unlocks a marked chat at startup", {
   )
 
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]') !== null"
     )
   # chat_ui() is marked (history defaults to TRUE), so the composer starts
   # locked; the history-off chat_server()'s startup history_update must
   # release it as soon as the app connects.
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
     )
   submit_and_expect_reply(page, "hello", reply = "echo: hello")

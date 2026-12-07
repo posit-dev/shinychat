@@ -42,7 +42,7 @@ recovery_browser_setup <- function(env = parent.frame()) {
     stop_button = stop_button,
     not_sent = not_sent,
     ready = function(page) {
-      pz_expect_js(
+      paparazzi::pz_expect_js(
         page,
         "el => el.getAttribute('aria-readonly') === null",
         target = box
@@ -51,51 +51,54 @@ recovery_browser_setup <- function(env = parent.frame()) {
     settled = function(page, text) {
       page |>
         history_pz_expect_log(text) |>
-        pz_wait_for_shiny_idle()
+        paparazzi::pz_wait_for_shiny_idle()
     },
     submit = function(page, text) {
       history_pz_submit(page, text)
     },
     edit_last = function(page, text) {
-      user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
-      edit_button <- pz_loc(
+      user_message <- paparazzi::pz_loc(
+        "#chat .shiny-chat-user-message",
+        which = "last"
+      )
+      edit_button <- paparazzi::pz_loc(
         "button[aria-label='Edit message']",
         within = user_message
       )
       edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
       page |>
-        pz_act_hover(user_message) |>
-        pz_act_click(edit_button) |>
-        pz_expect_visible(edit_box) |>
-        pz_act_click(edit_box) |>
-        pz_act_press("Mod+a") |>
-        pz_act_type(text) |>
-        pz_act_click('#chat button[aria-label="Save and resend"]') |>
+        paparazzi::pz_act_hover(user_message) |>
+        paparazzi::pz_act_click(edit_button) |>
+        paparazzi::pz_expect_visible(edit_box) |>
+        paparazzi::pz_act_click(edit_box) |>
+        paparazzi::pz_act_press("Mod+a") |>
+        paparazzi::pz_act_type(text) |>
+        paparazzi::pz_act_click('#chat button[aria-label="Save and resend"]') |>
         history_pz_expect_log(paste0("echo: ", text)) |>
-        pz_wait_for_shiny_idle()
+        paparazzi::pz_wait_for_shiny_idle()
     },
     # Sibling navigation is operated from the keyboard: focus, then Enter.
     sibling_key = function(page, label) {
       button <- sprintf('#chat button[aria-label="%s version"]', label)
       page |>
-        pz_expect_enabled(button) |>
-        pz_act_focus(button) |>
-        pz_expect_focused(button) |>
-        pz_act_press("Enter")
+        paparazzi::pz_expect_enabled(button) |>
+        paparazzi::pz_act_focus(button) |>
+        paparazzi::pz_expect_focused(button) |>
+        paparazzi::pz_act_press("Enter")
     },
     read_only = function(page) {
-      pz_expect_exists(page, readonly_message)
+      paparazzi::pz_expect_exists(page, readonly_message)
     },
     editable = function(page) {
       page |>
-        pz_expect_count(0L, target = readonly_message) |>
-        pz_expect_js(
+        paparazzi::pz_expect_count(0L, target = readonly_message) |>
+        paparazzi::pz_expect_js(
           "el => el.getAttribute('aria-readonly') === null",
           target = box
         )
     },
     composer_hidden = function(page, hidden) {
-      pz_expect_js(
+      paparazzi::pz_expect_js(
         page,
         sprintf(
           "el => (el.closest('[hidden]') !== null) === %s",
@@ -106,11 +109,11 @@ recovery_browser_setup <- function(env = parent.frame()) {
     },
     # Flip an unbound provider input and wait for the app to absorb it.
     hold_terminal = function(page, on) {
-      pz_evaluate(
+      paparazzi::pz_evaluate(
         page,
         sprintf("Shiny.setInputValue('hold_terminal', %s)", tolower(on))
       )
-      pz_wait_for_shiny_idle(page)
+      paparazzi::pz_wait_for_shiny_idle(page)
     },
     parsed = function() {
       expect_length(files(), 1L)
@@ -120,8 +123,11 @@ recovery_browser_setup <- function(env = parent.frame()) {
     # Counters are read once after the page is idle, so a count that is
     # still moving cannot satisfy the assertion by passing through a value.
     expect_counter = function(page, output, value) {
-      pz_wait_for_shiny_idle(page)
-      expect_identical(pz_get_shiny_value(page, output = output), value)
+      paparazzi::pz_wait_for_shiny_idle(page)
+      expect_identical(
+        paparazzi::pz_get_shiny_value(page, output = output),
+        value
+      )
     }
   )
   list2env(helpers, envir = env)
@@ -141,7 +147,7 @@ test_that("browser browses an incompatible position and recovers on a compatible
   settled(seed, "echo: second")
   expect_identical(parsed()$active_leaf, "n_0002")
   expect_identical(parsed()$nodes$n_0001$children, list("n_0002", "n_0003"))
-  pz_close(seed)
+  paparazzi::pz_close(seed)
 
   # C's recorded turns now use a version this build does not understand.
   store <- FileConversationStore$new(dir = history_dir)
@@ -161,7 +167,7 @@ test_that("browser browses an incompatible position and recovers on a compatible
   app <- open_conversation(app, seeded$id)
   ready(app)
   history_pz_expect_log(app, "echo: second")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
   expect_counter(app, "provider_calls", "0")
   expect_counter(app, "restore_calls", "1")
 
@@ -169,15 +175,15 @@ test_that("browser browses an incompatible position and recovers on a compatible
   sibling_key(app, "Next")
   history_pz_expect_log(app, "echo: replacement")
   read_only(app)
-  pz_wait_for_shiny_idle(app)
-  pz_expect_text(
+  paparazzi::pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_text(
     app,
-    pz_regex("saved model context", fixed = TRUE),
+    paparazzi::pz_regex("saved model context", fixed = TRUE),
     target = readonly_message
   )
   # The composer is hidden, and the read-only block offers New chat.
   composer_hidden(app, TRUE)
-  pz_expect_exists(app, "#chat .shiny-chat-readonly-new-chat")
+  paparazzi::pz_expect_exists(app, "#chat .shiny-chat-readonly-new-chat")
   expect_counter(app, "restore_calls", "2")
   expect_counter(app, "provider_calls", "0")
   on_c <- parsed()
@@ -199,8 +205,8 @@ test_that("browser browses an incompatible position and recovers on a compatible
   # C, selected again, stays read-only across a fresh reload.
   sibling_key(app, "Next")
   read_only(app)
-  pz_wait_for_shiny_idle(app)
-  pz_close(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
+  paparazzi::pz_close(app)
   on_disk <- bytes()
   expect_identical(parsed()$active_leaf, "n_0003")
 
@@ -210,11 +216,11 @@ test_that("browser browses an incompatible position and recovers on a compatible
   fresh <- open_conversation(fresh, seeded$id)
   read_only(fresh)
   history_pz_expect_log(fresh, "echo: replacement")
-  pz_wait_for_shiny_idle(fresh)
+  paparazzi::pz_wait_for_shiny_idle(fresh)
   expect_counter(fresh, "provider_calls", "0")
   expect_counter(fresh, "restore_calls", "1")
   expect_identical(bytes(), on_disk)
-  pz_close(fresh)
+  paparazzi::pz_close(fresh)
   expect_identical(bytes(), on_disk)
 })
 
@@ -229,10 +235,10 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   hold_terminal(seed, TRUE)
   history_pz_enter(seed, "third")
   settled(seed, "echo: third")
-  pz_expect_visible(seed, stop_button)
-  pz_act_click(seed, stop_button)
+  paparazzi::pz_expect_visible(seed, stop_button)
+  paparazzi::pz_act_click(seed, stop_button)
   read_only(seed)
-  pz_wait_for_shiny_idle(seed)
+  paparazzi::pz_wait_for_shiny_idle(seed)
   stopped <- parsed()
   expect_identical(stopped$active_leaf, "n_0003")
   expect_identical(stopped$nodes$n_0003$status, "cancelled")
@@ -247,9 +253,9 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   expect_identical(stopped$nodes$n_0002$checkpoint, "valid")
   # The held producer never settles, so this session withholds Retry. These
   # are one-shot reads: polling for absence would pass vacuously.
-  expect_identical(pz_get_count(seed, target = retry_button), 0L)
-  expect_identical(pz_get_count(seed, target = not_sent), 0L)
-  pz_close(seed)
+  expect_identical(paparazzi::pz_get_count(seed, target = retry_button), 0L)
+  expect_identical(paparazzi::pz_get_count(seed, target = not_sent), 0L)
+  paparazzi::pz_close(seed)
   on_disk <- bytes()
 
   # A fresh session shows the cancelled exchange with its partial reply and
@@ -258,27 +264,27 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   app <- open_conversation(app, stopped$id)
   read_only(app)
   history_pz_expect_log(app, "echo: third")
-  pz_expect_exists(app, retry_button)
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_exists(app, retry_button)
+  paparazzi::pz_wait_for_shiny_idle(app)
   history_pz_expect_log(app, "echo: second")
   expect_false(grepl(
     "was interrupted",
-    pz_get_text(app, target = readonly_message),
+    paparazzi::pz_get_text(app, target = readonly_message),
     fixed = TRUE
   ))
-  expect_identical(pz_get_count(app, target = not_sent), 0L)
+  expect_identical(paparazzi::pz_get_count(app, target = not_sent), 0L)
   expect_counter(app, "provider_calls", "0")
   expect_counter(app, "restore_calls", "0")
   expect_identical(bytes(), on_disk)
 
   # Retry restores the second exchange and streams a new sibling.
   hold_terminal(app, FALSE)
-  pz_act_click(app, retry_button)
+  paparazzi::pz_act_click(app, retry_button)
   editable(app)
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
   expect_counter(app, "provider_calls", "1")
   expect_counter(app, "restore_calls", "1")
-  pz_close(app)
+  paparazzi::pz_close(app)
   retried <- parsed()
   leaf <- retried$active_leaf
   expect_false(identical(leaf, "n_0003"))

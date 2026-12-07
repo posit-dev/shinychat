@@ -19,7 +19,7 @@
 # marked page receives with the first Shiny flush. Evaluating JavaScript in
 # the loaded page is too late for both, so each installs a script with CDP
 # Page$addScriptToEvaluateOnNewDocument() and reboots the page with the
-# helper's pub_reload() (paparazzi's pz_nav_reload(), a real Page$reload
+# helper's pub_reload() (paparazzi's paparazzi::pz_nav_reload(), a real Page$reload
 # that ends the outgoing session). The marked-chat hold wraps
 # window.WebSocket before the page scripts run and queues every frame
 # carrying a shinyChatMessage envelope until window.__releaseChatFrames()

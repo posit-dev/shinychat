@@ -126,7 +126,10 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   # stored, and the composer unlocks.
   pub_wait_unlocked(page)
   page |>
-    pz_expect_text(pz_regex("Welcome", fixed = TRUE), target = "#chat")
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("Welcome", fixed = TRUE),
+      target = "#chat"
+    )
   pub_send(page, "one")
   expect_identical(pub_messages(page), c("one", "echo: one"))
   step1 <- pub_wait_for_node(history_dir, "n_0001")
@@ -135,11 +138,14 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   expect_identical(step1$response_count, 1L)
   expect_identical(step1$nodes$n_0001$input$segments[[1]]$content, "one")
   expect_identical(step1$nodes$n_0001$status, "ok")
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     paste0(pub_composer, ".getAttribute('aria-readonly') === null")
   ))
-  expect_identical(pz_get_shiny_value(page, output = "provider_calls"), "1")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
+  )
 
   # 2. Reload the tab: the transcript comes back from the file, with no
   # greeting. "two" reaches the provider with "one" in its context.
@@ -149,11 +155,14 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   pub_wait_unlocked(page)
   pub_wait_idle(page)
   expect_identical(pub_messages(page), c("one", "echo: one"))
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     page,
     "document.querySelector('#chat').textContent.includes('Welcome')"
   ))
-  expect_identical(pz_get_shiny_value(page, output = "provider_calls"), "0")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "0"
+  )
   expect_identical(pub_record_bytes(history_dir), bytes1)
   pub_track_actions(page)
   pub_send(page, "two")
@@ -163,15 +172,18 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   )
   # The server acknowledged the one submission with input_received.
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "actions.filter(a => a.type === 'input_received').length"
     ),
     1L
   )
-  expect_identical(pz_get_shiny_value(page, output = "provider_calls"), "1")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
+  )
   page |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       "user:one|assistant:echo: one",
       output = "provider_context",
       compare = identical
@@ -196,7 +208,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   )
   # The provider saw only the edited exchange's parent context.
   page |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       "user:one|assistant:echo: one",
       output = "provider_context",
       compare = identical
@@ -209,7 +221,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   expect_identical(step3$nodes$n_0003$input$segments[[1]]$content, "two prime")
   # The edit projection names the staged replacement.
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "actions.filter(a => a.type === 'history_edit_projection').map(a => a.exchange_id)"
     ),
@@ -219,7 +231,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   # 4. With the restore callback throwing, editing again fails before the
   # provider: the attempt shows as not sent, no provider call is made, and
   # the file holds a not_sent node.
-  calls_before <- pz_get_shiny_value(page, output = "provider_calls")
+  calls_before <- paparazzi::pz_get_shiny_value(page, output = "provider_calls")
   pub_set_fault(page, "throw")
   pub_edit_last(page, "two failed")
   pub_wait_not_sent(page)
@@ -228,12 +240,12 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
     pub_messages(page)[3],
     "two failed"
   )
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     page,
     paste0(pub_log_text, ".includes('echo: two failed')")
   ))
   expect_identical(
-    pz_get_shiny_value(page, output = "provider_calls"),
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
     calls_before
   )
   expect_identical(pub_sibling_label(page), "3 / 3")
@@ -241,7 +253,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
     page,
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     "document.querySelector('.shiny-chat-readonly-message').textContent.includes('This message was not sent')"
   ))
@@ -274,7 +286,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
     pub_wait_idle() |>
     pub_wait_unlocked_or_readonly()
   pub_wait_sibling_label(page, "1 / 3")
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     page,
     paste0(pub_log_text, ".includes('two prime')")
   ))
@@ -284,7 +296,7 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   pub_wait_sibling_label(page, "3 / 3")
   expect_identical(pub_messages(page)[3], "two failed")
   expect_identical(
-    pz_get_shiny_value(page, output = "provider_calls"),
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
     calls_before
   )
   step5 <- pub_record(history_dir)
@@ -302,17 +314,26 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   expect_identical(pub_messages(page)[3], "two failed")
   expect_identical(pub_sibling_label(page), "3 / 3")
   expect_true(pub_has_button(page, "Retry message"))
-  expect_identical(pz_get_shiny_value(page, output = "provider_calls"), "0")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "0"
+  )
   expect_identical(pub_record_bytes(history_dir), bytes5)
 
   # Retry with the fault cleared (the new session starts healthy) recovers
   # the position as a new sibling and keeps the failed attempt on file.
-  expect_identical(pz_get_shiny_value(page, output = "fault_mode"), "none")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "fault_mode"),
+    "none"
+  )
   pub_click_button(page, "Retry message")
   pub_wait_settled(page, "echo: two failed")
   pub_wait_sibling_label(page, "4 / 4")
   expect_identical(pub_not_sent_count(page), 0L)
-  expect_identical(pz_get_shiny_value(page, output = "provider_calls"), "1")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
+  )
   step5b <- pub_wait_for_node(history_dir, "n_0005")
   expect_identical(
     step5b$nodes$n_0001$children,
@@ -339,8 +360,11 @@ test_that("public history: a settled response's bookmark restores the same node"
   page <- history_pz_open(app_dir)
   pub_wait_unlocked(page)
   page |>
-    pz_expect_text(pz_regex("Welcome", fixed = TRUE), target = "#chat")
-  expect_identical(pz_evaluate(page, "window.location.search"), "")
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("Welcome", fixed = TRUE),
+      target = "#chat"
+    )
+  expect_identical(paparazzi::pz_evaluate(page, "window.location.search"), "")
   pub_send(page, "A")
   state_a <- NULL
   deadline <- Sys.time() + 15
@@ -382,14 +406,17 @@ test_that("public history: a settled response's bookmark restores the same node"
   pub_wait_unlocked(fresh)
   pub_wait_idle(fresh)
   expect_identical(pub_messages(fresh), c("A", "echo: A", "B", "echo: B"))
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     fresh,
     "document.querySelector('#chat').textContent.includes('Welcome')"
   ))
-  expect_identical(pz_evaluate(fresh, "window.location.search"), search)
+  expect_identical(
+    paparazzi::pz_evaluate(fresh, "window.location.search"),
+    search
+  )
   expect_identical(pub_record_bytes(history_dir), bytes)
   fresh |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       paste(stored$id, stored$title, sep = ":"),
       output = "active",
       compare = identical

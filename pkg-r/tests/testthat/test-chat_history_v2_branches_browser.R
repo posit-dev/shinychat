@@ -15,13 +15,13 @@ test_that("browser browses and reloads branches with their model and app state",
   app <- history_pz_open(app_dir)
   box <- "#chat [role=textbox]"
   log <- "#chat [role=log]"
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     app,
     "el => el.getAttribute('aria-readonly') === null",
     target = box
   )
   # Raw JavaScript is reserved for wire interception and unbound inputs.
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "
     window.actions = [];
@@ -33,36 +33,39 @@ test_that("browser browses and reloads branches with their model and app state",
   )
 
   edit_last <- function(page, text) {
-    user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
-    edit_button <- pz_loc(
+    user_message <- paparazzi::pz_loc(
+      "#chat .shiny-chat-user-message",
+      which = "last"
+    )
+    edit_button <- paparazzi::pz_loc(
       "button[aria-label='Edit message']",
       within = user_message
     )
     edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
     save_button <- '#chat button[aria-label="Save and resend"]'
     page |>
-      pz_act_hover(user_message) |>
-      pz_act_click(edit_button) |>
-      pz_expect_visible(edit_box) |>
-      pz_expect_exists(save_button) |>
-      pz_act_click(edit_box) |>
-      pz_act_press("Mod+a") |>
-      pz_act_type(text) |>
-      pz_act_click(save_button) |>
+      paparazzi::pz_act_hover(user_message) |>
+      paparazzi::pz_act_click(edit_button) |>
+      paparazzi::pz_expect_visible(edit_box) |>
+      paparazzi::pz_expect_exists(save_button) |>
+      paparazzi::pz_act_click(edit_box) |>
+      paparazzi::pz_act_press("Mod+a") |>
+      paparazzi::pz_act_type(text) |>
+      paparazzi::pz_act_click(save_button) |>
       history_pz_expect_log(paste0("echo: ", text)) |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_wait_for_shiny_idle()
   }
   # Sibling navigation is operated from the keyboard: focus, then Enter.
   # `position` picks among several sibling navs the way the log orders them.
   sibling_key <- function(page, label, position = 0L) {
     selector <- sprintf('#chat button[aria-label="%s version"]', label)
     which <- if (position == -1L) "last" else "first"
-    button <- pz_loc(selector, which = which)
+    button <- paparazzi::pz_loc(selector, which = which)
     page |>
-      pz_expect_enabled(button) |>
-      pz_act_focus(button) |>
-      pz_expect_focused(button) |>
-      pz_act_press("Enter")
+      paparazzi::pz_expect_enabled(button) |>
+      paparazzi::pz_act_focus(button) |>
+      paparazzi::pz_expect_focused(button) |>
+      paparazzi::pz_act_press("Enter")
   }
   record_path <- function() {
     list.files(
@@ -76,7 +79,7 @@ test_that("browser browses and reloads branches with their model and app state",
     page |>
       sibling_key(direction, position) |>
       history_pz_expect_log(paste0("echo: ", expected)) |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_wait_for_shiny_idle()
     history_pz_wait_for_record(
       history_dir,
       function(record) {
@@ -86,13 +89,13 @@ test_that("browser browses and reloads branches with their model and app state",
     )
   }
   check_restored <- function(dataset, prefix, check_next = FALSE) {
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       app,
       dataset,
       output = "dataset",
       compare = identical
     )
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       app,
       paste0(dataset, ": ", prefix),
       output = "restored_context",
@@ -115,9 +118,9 @@ test_that("browser browses and reloads branches with their model and app state",
     withr::local_envvar(SHINYCHAT_HISTORY_TEST_DIR = copy)
     fresh <- history_pz_open(app_dir)
     fresh <- open_conversation(fresh, conv_id)
-    pz_expect_text(fresh, dataset, target = "#dataset")
+    paparazzi::pz_expect_text(fresh, dataset, target = "#dataset")
     history_pz_submit(fresh, "continued")
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       fresh,
       paste0(dataset, ": ", prefix),
       output = "provider_context",
@@ -125,35 +128,35 @@ test_that("browser browses and reloads branches with their model and app state",
     )
     if (check_next) {
       fresh |>
-        pz_act_click('#chat button[aria-label="Next version"]') |>
-        pz_wait_for_shiny_idle()
+        paparazzi::pz_act_click('#chat button[aria-label="Next version"]') |>
+        paparazzi::pz_wait_for_shiny_idle()
       # The saved selection must win over the newer sibling after reload.
       history_pz_expect_log(fresh, "echo: descendant")
     }
   }
 
   history_pz_submit(app, "first")
-  pz_evaluate(app, "Shiny.setInputValue('choose_dataset', 'east')")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_evaluate(app, "Shiny.setInputValue('choose_dataset', 'east')")
+  paparazzi::pz_wait_for_shiny_idle(app)
   history_pz_submit(app, "second")
   edit_last(app, "replacement")
-  pz_wait_for_js(
+  paparazzi::pz_wait_for_js(
     app,
     "actions.some(action => action.type === 'update_siblings' && Object.values(action.data).some(x => x.index === 1 && x.total === 2))"
   )
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     app,
     "() => actions.filter(x => x.type === 'history_edit_projection').length === 1"
   )
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     app,
     "() => actions.filter(x => x.type === 'input_received').length === 2"
   )
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     app,
     "() => actions.some(x => x.type === 'chunk' && x.content === 'echo: replacement')"
   )
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     app,
     "el => (el.textContent.match(/replacement/g) || []).length === 2",
     target = log
@@ -173,8 +176,8 @@ test_that("browser browses and reloads branches with their model and app state",
     "replacement"
   )
 
-  pz_evaluate(app, "Shiny.setInputValue('choose_dataset', 'west')")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_evaluate(app, "Shiny.setInputValue('choose_dataset', 'west')")
+  paparazzi::pz_wait_for_shiny_idle(app)
   history_pz_submit(app, "descendant")
   edit_last(app, "newest")
   browse(app, "Previous", "descendant", "n_0004", "n_0003", position = -1L)

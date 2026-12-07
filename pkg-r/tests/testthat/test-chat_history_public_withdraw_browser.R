@@ -34,7 +34,7 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
 
   # Record every sibling navigation the page sends to the server, then
   # navigate once through the live controls so the recorder is proven.
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     page,
     "
     window.navigations = [];
@@ -48,7 +48,7 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
   pub_sibling_key(page, "Previous")
   pub_wait_settled(page, "echo: one")
   pub_wait_sibling_label(page, "1 / 2")
-  expect_identical(pz_evaluate(page, "navigations.length"), 1L)
+  expect_identical(paparazzi::pz_evaluate(page, "navigations.length"), 1L)
 
   stored <- pub_record(history_dir)
   expect_identical(stored$active_leaf, "n_0001")
@@ -61,7 +61,7 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
   # Press the app's withdraw button, which calls the cancel() returned by
   # chat_enable_history(), and wait for its enabled = false history_update.
   pub_track_actions(page)
-  page |> pz_act_click("#withdraw")
+  page |> paparazzi::pz_act_click("#withdraw")
   pub_wait_for(
     page,
     "actions.some(a => a.type === 'history_update' && a.enabled === false)"
@@ -76,7 +76,7 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
   expect_identical(record$nodes$n_0002, stored$nodes$n_0002)
   expect_identical(record$active_leaf, "n_0001")
   expect_identical(pub_record_bytes(history_dir), bytes)
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     paste0(pub_composer, ".getAttribute('aria-readonly') === null")
   ))
@@ -90,8 +90,12 @@ test_that("public history: cancel() withdrawal keeps the transcript and removes 
   expect_false(pub_has_button(page, "Previous version"))
   expect_false(pub_has_button(page, "Next version"))
   expect_null(pub_sibling_label(page))
-  pz_expect_count(page, 0L, target = "#chat .shiny-chat-sibling-nav button")
+  paparazzi::pz_expect_count(
+    page,
+    0L,
+    target = "#chat .shiny-chat-sibling-nav button"
+  )
   pub_wait_idle(page)
-  expect_identical(pz_evaluate(page, "navigations.length"), 1L)
+  expect_identical(paparazzi::pz_evaluate(page, "navigations.length"), 1L)
   expect_identical(pub_record_bytes(history_dir), bytes)
 })

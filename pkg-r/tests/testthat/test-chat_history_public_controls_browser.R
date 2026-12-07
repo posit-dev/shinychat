@@ -44,8 +44,8 @@ test_that("public history: Edit is unavailable under an invalid parent", {
   record <- pub_wait_for_node(history_dir, "n_0001")
   expect_identical(record$nodes$n_0000$checkpoint, "valid")
   # Contrast for the row: a valid parent offers exactly one enabled Edit.
-  expect_identical(pz_evaluate(seed, enabled_edit), 1L)
-  pz_close(seed)
+  expect_identical(paparazzi::pz_evaluate(seed, enabled_edit), 1L)
+  paparazzi::pz_close(seed)
 
   # The seed session's disconnect save can land a beat after close; wait
   # for the record file to fall quiet before rewriting it.
@@ -84,17 +84,17 @@ test_that("public history: Edit is unavailable under an invalid parent", {
   pub_wait_unlocked(app)
   pub_wait_idle(app)
   expect_identical(pub_messages(app), c("one", "echo: one"))
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     app,
     paste0(pub_log_text, ".includes('Welcome')")
   ))
-  pz_expect_shiny_value(
+  paparazzi::pz_expect_shiny_value(
     app,
     "0",
     output = "provider_calls",
     compare = identical
   )
-  pz_expect_shiny_value(
+  paparazzi::pz_expect_shiny_value(
     app,
     "1",
     output = "restore_calls",
@@ -103,14 +103,14 @@ test_that("public history: Edit is unavailable under an invalid parent", {
 
   # Edit is unavailable: the affordance is present but disabled, and no
   # enabled Edit button exists anywhere in the chat.
-  expect_identical(pz_evaluate(app, enabled_edit), 0L)
-  expect_identical(pz_evaluate(app, disabled_edit), 1L)
+  expect_identical(paparazzi::pz_evaluate(app, enabled_edit), 0L)
+  expect_identical(paparazzi::pz_evaluate(app, disabled_edit), 1L)
 
   # The disabled button does not open an editor.
-  pz_act_click(app, disabled_edit_target)
+  paparazzi::pz_act_click(app, disabled_edit_target)
   pub_wait_idle(app)
-  expect_identical(pz_evaluate(app, enabled_edit), 0L)
-  expect_true(pz_evaluate(
+  expect_identical(paparazzi::pz_evaluate(app, enabled_edit), 0L)
+  expect_true(paparazzi::pz_evaluate(
     app,
     "document.querySelector('#chat .shiny-chat-edit-box') === null"
   ))
@@ -126,8 +126,8 @@ test_that("public history: Edit is unavailable under an invalid parent", {
   pub_send(app, "two")
   pub_wait_for_node(history_dir, "n_0002")
   expect_identical(pub_output(app, "provider_calls"), "1")
-  expect_identical(pz_evaluate(app, enabled_edit), 1L)
-  expect_identical(pz_evaluate(app, disabled_edit), 1L)
+  expect_identical(paparazzi::pz_evaluate(app, enabled_edit), 1L)
+  expect_identical(paparazzi::pz_evaluate(app, disabled_edit), 1L)
 })
 
 test_that("public history: canceling an edit keeps the message and sends nothing", {
@@ -138,7 +138,7 @@ test_that("public history: canceling an edit keeps the message and sends nothing
   pub_track_actions(app)
   # Count every edit submission from here on (the setInputValue patch the
   # held-eds test uses); canceling must leave it at zero.
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "
     window.sendInput = Shiny.setInputValue.bind(Shiny);
@@ -156,47 +156,52 @@ test_that("public history: canceling an edit keeps the message and sends nothing
 
   # Open the editor on the only user message and rewrite the draft, with
   # real pointer and keyboard actions.
-  user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
-  edit_button <- pz_loc(
+  user_message <- paparazzi::pz_loc(
+    "#chat .shiny-chat-user-message",
+    which = "last"
+  )
+  edit_button <- paparazzi::pz_loc(
     "button[aria-label='Edit message']",
     within = user_message
   )
   edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
   app |>
-    pz_act_hover(user_message) |>
-    pz_act_click(edit_button) |>
-    pz_expect_visible('#chat button[aria-label="Save and resend"]') |>
-    pz_expect_visible(edit_box) |>
-    pz_act_click(edit_box) |>
-    pz_act_press("Mod+a") |>
-    pz_act_type("one abandoned") |>
-    pz_expect_js(
+    paparazzi::pz_act_hover(user_message) |>
+    paparazzi::pz_act_click(edit_button) |>
+    paparazzi::pz_expect_visible(
+      '#chat button[aria-label="Save and resend"]'
+    ) |>
+    paparazzi::pz_expect_visible(edit_box) |>
+    paparazzi::pz_act_click(edit_box) |>
+    paparazzi::pz_act_press("Mod+a") |>
+    paparazzi::pz_act_type("one abandoned") |>
+    paparazzi::pz_expect_js(
       "el => el.textContent.trim() === 'one abandoned'",
       target = "#chat .shiny-chat-edit-box"
     )
 
   # Cancel: the draft is discarded and the message keeps its text.
   app |>
-    pz_act_click("#chat .shiny-chat-edit-cancel-outside") |>
-    pz_expect_hidden('#chat button[aria-label="Save and resend"]')
-  expect_true(pz_evaluate(
+    paparazzi::pz_act_click("#chat .shiny-chat-edit-cancel-outside") |>
+    paparazzi::pz_expect_hidden('#chat button[aria-label="Save and resend"]')
+  expect_true(paparazzi::pz_evaluate(
     app,
     "document.querySelector('#chat button[aria-label=\"Save and resend\"]') === null"
   ))
   pub_wait_idle(app)
   pub_wait_unlocked(app)
   expect_identical(pub_messages(app), c("one", "echo: one"))
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     app,
     paste0(pub_log_text, ".includes('abandoned')")
   ))
 
   # Nothing was sent: no chat_message_edit, no provider call, no store
   # write, and no edit or transition action on the wire.
-  expect_identical(pz_evaluate(app, "window.editSends"), 0L)
+  expect_identical(paparazzi::pz_evaluate(app, "window.editSends"), 0L)
   expect_identical(pub_output(app, "provider_calls"), "1")
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       app,
       "actions.filter(a => a.type === 'history_edit_projection' || a.type === 'history_transition_complete' || a.type === 'history_transition_rejected').length"
     ),
@@ -220,7 +225,7 @@ test_that("public history: each sibling press sends exactly one navigation", {
 
   # Record every navigation the page sends (the setInputValue patch the
   # held-eds test uses); each press must add exactly one.
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "
     window.sendInput = Shiny.setInputValue.bind(Shiny);
@@ -231,7 +236,10 @@ test_that("public history: each sibling press sends exactly one navigation", {
     };
   "
   )
-  expect_identical(pz_evaluate(app, "window.navigateSends.length"), 0L)
+  expect_identical(
+    paparazzi::pz_evaluate(app, "window.navigateSends.length"),
+    0L
+  )
 
   # One Previous press: one navigation for the sibling group's index, and
   # exactly one correlated completion from the server.
@@ -239,12 +247,15 @@ test_that("public history: each sibling press sends exactly one navigation", {
   pub_wait_sibling_label(app, "1 / 2")
   pub_wait_idle(app)
   expect_identical(pub_messages(app), c("one", "echo: one"))
-  expect_identical(pz_evaluate(app, "window.navigateSends.length"), 1L)
-  prev <- pz_evaluate(app, "window.navigateSends[0]")
+  expect_identical(
+    paparazzi::pz_evaluate(app, "window.navigateSends.length"),
+    1L
+  )
+  prev <- paparazzi::pz_evaluate(app, "window.navigateSends[0]")
   expect_identical(prev$index, 0L)
   expect_identical(prev$direction, "prev")
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       app,
       sprintf(
         "actions.filter(a => a.type === 'history_transition_complete' && a.requestId === %s).length",
@@ -263,12 +274,15 @@ test_that("public history: each sibling press sends exactly one navigation", {
     pub_messages(app),
     c("one prime", "echo: one prime")
   )
-  expect_identical(pz_evaluate(app, "window.navigateSends.length"), 2L)
-  nxt <- pz_evaluate(app, "window.navigateSends[1]")
+  expect_identical(
+    paparazzi::pz_evaluate(app, "window.navigateSends.length"),
+    2L
+  )
+  nxt <- paparazzi::pz_evaluate(app, "window.navigateSends[1]")
   expect_identical(nxt$index, 0L)
   expect_identical(nxt$direction, "next")
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       app,
       sprintf(
         "actions.filter(a => a.type === 'history_transition_complete' && a.requestId === %s).length",
@@ -285,16 +299,19 @@ test_that("public history: each sibling press sends exactly one navigation", {
   pub_sibling_key(app, "Next")
   pub_wait_sibling_label(app, "2 / 2")
   pub_wait_idle(app)
-  expect_identical(pz_evaluate(app, "window.navigateSends.length"), 4L)
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(app, "window.navigateSends.length"),
+    4L
+  )
+  expect_identical(
+    paparazzi::pz_evaluate(
       app,
       "navigateSends.filter((v, i, a) => a.findIndex(x => x.requestId === v.requestId) !== i).length"
     ),
     0L
   )
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       app,
       "actions.filter(a => a.type === 'history_transition_complete' && navigateSends.some(v => v.requestId === a.requestId)).length"
     ),
@@ -304,7 +321,7 @@ test_that("public history: each sibling press sends exactly one navigation", {
   # Four presses, one conversation, no rejected navigation, and no new
   # nodes in the record.
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       app,
       "actions.filter(a => a.type === 'history_transition_rejected').length"
     ),

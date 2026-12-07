@@ -21,11 +21,11 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
     error_notification,
     ".shiny-notification-close"
   )
-  pz_wait_for_js(
+  paparazzi::pz_wait_for_js(
     app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "
     window.actions = [];
@@ -52,12 +52,12 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
     history_pz_enter(app, text)
     # A bare command name first completes from the slash menu.
     if (
-      isTRUE(pz_evaluate(
+      isTRUE(paparazzi::pz_evaluate(
         app,
         "document.querySelector('#chat [role=textbox]').innerText.trim().length > 0 && document.querySelector('#chat [role=textbox]').isContentEditable"
       ))
     ) {
-      pz_act_press(app, "Enter")
+      paparazzi::pz_act_press(app, "Enter")
     }
   }
   records <- function() {
@@ -70,53 +70,63 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
     stats::setNames(lapply(files, readLines), files)
   }
   stop_stream <- function() {
-    pz_expect_exists(app, stop_button)
-    pz_evaluate(app, "actions = []")
-    pz_act_click(app, stop_button)
-    pz_wait_for_js(app, "actions.some(a => a.type === 'chunk_end')")
-    pz_wait_for_shiny_idle(app)
+    paparazzi::pz_expect_exists(app, stop_button)
+    paparazzi::pz_evaluate(app, "actions = []")
+    paparazzi::pz_act_click(app, stop_button)
+    paparazzi::pz_wait_for_js(app, "actions.some(a => a.type === 'chunk_end')")
+    paparazzi::pz_wait_for_shiny_idle(app)
   }
   new_chat_outcome <- function(id) {
-    pz_evaluate(app, sprintf("requestNew('%s')", id))
-    pz_wait_for_js(app, sprintf("outcome('%s') !== null", id))
-    pz_evaluate(app, sprintf("outcome('%s')", id))
+    paparazzi::pz_evaluate(app, sprintf("requestNew('%s')", id))
+    paparazzi::pz_wait_for_js(app, sprintf("outcome('%s') !== null", id))
+    paparazzi::pz_evaluate(app, sprintf("outcome('%s')", id))
   }
   expect_log_empty <- function() {
-    pz_expect_js(app, "el => el.innerText.trim() === ''", target = log)
+    paparazzi::pz_expect_js(
+      app,
+      "el => el.innerText.trim() === ''",
+      target = log
+    )
   }
 
   # A failed slash exchange keeps a valid checkpoint and offers Retry.
   type_and_send("/broken")
-  pz_expect_exists(app, retry_button)
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_exists(app, retry_button)
+  paparazzi::pz_wait_for_shiny_idle(app)
   # The command failure's persistent error notification overlaps the Stop
   # button, so dismiss it as a user would before the real Stop click.
-  pz_expect_exists(app, error_notification)
-  pz_act_click(app, error_notification_close)
-  pz_expect_exists(app, error_notification, not = TRUE)
+  paparazzi::pz_expect_exists(app, error_notification)
+  paparazzi::pz_act_click(app, error_notification_close)
+  paparazzi::pz_expect_exists(app, error_notification, not = TRUE)
 
   # Held slash producer.
-  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  paparazzi::pz_wait_for_shiny_idle(app)
   type_and_send("/echo held")
   history_pz_expect_log(app, "echo: /echo held")
   stop_stream()
   # Stop withdraws the Retry offer while the producer can still be pulled.
-  pz_expect_exists(app, retry_button, not = TRUE)
+  paparazzi::pz_expect_exists(app, retry_button, not = TRUE)
   before <- records()
   expect_identical(new_chat_outcome("new-while-slash"), "rejected")
-  expect_true(pz_evaluate(app, "logText().includes('echo: /echo held')"))
+  expect_true(paparazzi::pz_evaluate(
+    app,
+    "logText().includes('echo: /echo held')"
+  ))
   expect_identical(records(), before)
 
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "actions = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
   )
-  pz_wait_for_shiny_idle(app)
+  paparazzi::pz_wait_for_shiny_idle(app)
   # Drain republishes the offer; the late chunk is never displayed or stored.
-  pz_expect_exists(app, retry_button)
-  expect_false(pz_evaluate(app, "logText().includes('late slash chunk')"))
-  expect_false(pz_evaluate(
+  paparazzi::pz_expect_exists(app, retry_button)
+  expect_false(paparazzi::pz_evaluate(
+    app,
+    "logText().includes('late slash chunk')"
+  ))
+  expect_false(paparazzi::pz_evaluate(
     app,
     "actions.some(a => a.type.startsWith('chunk'))"
   ))
@@ -125,7 +135,7 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
   expect_log_empty()
 
   # Held ordinary producer.
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "Shiny.setInputValue('draft', {value: 'held ordinary', submit: true}, {priority: 'event'})"
   )
@@ -134,13 +144,19 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
   before <- records()
   expect_identical(new_chat_outcome("new-while-ordinary"), "rejected")
   expect_identical(records(), before)
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     app,
     "actions = []; Shiny.setInputValue('release_terminal', {text: 'late ordinary chunk'})"
   )
-  pz_wait_for_shiny_idle(app)
-  expect_identical(pz_get_shiny_value(app, export = "stream_status"), "idle")
-  expect_false(pz_evaluate(app, "logText().includes('late ordinary chunk')"))
+  paparazzi::pz_wait_for_shiny_idle(app)
+  expect_identical(
+    paparazzi::pz_get_shiny_value(app, export = "stream_status"),
+    "idle"
+  )
+  expect_false(paparazzi::pz_evaluate(
+    app,
+    "logText().includes('late ordinary chunk')"
+  ))
   # The ordinary stream's final drain captured the stopped client: the
   # cancelled node is now a checkpoint with a model entry, and the late chunk
   # is nowhere in the record.

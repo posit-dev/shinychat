@@ -31,13 +31,13 @@ pub_stage_file <- function(
   path <- file.path(withr::local_tempdir(.local_envir = env), name)
   writeBin(charToRaw(content), path)
   page |>
-    pz_set_files(path, target = "#chat input[type=file]") |>
+    paparazzi::pz_set_files(path, target = "#chat input[type=file]") |>
     pub_wait_tray_name(name)
 }
 
 # The filename shown by the chip staged in the composer tray.
 pub_tray_name <- function(page) {
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     page,
     paste0(
       "document.querySelector(",
@@ -48,7 +48,7 @@ pub_tray_name <- function(page) {
 }
 
 pub_wait_tray_name <- function(page, name) {
-  pz_expect_js(
+  paparazzi::pz_expect_js(
     page,
     sprintf(
       "el => el.textContent === %s",
@@ -60,7 +60,7 @@ pub_wait_tray_name <- function(page, name) {
 
 # Count (and keep) every wire submission without holding any of them.
 pub_count_wire <- function(page) {
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     page,
     "
     window.wire = [];
@@ -76,9 +76,9 @@ pub_count_wire <- function(page) {
 # Focus the composer (keeping its draft) and press Enter.
 pub_press_composer_enter <- function(page) {
   page |>
-    pz_act_focus("#chat [role=textbox]") |>
-    pz_expect_focused("#chat [role=textbox]") |>
-    pz_act_press("Enter")
+    paparazzi::pz_act_focus("#chat [role=textbox]") |>
+    paparazzi::pz_expect_focused("#chat [role=textbox]") |>
+    paparazzi::pz_act_press("Enter")
 }
 
 test_that("public composer: an attachment on ordinary input reaches the wire, the transcript and the stored exchange", {
@@ -90,18 +90,21 @@ test_that("public composer: an attachment on ordinary input reaches the wire, th
 
   pub_stage_file(page, "draft.txt")
   pub_send(page, "with file")
-  expect_identical(pz_evaluate(page, "wire.length"), 1L)
-  expect_identical(pz_evaluate(page, "wire[0].text"), "with file")
+  expect_identical(paparazzi::pz_evaluate(page, "wire.length"), 1L)
+  expect_identical(paparazzi::pz_evaluate(page, "wire[0].text"), "with file")
   expect_identical(
-    unlist(pz_evaluate(page, "wire[0].attachments.map(a => a.name)")),
+    unlist(paparazzi::pz_evaluate(
+      page,
+      "wire[0].attachments.map(a => a.name)"
+    )),
     "draft.txt"
   )
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     "wire[0].attachments[0].data_url.startsWith('data:text/plain;base64,')"
   ))
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "actions.filter(a => a.type === 'input_received').length"
     ),
@@ -109,15 +112,18 @@ test_that("public composer: an attachment on ordinary input reaches the wire, th
   )
   # The user message shows its attachment above the text.
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "document.querySelector('#chat [role=log] .shiny-chat-message-attachments .shiny-chat-text-preview-name')?.textContent"
     ),
     "draft.txt"
   )
-  expect_true(pz_evaluate(page, paste0(pub_log_text, ".includes('with file')")))
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    paste0(pub_log_text, ".includes('with file')")
+  ))
   # The accepted send clears the tray.
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     "document.querySelector('#chat .shiny-chat-input-attachments') === null"
   ))
@@ -144,7 +150,7 @@ test_that("public composer: a refused draft keeps its text and its staged attach
 
   # Hold the composer's wire submission client-side (the admission test's
   # trick): nothing reaches the server until release().
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     page,
     "
     window.pubSend = Shiny.setInputValue.bind(Shiny);
@@ -166,14 +172,20 @@ test_that("public composer: a refused draft keeps its text and its staged attach
   )
 
   # The held submission carries the text and the staged attachment.
-  expect_identical(pz_evaluate(page, "submission.text"), "refused draft")
   expect_identical(
-    unlist(pz_evaluate(page, "submission.attachments.map(a => a.name)")),
+    paparazzi::pz_evaluate(page, "submission.text"),
+    "refused draft"
+  )
+  expect_identical(
+    unlist(paparazzi::pz_evaluate(
+      page,
+      "submission.attachments.map(a => a.name)"
+    )),
     "refused.txt"
   )
 
   # Release it malformed: the server refuses, and the draft survives intact.
-  pz_evaluate(page, "release({text: 42});")
+  paparazzi::pz_evaluate(page, "release({text: 42});")
   pub_wait_for(
     page,
     "actions.some(a => a.type === 'input_rejected' && a.id === submission.client_message_id)"
@@ -183,21 +195,21 @@ test_that("public composer: a refused draft keeps its text and its staged attach
     paste0(pub_composer, "?.getAttribute('aria-readonly') === null")
   )
   expect_identical(
-    unlist(pz_evaluate(page, "actions.map(a => a.type)")),
+    unlist(paparazzi::pz_evaluate(page, "actions.map(a => a.type)")),
     "input_rejected"
   )
   expect_identical(
-    pz_evaluate(page, paste0(pub_composer, ".innerText.trim()")),
+    paparazzi::pz_evaluate(page, paste0(pub_composer, ".innerText.trim()")),
     "refused draft"
   )
   expect_identical(pub_tray_name(page), "refused.txt")
   # Nothing was rendered, called or stored.
-  expect_false(pz_evaluate(
+  expect_false(paparazzi::pz_evaluate(
     page,
     paste0(pub_log_text, ".includes('refused draft')")
   ))
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "document.querySelectorAll('#chat [role=log]')[0].children.length"
     ),
@@ -207,11 +219,11 @@ test_that("public composer: a refused draft keeps its text and its staged attach
   expect_identical(pub_record_bytes(history_dir), bytes)
 
   # The surviving draft is still submittable, text and attachment together.
-  pz_evaluate(page, "Shiny.setInputValue = window.pubSend;")
+  paparazzi::pz_evaluate(page, "Shiny.setInputValue = window.pubSend;")
   pub_press_composer_enter(page)
   pub_wait_settled(page, "echo: refused draft")
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "document.querySelectorAll('#chat [role=log]')[0].children.length"
     ),
@@ -234,7 +246,10 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
   pub_count_wire(page)
 
   # Programmatic draft update: the public update_input lands in the composer.
-  pz_evaluate(page, "Shiny.setInputValue('prog_draft', 'staged draft')")
+  paparazzi::pz_evaluate(
+    page,
+    "Shiny.setInputValue('prog_draft', 'staged draft')"
+  )
   pub_wait_for(
     page,
     "actions.some(a => a.type === 'update_input' && a.value === 'staged draft')"
@@ -245,7 +260,7 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
   )
 
   # Programmatic attachment staging: the chip lands in the composer tray.
-  pz_evaluate(page, "Shiny.setInputValue('prog_attach', 1)")
+  paparazzi::pz_evaluate(page, "Shiny.setInputValue('prog_attach', 1)")
   pub_wait_for(
     page,
     "actions.some(a => a.type === 'update_input' && a.attachments?.[0]?.name === 'programmatic.txt')"
@@ -255,14 +270,17 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
   # The send carries the staged file, and the stored exchange keeps it.
   pub_press_composer_enter(page)
   pub_wait_settled(page, "echo: staged draft")
-  expect_identical(pz_evaluate(page, "wire.length"), 1L)
-  expect_identical(pz_evaluate(page, "wire[0].text"), "staged draft")
+  expect_identical(paparazzi::pz_evaluate(page, "wire.length"), 1L)
+  expect_identical(paparazzi::pz_evaluate(page, "wire[0].text"), "staged draft")
   expect_identical(
-    unlist(pz_evaluate(page, "wire[0].attachments.map(a => a.name)")),
+    unlist(paparazzi::pz_evaluate(
+      page,
+      "wire[0].attachments.map(a => a.name)"
+    )),
     "programmatic.txt"
   )
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "actions.filter(a => a.type === 'input_received').length"
     ),
@@ -280,17 +298,26 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
 
   # Programmatic submit = TRUE: one wire send for the new value, admitted
   # once and answered once.
-  pz_evaluate(page, "Shiny.setInputValue('prog_submit', 'submitted once')")
+  paparazzi::pz_evaluate(
+    page,
+    "Shiny.setInputValue('prog_submit', 'submitted once')"
+  )
   pub_wait_settled(page, "echo: submitted once")
   pub_wait_for(
     page,
     "actions.some(a => a.type === 'update_input' && a.submit === true && a.value === 'submitted once')"
   )
-  expect_identical(pz_evaluate(page, "wire.length"), 2L)
-  expect_identical(pz_evaluate(page, "wire[1].text"), "submitted once")
-  expect_identical(pz_evaluate(page, "wire[1].attachments.length"), 0L)
+  expect_identical(paparazzi::pz_evaluate(page, "wire.length"), 2L)
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(page, "wire[1].text"),
+    "submitted once"
+  )
+  expect_identical(
+    paparazzi::pz_evaluate(page, "wire[1].attachments.length"),
+    0L
+  )
+  expect_identical(
+    paparazzi::pz_evaluate(
       page,
       "actions.filter(a => a.type === 'input_received' && a.id === wire[1].client_message_id).length"
     ),
@@ -298,13 +325,13 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
   )
   # One answer: two exchanges in the transcript, one new provider call.
   expect_identical(
-    pz_evaluate(
+    paparazzi::pz_evaluate(
       page,
       "document.querySelectorAll('#chat [role=log]')[0].children.length"
     ),
     4L
   )
-  expect_true(pz_evaluate(
+  expect_true(paparazzi::pz_evaluate(
     page,
     paste0(pub_log_text, ".includes('submitted once')")
   ))
@@ -316,7 +343,7 @@ test_that("public composer: programmatic staging and submit = TRUE send, admit a
   )
   # The programmatic submit restores the composer's own draft (empty here).
   expect_identical(
-    pz_evaluate(page, paste0(pub_composer, ".innerText.trim()")),
+    paparazzi::pz_evaluate(page, paste0(pub_composer, ".innerText.trim()")),
     ""
   )
 })

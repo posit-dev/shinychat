@@ -39,14 +39,14 @@ bookmark_app <- function(restore_mode = "bookmark", env = parent.frame()) {
 
 bookmark_expect_welcome <- function(page) {
   page |>
-    pz_expect_text(
-      pz_regex("Welcome", fixed = TRUE),
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("Welcome", fixed = TRUE),
       target = "#chat"
     )
 }
 
 bookmark_state_id <- function(page) {
-  pz_evaluate(
+  paparazzi::pz_evaluate(
     page,
     "new URLSearchParams(location.search).get('_state_id_')"
   )
@@ -61,7 +61,7 @@ bookmark_goto_state <- function(page, state_id) {
 
 bookmark_wait_for_state_id <- function(page, different_from = NULL) {
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       sprintf(
         "(new URLSearchParams(location.search).get('_state_id_') || '') !== %s && !!new URLSearchParams(location.search).get('_state_id_')",
         jsonlite::toJSON(different_from %||% "", auto_unbox = TRUE)
@@ -71,7 +71,7 @@ bookmark_wait_for_state_id <- function(page, different_from = NULL) {
 }
 
 bookmark_log_count <- function(page, text) {
-  as.integer(pz_evaluate(
+  as.integer(paparazzi::pz_evaluate(
     page,
     sprintf(
       "document.querySelector('#chat [role=log]').textContent.split(%s).length - 1",
@@ -82,7 +82,7 @@ bookmark_log_count <- function(page, text) {
 
 bookmark_select <- function(page, title) {
   page |>
-    pz_act_click(pz_loc(
+    paparazzi::pz_act_click(paparazzi::pz_loc(
       ".shiny-chat-history-item-title",
       match = title
     ))
@@ -95,26 +95,26 @@ bookmark_record_titled <- function(history_dir, title) {
 }
 
 bookmark_edit_latest <- function(page, text) {
-  user_message <- pz_loc(
+  user_message <- paparazzi::pz_loc(
     "#chat .shiny-chat-user-message",
     which = "last"
   )
-  edit_button <- pz_loc(
+  edit_button <- paparazzi::pz_loc(
     "button[aria-label='Edit message']",
     within = user_message
   )
   edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
 
   page |>
-    pz_act_hover(user_message) |>
-    pz_act_click(edit_button) |>
-    pz_expect_visible(edit_box) |>
-    pz_act_click(edit_box) |>
-    pz_act_press("Mod+a") |>
-    pz_act_type(text) |>
-    pz_act_click('#chat button[aria-label="Save and resend"]') |>
+    paparazzi::pz_act_hover(user_message) |>
+    paparazzi::pz_act_click(edit_button) |>
+    paparazzi::pz_expect_visible(edit_box) |>
+    paparazzi::pz_act_click(edit_box) |>
+    paparazzi::pz_act_press("Mod+a") |>
+    paparazzi::pz_act_type(text) |>
+    paparazzi::pz_act_click('#chat button[aria-label="Save and resend"]') |>
     history_pz_expect_log(paste0("echo: ", text)) |>
-    pz_wait_for_shiny_idle()
+    paparazzi::pz_wait_for_shiny_idle()
 }
 
 test_that("bookmark mode keeps one bookmark per response and follows the URL", {
@@ -122,11 +122,11 @@ test_that("bookmark mode keeps one bookmark per response and follows the URL", {
   page <- h$page
   state_dirs <- function() list.files(h$dirs$bookmarks)
   bookmark_expect_welcome(page)
-  expect_null(pz_get_shiny_value(
+  expect_null(paparazzi::pz_get_shiny_value(
     page,
     export = "history_conversation_id"
   ))
-  expect_null(pz_get_shiny_value(
+  expect_null(paparazzi::pz_get_shiny_value(
     page,
     export = "history_title"
   ))
@@ -137,18 +137,18 @@ test_that("bookmark mode keeps one bookmark per response and follows the URL", {
   expect_length(records, 1L)
   conv_a <- names(records)
   page |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       "A",
       export = "history_title",
       compare = identical
     ) |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       paste0(conv_a, ":A"),
       output = "active",
       compare = identical
     )
   expect_identical(
-    pz_get_shiny_value(page, export = "history_conversation_id"),
+    paparazzi::pz_get_shiny_value(page, export = "history_conversation_id"),
     conv_a
   )
   expect_identical(records[[1]]$bookmark_state_id, s1)
@@ -165,10 +165,10 @@ test_that("bookmark mode keeps one bookmark per response and follows the URL", {
 
   # A reload restores exactly this conversation and node, and a follow-up
   # answers once.
-  page <- page |> pz_nav_reload()
+  page <- page |> paparazzi::pz_nav_reload()
   page |>
     history_pz_expect_log("echo: B") |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       conv_a,
       export = "history_conversation_id",
       compare = identical
@@ -198,15 +198,15 @@ test_that("bookmark mode: switching follows the URL and New chat reloads clean",
 
   # New chat reloads to a clean URL and an empty chat.
   page |>
-    pz_act_click('#chat button[aria-label="Conversation history"]')
+    paparazzi::pz_act_click('#chat button[aria-label="Conversation history"]')
   page <- page |>
-    pz_act_click('button[aria-label="New conversation"]') |>
-    pz_wait_for_navigation()
+    paparazzi::pz_act_click('button[aria-label="New conversation"]') |>
+    paparazzi::pz_wait_for_navigation()
   page |>
-    pz_wait_for_js("!location.search") |>
+    paparazzi::pz_wait_for_js("!location.search") |>
     bookmark_expect_welcome() |>
     history_pz_expect_log("echo: A", not = TRUE)
-  expect_identical(pz_evaluate(page, "location.search"), "")
+  expect_identical(paparazzi::pz_evaluate(page, "location.search"), "")
   expect_length(history_pz_records(h$dirs$history), 1L)
 
   history_pz_submit(page, "B")
@@ -220,19 +220,19 @@ test_that("bookmark mode: switching follows the URL and New chat reloads clean",
 
   # An in-session switch updates the address bar to the target's stored
   # state id, without a reload.
-  pz_evaluate(page, "window.__same_page = true")
+  paparazzi::pz_evaluate(page, "window.__same_page = true")
   page |>
-    pz_act_click('#chat button[aria-label="Conversation history"]')
+    paparazzi::pz_act_click('#chat button[aria-label="Conversation history"]')
   bookmark_select(page, "A")
   expected_url <- paste0(
-    sub("[?#].*$", "", pz_get_url(page)),
+    sub("[?#].*$", "", paparazzi::pz_get_url(page)),
     "?_state_id_=",
     sa
   )
   page |>
-    pz_expect_url(expected_url) |>
+    paparazzi::pz_expect_url(expected_url) |>
     history_pz_expect_log("echo: A")
-  expect_true(pz_evaluate(page, "window.__same_page === true"))
+  expect_true(paparazzi::pz_evaluate(page, "window.__same_page === true"))
   expect_identical(
     bookmark_record_titled(h$dirs$history, "A")$bookmark_state_id,
     sa
@@ -264,9 +264,9 @@ test_that("a bookmark pointer restores its branch node in any mode", {
     bookmark_edit_latest(page, "second")
 
     page |>
-      pz_act_click('#chat button[aria-label="Previous version"]') |>
+      paparazzi::pz_act_click('#chat button[aria-label="Previous version"]') |>
       history_pz_expect_log("echo: first") |>
-      pz_wait_for_shiny_idle()
+      paparazzi::pz_wait_for_shiny_idle()
     record <- history_pz_wait_for_record(
       h$dirs$history,
       function(record) {
@@ -283,12 +283,12 @@ test_that("a bookmark pointer restores its branch node in any mode", {
 
     # Take a bookmark from the page itself, with the first branch selected.
     page |>
-      pz_act_click("[id='._bookmark_']") |>
-      pz_expect_visible(".modal textarea, .modal input")
+      paparazzi::pz_act_click("[id='._bookmark_']") |>
+      paparazzi::pz_expect_visible(".modal textarea, .modal input")
     state_id <- sub(
       "^.*_state_id_=",
       "",
-      pz_get_value(page, target = ".modal textarea, .modal input")
+      paparazzi::pz_get_value(page, target = ".modal textarea, .modal input")
     )
     expect_true(dir.exists(file.path(h$dirs$bookmarks, state_id)))
 
@@ -346,7 +346,7 @@ test_that("a legacy v1 bookmark stamp imports its conversation and upgrades it",
   page <- bookmark_goto_state(page, "legacy01")
   page |>
     history_pz_expect_log("The capital of Spain is Madrid.") |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       conv_id,
       export = "history_conversation_id",
       compare = identical

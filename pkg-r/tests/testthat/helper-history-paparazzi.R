@@ -1,7 +1,3 @@
-if (requireNamespace("paparazzi", quietly = TRUE)) {
-  library(paparazzi)
-}
-
 skip_if_paparazzi_unavailable <- function() {
   testthat::skip_on_cran()
   testthat::skip_if_not_installed("paparazzi")

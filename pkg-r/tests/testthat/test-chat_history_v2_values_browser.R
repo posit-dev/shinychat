@@ -30,7 +30,7 @@ test_that("Chrome restores settled app values before the next provider call", {
     )
   }
 
-  page |> pz_wait_for_js(editable)
+  page |> paparazzi::pz_wait_for_js(editable)
   history_pz_enter(page, "use east")
   record <- settled("n_0001")
   expect_identical(
@@ -42,54 +42,62 @@ test_that("Chrome restores settled app values before the next provider call", {
     list(dataset = "east")
   )
 
-  pz_close(page)
+  paparazzi::pz_close(page)
   page <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
   page <- open_conversation(page, record$id)
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#restore_count').innerText === '1'"
     )
   page |>
-    pz_expect_shiny_value("east", input = "dataset", compare = identical)
+    paparazzi::pz_expect_shiny_value(
+      "east",
+      input = "dataset",
+      compare = identical
+    )
   page |>
-    pz_expect_js(
+    paparazzi::pz_expect_js(
       "() => document.querySelector('#chat [role=log]').innerText.includes('echo: use east')"
     )
   page |>
-    pz_expect_shiny_value("", output = "provider_context", compare = identical)
+    paparazzi::pz_expect_shiny_value(
+      "",
+      output = "provider_context",
+      compare = identical
+    )
 
-  page |> pz_wait_for_js(editable)
+  page |> paparazzi::pz_wait_for_js(editable)
   history_pz_enter(page, "continue")
   record <- settled("n_0002")
   expect_null(record$nodes$n_0002$state[["shinychat:values"]])
   page |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       "east.*use east.*echo: use east",
       output = "provider_context",
       compare = function(actual, expected) grepl(expected, actual)
     )
 
-  pz_close(page)
+  paparazzi::pz_close(page)
   withr::local_envvar(SHINYCHAT_VALUES_EARLY = "yes")
   page <- history_pz_open(app_dir)
   # Mechanism change: the early packet is flagged (sessionStorage, as the
   # admission app does) and the conversation reached through the public url
   # restore, so the packet lands on the restored session exactly once; a
   # fresh browser's first, conversation-less load writes nothing.
-  pz_evaluate(page, "sessionStorage.setItem('sendEarly', 'yes')")
+  paparazzi::pz_evaluate(page, "sessionStorage.setItem('sendEarly', 'yes')")
   page <- open_conversation(page, record$id)
   record <- settled("n_0003")
   expect_null(record$nodes$n_0003$state[["shinychat:values"]])
   page |>
-    pz_expect_shiny_value(
+    paparazzi::pz_expect_shiny_value(
       "^1 east .*continue",
       output = "provider_context",
       compare = function(actual, expected) grepl(expected, actual)
     )
 
-  pz_close(page)
+  paparazzi::pz_close(page)
   withr::local_envvar(SHINYCHAT_VALUES_EARLY = "no")
   store <- FileConversationStore$new(dir)
   partition <- conversation_partition("chat", "browser-values")
@@ -105,9 +113,13 @@ test_that("Chrome restores settled app values before the next provider call", {
   # restore instead of the boot-time restore_id.
   page <- open_conversation(page, id)
   page |>
-    pz_wait_for_js(
+    paparazzi::pz_wait_for_js(
       "document.querySelector('#restore_count').innerText === '1'"
     )
   page |>
-    pz_expect_shiny_value("sales", input = "dataset", compare = identical)
+    paparazzi::pz_expect_shiny_value(
+      "sales",
+      input = "dataset",
+      compare = identical
+    )
 })

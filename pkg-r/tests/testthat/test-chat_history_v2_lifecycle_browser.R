@@ -2,9 +2,9 @@
 # Raw JavaScript is reserved for localStorage, URLs, and unbound test inputs.
 
 lifecycle_history_row <- function(title) {
-  pz_loc(
+  paparazzi::pz_loc(
     ".shiny-chat-history-item",
-    match = pz_js(sprintf(
+    match = paparazzi::pz_js(sprintf(
       "el => el.querySelector('.shiny-chat-history-item-title')?.textContent === %s",
       jsonlite::toJSON(title, auto_unbox = TRUE)
     ))
@@ -15,57 +15,59 @@ lifecycle_history_row <- function(title) {
 # land on settled controls.
 lifecycle_open_history <- function(page) {
   page |>
-    pz_act_click('#chat button[aria-label="Conversation history"]') |>
-    pz_expect_visible(".shiny-chat-history-drawer") |>
-    pz_wait_for_js(
+    paparazzi::pz_act_click(
+      '#chat button[aria-label="Conversation history"]'
+    ) |>
+    paparazzi::pz_expect_visible(".shiny-chat-history-drawer") |>
+    paparazzi::pz_wait_for_js(
       "document.querySelector('.shiny-chat-history').getAnimations({subtree: true}).every(a => a.playState !== 'running')"
     )
 }
 
 lifecycle_select <- function(page, title) {
   page |>
-    pz_act_click(pz_loc(
+    paparazzi::pz_act_click(paparazzi::pz_loc(
       ".shiny-chat-history-item-select",
       within = lifecycle_history_row(title)
     )) |>
-    pz_wait_for_shiny_idle()
+    paparazzi::pz_wait_for_shiny_idle()
 }
 
 lifecycle_menu <- function(page, title, action) {
   page |>
-    pz_act_hover(lifecycle_history_row(title)) |>
-    pz_act_click(pz_loc(
+    paparazzi::pz_act_hover(lifecycle_history_row(title)) |>
+    paparazzi::pz_act_click(paparazzi::pz_loc(
       "[aria-label='Conversation actions']",
       within = lifecycle_history_row(title)
     )) |>
-    pz_expect_visible(".shiny-chat-history-menu") |>
-    pz_act_click(pz_loc(
+    paparazzi::pz_expect_visible(".shiny-chat-history-menu") |>
+    paparazzi::pz_act_click(paparazzi::pz_loc(
       ".shiny-chat-history-menu button",
       match = action
     ))
 }
 
 lifecycle_edit_latest <- function(page, text) {
-  user_message <- pz_loc(
+  user_message <- paparazzi::pz_loc(
     "#chat .shiny-chat-user-message",
     which = "last"
   )
-  edit_button <- pz_loc(
+  edit_button <- paparazzi::pz_loc(
     "button[aria-label='Edit message']",
     within = user_message
   )
   edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
 
   page |>
-    pz_act_hover(user_message) |>
-    pz_act_click(edit_button) |>
-    pz_expect_visible(edit_box) |>
-    pz_act_click(edit_box) |>
-    pz_act_press("Mod+a") |>
-    pz_act_type(text) |>
-    pz_act_click('#chat button[aria-label="Save and resend"]') |>
+    paparazzi::pz_act_hover(user_message) |>
+    paparazzi::pz_act_click(edit_button) |>
+    paparazzi::pz_expect_visible(edit_box) |>
+    paparazzi::pz_act_click(edit_box) |>
+    paparazzi::pz_act_press("Mod+a") |>
+    paparazzi::pz_act_type(text) |>
+    paparazzi::pz_act_click('#chat button[aria-label="Save and resend"]') |>
     history_pz_expect_log(paste0("echo: ", text)) |>
-    pz_wait_for_shiny_idle()
+    paparazzi::pz_wait_for_shiny_idle()
 }
 
 for (restore_mode in c("browser", "url")) {
@@ -88,16 +90,19 @@ for (restore_mode in c("browser", "url")) {
       )
       active_id <- function() {
         if (restore_mode == "url") {
-          pz_evaluate(
+          paparazzi::pz_evaluate(
             page,
             "new URLSearchParams(location.search).get('shinychat_conversation_id')"
           )
         } else {
-          pz_evaluate(page, "localStorage.getItem('shinychat-current:chat')")
+          paparazzi::pz_evaluate(
+            page,
+            "localStorage.getItem('shinychat-current:chat')"
+          )
         }
       }
       set_input <- function(name, value) {
-        pz_evaluate(
+        paparazzi::pz_evaluate(
           page,
           sprintf(
             "Shiny.setInputValue(%s, %s)",
@@ -105,12 +110,12 @@ for (restore_mode in c("browser", "url")) {
             jsonlite::toJSON(value, auto_unbox = TRUE)
           )
         )
-        pz_wait_for_shiny_idle(page)
+        paparazzi::pz_wait_for_shiny_idle(page)
       }
 
       page |>
-        pz_expect_text(
-          pz_regex("Welcome", fixed = TRUE),
+        paparazzi::pz_expect_text(
+          paparazzi::pz_regex("Welcome", fixed = TRUE),
           target = "#chat"
         )
       set_input("choose_value", "alpha")
@@ -119,14 +124,14 @@ for (restore_mode in c("browser", "url")) {
       expect_true(nzchar(a))
       lifecycle_open_history(page)
       page |>
-        pz_act_click('button[aria-label="New conversation"]') |>
+        paparazzi::pz_act_click('button[aria-label="New conversation"]') |>
         history_pz_expect_log("echo: A", not = TRUE)
       # Mechanism change: public registration re-requests the greeting
       # after New chat (chat_server()'s history settled hook); the manual
       # boot greeted only once.
       page |>
-        pz_expect_text(
-          pz_regex("Welcome", fixed = TRUE),
+        paparazzi::pz_expect_text(
+          paparazzi::pz_regex("Welcome", fixed = TRUE),
           target = "#chat"
         )
       set_input("choose_value", "beta")
@@ -136,87 +141,98 @@ for (restore_mode in c("browser", "url")) {
       lifecycle_open_history(page)
       lifecycle_select(page, "A")
       page |>
-        pz_expect_shiny_value(
+        paparazzi::pz_expect_shiny_value(
           "alpha",
           output = "value",
           compare = identical
         )
       expect_identical(
-        pz_get_shiny_value(page, output = "value"),
+        paparazzi::pz_get_shiny_value(page, output = "value"),
         "alpha"
       )
       expect_identical(active_id(), a)
-      pz_evaluate(
+      paparazzi::pz_evaluate(
         page,
         "Shiny.setInputValue('change_prompt', 'Captured prompt'); Shiny.setInputValue('choose_value', 'unsaved');"
       )
-      pz_wait_for_shiny_idle(page)
+      paparazzi::pz_wait_for_shiny_idle(page)
       lifecycle_open_history(page)
       lifecycle_select(page, "B")
       page |>
-        pz_expect_shiny_value(
+        paparazzi::pz_expect_shiny_value(
           "beta",
           output = "value",
           compare = identical
         )
-      expect_identical(pz_get_shiny_value(page, output = "value"), "beta")
+      expect_identical(
+        paparazzi::pz_get_shiny_value(page, output = "value"),
+        "beta"
+      )
       lifecycle_open_history(page)
       lifecycle_select(page, "A")
       page |>
-        pz_expect_shiny_value(
+        paparazzi::pz_expect_shiny_value(
           "alpha",
           output = "value",
           compare = identical
         )
-      expect_identical(pz_get_shiny_value(page, output = "value"), "alpha")
+      expect_identical(
+        paparazzi::pz_get_shiny_value(page, output = "value"),
+        "alpha"
+      )
       history_pz_submit(page, "continue")
       expect_match(
-        pz_get_shiny_value(page, output = "context"),
+        paparazzi::pz_get_shiny_value(page, output = "context"),
         "^Captured prompt:alpha:A/echo: A$"
       )
       lifecycle_edit_latest(page, "alternate")
       page |>
-        pz_act_click('#chat button[aria-label="Previous version"]') |>
+        paparazzi::pz_act_click(
+          '#chat button[aria-label="Previous version"]'
+        ) |>
         history_pz_expect_log("echo: continue") |>
-        pz_wait_for_shiny_idle()
+        paparazzi::pz_wait_for_shiny_idle()
       lifecycle_open_history(page)
       lifecycle_menu(page, "A", "Rename")
       page |>
-        pz_act_click('input[aria-label="Rename conversation"]') |>
-        # Mod+a and pz_act_select_text() do not select an <input>'s value.
-        pz_act_press("End") |>
-        pz_act_press("Shift+Home") |>
-        pz_act_type("Renamed A") |>
-        pz_act_press("Enter") |>
-        pz_expect_shiny_value(
+        paparazzi::pz_act_click('input[aria-label="Rename conversation"]') |>
+        # Mod+a and paparazzi::pz_act_select_text() do not select an <input>'s value.
+        paparazzi::pz_act_press("End") |>
+        paparazzi::pz_act_press("Shift+Home") |>
+        paparazzi::pz_act_type("Renamed A") |>
+        paparazzi::pz_act_press("Enter") |>
+        paparazzi::pz_expect_shiny_value(
           paste0(a, ":Renamed A"),
           output = "active",
           compare = identical
         )
       lifecycle_menu(page, "B", "Delete")
       page |>
-        pz_act_click('button[aria-label="Confirm delete"]') |>
-        pz_wait_for_shiny_idle()
+        paparazzi::pz_act_click('button[aria-label="Confirm delete"]') |>
+        paparazzi::pz_wait_for_shiny_idle()
       expect_identical(active_id(), a)
-      expect_true(pz_evaluate(
+      expect_true(paparazzi::pz_evaluate(
         page,
         "document.querySelector('#chat [role=log]').textContent.includes('echo: continue')"
       ))
-      page <- pz_nav_reload(page)
+      page <- paparazzi::pz_nav_reload(page)
       history_pz_expect_log(page, "echo: continue")
       expect_identical(active_id(), a)
-      expect_identical(pz_get_shiny_value(page, output = "value"), "alpha")
       expect_identical(
-        pz_get_shiny_value(page, output = "active"),
+        paparazzi::pz_get_shiny_value(page, output = "value"),
+        "alpha"
+      )
+      expect_identical(
+        paparazzi::pz_get_shiny_value(page, output = "active"),
         paste0(a, ":Renamed A")
       )
       lifecycle_open_history(page)
-      pz_wait_for_js(
+      paparazzi::pz_wait_for_js(
         page,
         "!!document.querySelector('.shiny-chat-history-item-title')"
       )
       expect_identical(
-        pz_evaluate(
+        paparazzi::pz_evaluate(
           page,
           "Array.from(document.querySelectorAll('.shiny-chat-history-item-title')).map(el => el.textContent).join(',')"
         ),
@@ -224,7 +240,7 @@ for (restore_mode in c("browser", "url")) {
       )
       lifecycle_menu(page, "Renamed A", "Delete")
       page |>
-        pz_act_click('button[aria-label="Confirm delete"]') |>
+        paparazzi::pz_act_click('button[aria-label="Confirm delete"]') |>
         history_pz_expect_log("echo: continue", not = TRUE)
       expect_null(active_id())
     }
