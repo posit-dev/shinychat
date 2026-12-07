@@ -3156,8 +3156,10 @@ HistoryOwnerV2 <- R6::R6Class(
       c(private$pending_ui_for(node_id), Filter(Negate(is.null), list(reply)))
     },
 
-    # Finish and publish one position. A derived display survives a failure
-    # to capture the model; state is committed only after validation.
+    # Finish and publish one position. The terminal display is composed by
+    # `captured_display()`: the buffered pending UI plus the receipt's
+    # emitted-display fold, stored for every terminal outcome; state is
+    # committed only after validation.
     conclude_position = function(
       node_id,
       status,
