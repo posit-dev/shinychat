@@ -924,7 +924,7 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       list(
         client = client,
-        admitted_turns = private$admitted_parent_turns(client),
+        admitted_turns = identity$admitted_turns,
         exchange_id = node_id,
         owner = self,
         set_open = function(open) {
