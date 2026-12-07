@@ -19,9 +19,27 @@ const conversations: ConversationMeta[] = [
 ]
 
 afterEach(() => {
+  vi.useRealTimers()
   resetHistoryStoreRegistryForTests()
   vi.restoreAllMocks()
 })
+
+/** Records the `shiny:client-message` events Shiny's listener would see. */
+function recordClientMessages() {
+  const events: Array<{
+    headline?: string
+    message: string
+    status?: string
+  }> = []
+  const listener = (event: Event) => {
+    events.push((event as CustomEvent).detail)
+  }
+  document.addEventListener("shiny:client-message", listener)
+  return {
+    events,
+    stop: () => document.removeEventListener("shiny:client-message", listener),
+  }
+}
 
 describe("historyStore", () => {
   it("replays the latest snapshot to late readers", () => {
@@ -498,5 +516,131 @@ describe("historyStore", () => {
     unsubscribe()
     await Promise.resolve()
     expect(getHistoryStore("chat")).not.toBe(retained)
+  })
+
+  describe("uninitialized-history diagnostic warning", () => {
+    it("warns once through the client-message path after five seconds", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("my-chat")
+
+        store.expectHistory()
+        const seeded = store.getSnapshot()
+        expect(isHistorySubmissionBlocked(seeded)).toBe(true)
+
+        vi.advanceTimersByTime(4999)
+        expect(recorder.events).toHaveLength(0)
+
+        vi.advanceTimersByTime(1)
+        expect(recorder.events).toHaveLength(1)
+        const event = recorder.events[0]!
+        expect(event.status).toBe("warning")
+        expect(event.message).toContain('"my-chat"')
+        expect(event.message).toContain(
+          "still waiting for the server to initialize chat history",
+        )
+        // Suggestion is conditional on an app-managed loop, with both
+        // language examples, and never claims the server is absent.
+        expect(event.message).toContain("chat_ui(history = FALSE)")
+        expect(event.message).toContain("chat_ui(history = False)")
+        expect(event.message).toContain("may still be starting up")
+
+        // One-shot: no repeat however long the chat keeps waiting.
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(1)
+
+        // Diagnostic only: the snapshot object is untouched, so neither
+        // admission nor the composer state changed.
+        expect(store.getSnapshot()).toBe(seeded)
+        expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(true)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("uses an unnamed-chat fallback when the element has no id", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("")
+        store.expectHistory()
+        vi.advanceTimersByTime(5000)
+        expect(recorder.events).toHaveLength(1)
+        expect(recorder.events[0]!.message).toMatch(/^This chat /)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("cancels the warning on the first history_update, enabled or disabled", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const enabled = getHistoryStore("enabled-chat")
+        enabled.expectHistory()
+        enabled.updateHistory({
+          enabled: true,
+          conversations,
+          activeId: "first",
+        })
+
+        const disabled = getHistoryStore("disabled-chat")
+        disabled.expectHistory()
+        disabled.updateHistory({
+          enabled: false,
+          conversations: [],
+          activeId: null,
+        })
+
+        // A later re-seed cannot happen (initialized now stands), and the
+        // cancelled timers never fire.
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+        expect(enabled.getSnapshot().initialized).toBe(true)
+        expect(disabled.getSnapshot().initialized).toBe(true)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("cancels the warning when the store is torn down with its element", async () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const registration = acquireHistoryStore("chat", createMockTransport())
+        registration.store.expectHistory()
+
+        // Element unmount: ChatApp releases the owner and its subscription
+        // leaves no listeners, so the registry deletes the store.
+        registration.release()
+        await Promise.resolve()
+
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("never arms the warning for a chat without the history expectation", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("legacy-chat")
+        const before = store.getSnapshot()
+
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+        expect(store.getSnapshot()).toBe(before)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
   })
 })
