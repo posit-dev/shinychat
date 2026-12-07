@@ -1,5 +1,17 @@
 library(shiny)
 library(rlang)
+
+# Load development sources in the app process when the test supplies a root.
+# During R CMD check the root is empty, so this tests the installed package.
+dev_package <- Sys.getenv("SHINYCHAT_TEST_DEV_PACKAGE")
+if (nzchar(dev_package)) {
+  pkgload::load_all(
+    dev_package,
+    export_all = FALSE,
+    attach_testthat = FALSE,
+    quiet = TRUE
+  )
+}
 library(shinychat)
 
 source(Sys.getenv("SHINYCHAT_DETERMINISTIC_CHAT"), local = TRUE)
@@ -49,5 +61,9 @@ server <- function(input, output, session) {
     chat$history$title(),
     sep = ":"
   ))
+  session$exportTestValues(
+    history_conversation_id = chat$history$conversation_id(),
+    history_title = chat$history$title()
+  )
 }
 shinyApp(ui, server)

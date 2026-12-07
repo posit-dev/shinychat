@@ -1,3 +1,6 @@
+# Real-Chrome admission and history-owner proofs using paparazzi.
+# Raw JavaScript is reserved for Shiny wire interception and unbound inputs.
+
 wait_for_valid_history <- function(read_record, node_id) {
   deadline <- Sys.time() + 10
   repeat {
@@ -8,7 +11,7 @@ wait_for_valid_history <- function(read_record, node_id) {
     if (Sys.time() > deadline) {
       stop("Checkpoint did not settle: ", node_id)
     }
-    later::run_now(0.05)
+    Sys.sleep(0.05)
   }
 }
 
@@ -16,28 +19,28 @@ wait_for_valid_history <- function(read_record, node_id) {
 # later input on the same websocket, so its exported count proves the greeting
 # request was handled before the caller asserts anything.
 request_greeting <- function(app) {
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('chat_greeting_requested', Date.now(), {priority: 'event'})"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('greeting_probe', Date.now(), {priority: 'event'})"
   )
-  deadline <- Sys.time() + 15
-  while (app$get_value(export = "greeting_probe_count") < 1) {
-    if (Sys.time() > deadline) {
-      stop("greeting probe was not processed")
-    }
-    Sys.sleep(0.1)
-  }
-  app$wait_for_idle()
+  app |>
+    pz_expect_shiny_value(
+      1L,
+      export = "greeting_probe_count",
+      timeout = 15
+    ) |>
+    pz_wait_for_shiny_idle()
 }
 
 test_that("browser admission holds drafts and captures only admitted exchanges", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    # A fresh AppDriver reopens the stored conversation through the public
+    # A fresh page reopens the stored conversation through the public
     # url restore (?shinychat_conversation_id), not a boot-time restore_id.
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
@@ -45,13 +48,15 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
     ))
   )
   app_dir <- test_path("apps/history-v2-admission")
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  browser <- app$get_chromote_session()
+  app <- history_pz_open(app_dir)
   box <- "document.querySelector('#chat [role=\"textbox\"]')"
   log <- "document.querySelector('#chat [role=\"log\"]')"
-  app$wait_for_js(paste0(box, "?.getAttribute('aria-readonly') === null"))
-  app$run_js(
+  pz_wait_for_js(
+    app,
+    paste0(box, "?.getAttribute('aria-readonly') === null")
+  )
+  pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', (event) => {
@@ -72,53 +77,68 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
   )
 
   submit <- function(text) {
-    app$run_js(sprintf(
-      "const box = %s; box.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, %s);",
-      box,
-      jsonlite::toJSON(text, auto_unbox = TRUE)
+    history_pz_enter(app, text)
+    pz_wait_for_js(
+      app,
+      paste0(box, "?.getAttribute('aria-readonly') === 'true'")
+    )
+    expect_identical(
+      pz_evaluate(app, paste0(box, ".innerText.trim()")),
+      text
+    )
+    expect_true(pz_evaluate(
+      app,
+      "typeof submission.client_message_id === 'string'"
     ))
-    for (event in c("keyDown", "keyUp")) {
-      browser$Input$dispatchKeyEvent(
-        type = event,
-        code = "Enter",
-        key = "Enter",
-        windowsVirtualKeyCode = 13,
-        nativeVirtualKeyCode = 13
-      )
-    }
-    app$wait_for_js(paste0(box, "?.getAttribute('aria-readonly') === 'true'"))
-    expect_identical(app$get_js(paste0(box, ".innerText.trim()")), text)
-    expect_true(app$get_js("typeof submission.client_message_id === 'string'"))
   }
   wait_for_action <- function(type) {
-    app$wait_for_js(sprintf(
-      "actions.some(a => a.type === '%s' && a.id === submission.client_message_id)",
-      type
-    ))
+    pz_wait_for_js(
+      app,
+      sprintf(
+        "actions.some(a => a.type === '%s' && a.id === submission.client_message_id)",
+        type
+      )
+    )
   }
   messages <- function() {
     unlist(
-      app$get_js(paste0("Array.from(", log, ".children, el => el.innerText)")),
+      pz_evaluate(
+        app,
+        paste0("Array.from(", log, ".children, el => el.innerText)")
+      ),
       use.names = FALSE
     )
   }
 
   submit("accepted")
   expect_length(messages(), 0)
-  app$run_js("Shiny.setInputValue('draft', {value: 'held after accept'});")
-  app$wait_for_js(
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('draft', {value: 'held after accept'});"
+  )
+  pz_wait_for_js(
+    app,
     "actions.some(a => a.type === 'update_input' && a.value === 'held after accept')"
   )
-  expect_identical(app$get_js(paste0(box, ".innerText.trim()")), "accepted")
-  app$run_js("release();")
+  expect_identical(
+    pz_evaluate(app, paste0(box, ".innerText.trim()")),
+    "accepted"
+  )
+  pz_evaluate(app, "release();")
   wait_for_action("input_received")
-  app$wait_for_js(paste0(
-    log,
-    ".lastElementChild?.innerText === 'echo: accepted'"
-  ))
-  app$wait_for_js(paste0(box, ".innerText.trim() === 'held after accept'"))
+  pz_wait_for_js(
+    app,
+    paste0(
+      log,
+      ".lastElementChild?.innerText === 'echo: accepted'"
+    )
+  )
+  pz_wait_for_js(
+    app,
+    paste0(box, ".innerText.trim() === 'held after accept'")
+  )
   expect_identical(messages(), c("accepted", "echo: accepted"))
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
 
   store <- FileConversationStore$new(history_dir)
   partition <- conversation_partition("chat", "browser-v2")
@@ -130,46 +150,69 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
   expect_length(hist_v2_resolve_turns(hist_v2_record_from_list(record)), 2L)
 
   submit("refused")
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('draft', {value: 'discard this held update', submit: true});"
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "actions.some(a => a.type === 'update_input' && a.value === 'discard this held update')"
   )
-  app$run_js("actions.length = 0; release({text: 42});")
+  pz_evaluate(app, "actions.length = 0; release({text: 42});")
   wait_for_action("input_rejected")
-  app$wait_for_js(paste0(box, "?.getAttribute('aria-readonly') === null"))
-  expect_identical(app$get_js(paste0(box, ".innerText.trim()")), "refused")
+  pz_wait_for_js(
+    app,
+    paste0(box, "?.getAttribute('aria-readonly') === null")
+  )
   expect_identical(
-    unlist(app$get_js("actions.map(a => a.type)")),
+    pz_evaluate(app, paste0(box, ".innerText.trim()")),
+    "refused"
+  )
+  expect_identical(
+    unlist(pz_evaluate(app, "actions.map(a => a.type)")),
     "input_rejected"
   )
   expect_identical(messages(), c("accepted", "echo: accepted"))
-  expect_equal(app$get_value(export = "provider_calls"), 1)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 1)
   expect_identical(store$get(partition, metas[[1]]$id), record)
 
   submit("/echo denied")
-  expect_identical(app$get_js("submissionName"), "chat_slash_command")
-  app$run_js("actions.length = 0; release({userText: 42});")
-  wait_for_action("input_rejected")
-  app$wait_for_js(paste0(box, "?.getAttribute('aria-readonly') === null"))
-  expect_identical(app$get_js(paste0(box, ".innerText.trim()")), "/echo denied")
   expect_identical(
-    unlist(app$get_js("actions.map(a => a.type)")),
+    pz_evaluate(app, "submissionName"),
+    "chat_slash_command"
+  )
+  pz_evaluate(app, "actions.length = 0; release({userText: 42});")
+  wait_for_action("input_rejected")
+  pz_wait_for_js(
+    app,
+    paste0(box, "?.getAttribute('aria-readonly') === null")
+  )
+  expect_identical(
+    pz_evaluate(app, paste0(box, ".innerText.trim()")),
+    "/echo denied"
+  )
+  expect_identical(
+    unlist(pz_evaluate(app, "actions.map(a => a.type)")),
     "input_rejected"
   )
   expect_identical(messages(), c("accepted", "echo: accepted"))
-  expect_equal(app$get_value(export = "provider_calls"), 1)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 1)
   expect_identical(store$get(partition, metas[[1]]$id), record)
 
   submit("/echo accepted")
-  expect_identical(app$get_js("submissionName"), "chat_slash_command")
-  app$run_js("release();")
+  expect_identical(
+    pz_evaluate(app, "submissionName"),
+    "chat_slash_command"
+  )
+  pz_evaluate(app, "release();")
   wait_for_action("input_received")
-  app$wait_for_js(paste0(
-    log,
-    ".lastElementChild?.innerText === 'echo: /echo accepted'"
-  ))
+  pz_wait_for_js(
+    app,
+    paste0(
+      log,
+      ".lastElementChild?.innerText === 'echo: /echo accepted'"
+    )
+  )
   expected <- c(
     "accepted",
     "echo: accepted",
@@ -177,7 +220,7 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
     "echo: /echo accepted"
   )
   expect_identical(messages(), expected)
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   record <- wait_for_valid_history(
     function() store$get(partition, metas[[1]]$id),
     "n_0002"
@@ -186,41 +229,54 @@ test_that("browser admission holds drafts and captures only admitted exchanges",
   turns <- hist_v2_resolve_turns(hist_v2_record_from_list(record))
   expect_length(turns, 4L)
 
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
+  fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(fresh, metas[[1]]$id)
-  fresh$wait_for_js(paste0(
-    log,
-    "?.lastElementChild?.innerText === 'echo: /echo accepted'"
-  ))
-  expect_identical(
-    unlist(fresh$get_js(paste0(
-      "Array.from(",
+  fresh <- history_pz_open_conversation(fresh, metas[[1]]$id)
+  pz_wait_for_js(
+    fresh,
+    paste0(
       log,
-      ".children, el => el.innerText)"
-    ))),
+      "?.lastElementChild?.innerText === 'echo: /echo accepted'"
+    )
+  )
+  expect_identical(
+    unlist(pz_evaluate(
+      fresh,
+      paste0(
+        "Array.from(",
+        log,
+        ".children, el => el.innerText)"
+      )
+    )),
     expected
   )
-  expect_equal(fresh$get_value(export = "provider_calls"), 0)
-  expect_equal(fresh$get_value(export = "greeting_calls"), 0)
-  expect_identical(fresh$get_value(export = "system_prompt"), "Be terse.")
   expect_equal(
-    fresh$get_value(export = "turns"),
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    0
+  )
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "greeting_calls"),
+    0
+  )
+  expect_identical(
+    pz_get_shiny_value(fresh, export = "system_prompt"),
+    "Be terse."
+  )
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "turns"),
     lapply(turns, ellmer_record_from_json)
   )
   expect_identical(store$get(partition, metas[[1]]$id), record)
 })
 
 test_that("a new browser continues the exact saved provider context", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
     SHINYCHAT_HISTORY_SEED = "yes",
     SHINYCHAT_TEST_GREETING = "Unexpected greeting",
-    # A fresh AppDriver reopens the stored conversation through the public
+    # A fresh page reopens the stored conversation through the public
     # url restore (?shinychat_conversation_id), not a boot-time restore_id.
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
@@ -229,28 +285,20 @@ test_that("a new browser continues the exact saved provider context", {
   )
   app_dir <- test_path("apps/history-v2-admission")
   enter <- function(app, text) {
-    app$run_js(sprintf(
-      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, %s);",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
-    for (event in c("keyDown", "keyUp")) {
-      app$get_chromote_session()$Input$dispatchKeyEvent(
-        type = event,
-        code = "Enter",
-        key = "Enter",
-        windowsVirtualKeyCode = 13
-      )
-    }
+    history_pz_enter(app, text)
   }
   response <- function(app, text) {
-    app$wait_for_js(sprintf(
-      "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === %s",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
+    pz_wait_for_js(
+      app,
+      sprintf(
+        "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === %s",
+        jsonlite::toJSON(text, auto_unbox = TRUE)
+      )
+    )
   }
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$run_js(
+  app <- history_pz_open(app_dir)
+  pz_evaluate(
+    app,
     "
     window.accepted = [];
     $(document).on('shiny:message', event => {
@@ -261,16 +309,18 @@ test_that("a new browser continues the exact saved provider context", {
     });
   "
   )
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
   response(app, "seed context")
-  expect_false(app$get_js(
+  expect_false(pz_evaluate(
+    app,
     "document.querySelector('#chat').innerText.includes('Unexpected greeting')"
   ))
-  expect_equal(app$get_value(export = "greeting_calls"), 0)
+  expect_equal(pz_get_shiny_value(app, export = "greeting_calls"), 0)
   enter(app, "first")
   response(app, "echo: first")
-  expect_true(app$get_js(
+  expect_true(pz_evaluate(
+    app,
     "accepted.length === 1 && typeof accepted[0] === 'string'"
   ))
   files <- list.files(
@@ -286,17 +336,20 @@ test_that("a new browser continues the exact saved provider context", {
   pending <- read_record()
   expect_identical(pending$nodes$n_0001$status, "pending")
   expect_identical(pending$nodes$n_0001$checkpoint, "candidate")
-  expect_equal(app$get_value(export = "provider_calls"), 1)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 1)
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Be terse.",
       context = list("seed context"),
       input = "first"
     )
   )
-  app$run_js("Shiny.setInputValue('release_terminal', {text: ''})")
-  app$wait_for_idle()
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('release_terminal', {text: ''})"
+  )
+  pz_wait_for_shiny_idle(app)
   terminal <- read_record()
   expect_identical(terminal$nodes$n_0001$checkpoint, "valid")
   expect_equal(terminal$response_count, 1)
@@ -312,33 +365,47 @@ test_that("a new browser continues the exact saved provider context", {
     ),
     c("seed context", "first", "echo: first")
   )
-  expect_true(app$get_js(
+  expect_true(pz_evaluate(
+    app,
     "Array.from(document.querySelector('#chat [role=log]').children).filter(e => e.innerText === 'echo: first').length === 1"
   ))
 
   withr::local_envvar(SHINYCHAT_DEFAULT_PROMPT = "Fresh client default")
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
+  fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(fresh, pending$id)
+  fresh <- history_pz_open_conversation(fresh, pending$id)
   response(fresh, "echo: first")
-  expect_false(fresh$get_js(
+  expect_false(pz_evaluate(
+    fresh,
     "document.querySelector('#chat').innerText.includes('Unexpected greeting')"
   ))
-  expect_equal(fresh$get_value(export = "provider_calls"), 0)
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    0
+  )
   request_greeting(fresh)
-  expect_equal(fresh$get_value(export = "greeting_calls"), 0)
-  expect_equal(fresh$get_value(export = "provider_calls"), 0)
-  expect_false(fresh$get_js(
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "greeting_calls"),
+    0
+  )
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    0
+  )
+  expect_false(pz_evaluate(
+    fresh,
     "document.querySelector('#chat').innerText.includes('Unexpected greeting')"
   ))
   enter(fresh, "second")
   response(fresh, "echo: second")
-  fresh$wait_for_idle()
-  expect_equal(fresh$get_value(export = "provider_calls"), 1)
+  pz_wait_for_shiny_idle(fresh)
   expect_equal(
-    fresh$get_value(export = "provider_input"),
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    1
+  )
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "provider_input"),
     list(
       prompt = "Be terse.",
       context = list("seed context", "first", "echo: first"),
@@ -346,13 +413,14 @@ test_that("a new browser continues the exact saved provider context", {
     )
   )
   expect_identical(read_record()$nodes$n_0002$checkpoint, "valid")
-  fresh$run_js("Shiny.setInputValue('hold_terminal', true)")
-  fresh$wait_for_idle()
+  pz_evaluate(fresh, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(fresh)
   enter(fresh, "cancelled")
   response(fresh, "echo: cancelled")
   cancelled <- read_record()
   expect_identical(cancelled$nodes$n_0003$checkpoint, "candidate")
-  fresh$run_js(
+  pz_evaluate(
+    fresh,
     "
     window.lateActions = [];
     $(document).on('shiny:message', event => {
@@ -361,18 +429,21 @@ test_that("a new browser continues the exact saved provider context", {
     });
   "
   )
-  stop_button <- "document.querySelector('#chat button[aria-label=\"Stop generating\"]')"
-  fresh$wait_for_js(paste0("Boolean(", stop_button, ")"))
-  fresh$run_js(paste0(stop_button, ".click()"))
-  fresh$wait_for_js(
+  pz_act_click(
+    fresh,
+    '#chat button[aria-label="Stop generating"]'
+  )
+  pz_wait_for_js(
+    fresh,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable && !document.querySelector('#chat button[aria-label=\"Loading\"]')"
   )
-  expect_true(fresh$get_js(
+  expect_true(pz_evaluate(
+    fresh,
     "lateActions.filter(type => type === 'chunk_end').length === 1"
   ))
   # Stop settles the exchange as cancelled with what it displayed, without
   # capturing the model.
-  fresh$wait_for_idle()
+  pz_wait_for_shiny_idle(fresh)
   stopped <- read_record()
   expect_identical(stopped$nodes$n_0003$status, "cancelled")
   expect_identical(stopped$nodes$n_0003$checkpoint, "invalid")
@@ -384,16 +455,26 @@ test_that("a new browser continues the exact saved provider context", {
     stopped$nodes$n_0003$state[["shinychat:turns"]],
     cancelled$nodes$n_0003$state[["shinychat:turns"]]
   )
-  fresh$wait_for_idle()
-  fresh$run_js("Shiny.setInputValue('clear_display', 1, {priority: 'event'})")
+  pz_wait_for_shiny_idle(fresh)
+  pz_evaluate(
+    fresh,
+    "Shiny.setInputValue('clear_display', 1, {priority: 'event'})"
+  )
   empty <- "document.querySelector('#chat [role=log]')?.children.length === 0"
-  fresh$wait_for_js(empty)
-  fresh$run_js("window.lateActions = []")
-  fresh$run_js("Shiny.setInputValue('release_terminal', {text: 'late chunk'})")
-  fresh$wait_for_idle()
-  expect_identical(fresh$get_value(export = "stream_status"), "idle")
-  expect_true(fresh$get_js(empty))
-  expect_true(fresh$get_js(
+  pz_wait_for_js(fresh, empty)
+  pz_evaluate(fresh, "window.lateActions = []")
+  pz_evaluate(
+    fresh,
+    "Shiny.setInputValue('release_terminal', {text: 'late chunk'})"
+  )
+  pz_wait_for_shiny_idle(fresh)
+  expect_identical(
+    pz_get_shiny_value(fresh, export = "stream_status"),
+    "idle"
+  )
+  expect_true(pz_evaluate(fresh, empty))
+  expect_true(pz_evaluate(
+    fresh,
     "!lateActions.some(type => type.startsWith('chunk'))"
   ))
   # The held ordinary stream's final drain captured the stopped client: the
@@ -410,15 +491,19 @@ test_that("a new browser continues the exact saved provider context", {
   # leaving the checkpointed cancelled exchange goes through New chat; New
   # chat leaves the stored record untouched (save_live_model skips a leaf
   # with no change) and the next exchange opens a fresh conversation.
-  fresh$run_js(
+  pz_evaluate(
+    fresh,
     "Shiny.setInputValue('chat_history_new', {requestId: 'after-cancel'}, {priority: 'event'}); Shiny.setInputValue('hold_terminal', false)"
   )
-  fresh$wait_for_idle()
-  fresh$wait_for_js(empty)
+  pz_wait_for_shiny_idle(fresh)
+  pz_wait_for_js(fresh, empty)
   enter(fresh, "new exchange")
   response(fresh, "echo: new exchange")
-  fresh$wait_for_idle()
-  expect_equal(fresh$get_value(export = "provider_calls"), 3)
+  pz_wait_for_shiny_idle(fresh)
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    3
+  )
   expect_identical(read_record(), drained)
   new_file <- setdiff(
     list.files(
@@ -435,7 +520,6 @@ test_that("a new browser continues the exact saved provider context", {
 })
 
 test_that("synchronous echoed slash commands capture only real client state", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -444,12 +528,13 @@ test_that("synchronous echoed slash commands capture only real client state", {
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', event => {
@@ -466,28 +551,22 @@ test_that("synchronous echoed slash commands capture only real client state", {
   "
   )
   submit <- function(text) {
-    app$run_js(sprintf(
-      "window.actions = []; const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, %s);",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
-    browser <- app$get_chromote_session()
-    for (event in c("keyDown", "keyUp")) {
-      browser$Input$dispatchKeyEvent(
-        type = event,
-        code = "Enter",
-        key = "Enter",
-        windowsVirtualKeyCode = 13
-      )
-    }
-    app$wait_for_js(
+    pz_evaluate(app, "window.actions = []")
+    history_pz_enter(app, text)
+    pz_wait_for_js(
+      app,
       "actions.some(a => a.type === 'input_received' && a.id === lastId)"
     )
-    app$wait_for_idle()
+    pz_wait_for_shiny_idle(app)
     expect_identical(
-      app$get_js(
+      pz_evaluate(
+        app,
         "actions.filter(a => a.type === 'input_received' || a.type === 'input_rejected')"
       ),
-      list(list(type = "input_received", id = app$get_js("lastId")))
+      list(list(
+        type = "input_received",
+        id = pz_evaluate(app, "lastId")
+      ))
     )
   }
   read_record <- function() {
@@ -511,7 +590,8 @@ test_that("synchronous echoed slash commands capture only real client state", {
     )
   }
   metadata_keys <- function() {
-    unlist(app$get_js(
+    unlist(pz_evaluate(
+      app,
       "Object.keys(actions.filter(a => a.type === 'update_exchange_metadata').at(-1).data)"
     ))
   }
@@ -519,7 +599,7 @@ test_that("synchronous echoed slash commands capture only real client state", {
     parsed <- hist_v2_record_from_list(record)
     expect_equal(
       lapply(hist_v2_resolve_turns(parsed, id), ellmer_record_from_json),
-      app$get_value(export = "turns")
+      pz_get_shiny_value(app, export = "turns")
     )
     expect_identical(hist_v2_resolve_system_prompt(parsed, id), prompt)
     expect_identical(record$nodes[[id]]$status, "ok")
@@ -527,7 +607,8 @@ test_that("synchronous echoed slash commands capture only real client state", {
   }
 
   submit("/plain display")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === 'Display only'"
   )
   plain <- read_record()
@@ -537,17 +618,18 @@ test_that("synchronous echoed slash commands capture only real client state", {
     c("/plain display", "Display only")
   )
   expect_equal(plain$response_count, 1)
-  expect_length(app$get_value(export = "turns"), 1L)
-  expect_equal(app$get_value(export = "provider_calls"), 0)
+  expect_length(pz_get_shiny_value(app, export = "turns"), 1L)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 0)
 
   submit("after plain")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === 'echo: after plain'"
   )
-  app$wait_for_idle()
-  expect_equal(app$get_value(export = "provider_calls"), 1)
+  pz_wait_for_shiny_idle(app)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 1)
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Prompt from plain command.",
       context = list("seed context"),
@@ -562,18 +644,22 @@ test_that("synchronous echoed slash commands capture only real client state", {
   expect_frame(quiet, "n_0003", "Prompt from plain command.")
   expect_identical(message_text(quiet, "n_0003"), "/quiet context")
   expect_equal(quiet$response_count, 3)
-  expect_length(app$get_value(export = "turns"), 1L)
-  expect_equal(app$get_value(export = "provider_calls"), 1)
-  expect_false(app$get_js("actions.some(a => a.type.startsWith('chunk'))"))
+  expect_length(pz_get_shiny_value(app, export = "turns"), 1L)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 1)
+  expect_false(pz_evaluate(
+    app,
+    "actions.some(a => a.type.startsWith('chunk'))"
+  ))
 
   submit("follow-up")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText === 'echo: follow-up'"
   )
-  app$wait_for_idle()
-  expect_equal(app$get_value(export = "provider_calls"), 2)
+  pz_wait_for_shiny_idle(app)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 2)
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Prompt from plain command.",
       context = list("quiet context"),
@@ -601,19 +687,22 @@ test_that("synchronous echoed slash commands capture only real client state", {
   )
   expect_identical(message_text(broken, "n_0005"), "/broken now")
   expect_identical(metadata_keys(), c("0", "2", "4", "5", "7"))
-  expect_true(app$get_js(
+  expect_true(pz_evaluate(
+    app,
     "actions.filter(a => a.type === 'update_exchange_metadata').at(-1).data[7].status === 'error'"
   ))
   expect_identical(
-    app$get_js("document.querySelector('#chat [role=log]').children.length"),
+    pz_evaluate(
+      app,
+      "document.querySelector('#chat [role=log]').children.length"
+    ),
     8L
   )
   expect_equal(broken$response_count, 5)
-  expect_equal(app$get_value(export = "provider_calls"), 2)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 2)
 })
 
 test_that("the native owner allows a greeting only with empty boot context", {
-  skip_if_shinytest2_unavailable()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = withr::local_tempdir(),
     SHINYCHAT_HISTORY_SEED = "no",
@@ -623,19 +712,27 @@ test_that("the native owner allows a greeting only with empty boot context", {
     ))
   )
   app_dir <- test_path("apps/history-v2-admission")
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(app_dir)
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat').innerText.includes('Welcome to the test chat')"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('chat_greeting_requested', Date.now(), {priority: 'event'})"
   )
-  app$wait_for_idle()
-  expect_equal(app$get_value(export = "greeting_calls"), 1L)
-  expect_equal(app$get_value(export = "provider_calls"), 0L)
+  pz_wait_for_shiny_idle(app)
   expect_equal(
-    app$get_js(
+    pz_get_shiny_value(app, export = "greeting_calls"),
+    1L
+  )
+  expect_equal(
+    pz_get_shiny_value(app, export = "provider_calls"),
+    0L
+  )
+  expect_equal(
+    pz_evaluate(
+      app,
       "document.querySelector('#chat').innerText.split('Welcome to the test chat').length"
     ),
     2
@@ -643,12 +740,11 @@ test_that("the native owner allows a greeting only with empty boot context", {
 })
 
 test_that("a restored record without model turns does not greet over its transcript", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
     SHINYCHAT_HISTORY_SEED = "no",
-    # A fresh AppDriver reopens the stored conversation through the public
+    # A fresh page reopens the stored conversation through the public
     # url restore (?shinychat_conversation_id), not a boot-time restore_id.
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
@@ -656,32 +752,22 @@ test_that("a restored record without model turns does not greet over its transcr
     ))
   )
   app_dir <- test_path("apps/history-v2-admission")
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(app_dir)
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
   box <- "document.querySelector('#chat [role=\"textbox\"]')"
   log <- "document.querySelector('#chat [role=\"log\"]')"
-  app$run_js(sprintf(
-    "const box = %s; box.focus(); document.execCommand('insertText', false, '/plain display');",
-    box
-  ))
-  browser <- app$get_chromote_session()
-  for (event in c("keyDown", "keyUp")) {
-    browser$Input$dispatchKeyEvent(
-      type = event,
-      code = "Enter",
-      key = "Enter",
-      windowsVirtualKeyCode = 13,
-      nativeVirtualKeyCode = 13
+  history_pz_enter(app, "/plain display")
+  pz_wait_for_js(
+    app,
+    paste0(
+      log,
+      "?.lastElementChild?.innerText === 'Display only'"
     )
-  }
-  app$wait_for_js(paste0(
-    log,
-    "?.lastElementChild?.innerText === 'Display only'"
-  ))
-  app$wait_for_idle()
+  )
+  pz_wait_for_shiny_idle(app)
   files <- list.files(
     history_dir,
     "^record\\.json$",
@@ -695,36 +781,47 @@ test_that("a restored record without model turns does not greet over its transcr
   ))
   expect_identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
   expect_length(hist_v2_resolve_turns(record), 0L)
-  expect_equal(app$get_value(export = "provider_calls"), 0)
+  expect_equal(pz_get_shiny_value(app, export = "provider_calls"), 0)
 
   withr::local_envvar(SHINYCHAT_TEST_GREETING = "Unexpected greeting")
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
+  fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(fresh, record@id)
-  fresh$wait_for_js(paste0(
-    log,
-    "?.lastElementChild?.innerText === 'Display only'"
-  ))
-  expect_identical(
-    unlist(fresh$get_js(paste0(
-      "Array.from(",
+  fresh <- history_pz_open_conversation(fresh, record@id)
+  pz_wait_for_js(
+    fresh,
+    paste0(
       log,
-      ".children, el => el.innerText)"
-    ))),
+      "?.lastElementChild?.innerText === 'Display only'"
+    )
+  )
+  expect_identical(
+    unlist(pz_evaluate(
+      fresh,
+      paste0(
+        "Array.from(",
+        log,
+        ".children, el => el.innerText)"
+      )
+    )),
     c("/plain display", "Display only")
   )
   request_greeting(fresh)
-  expect_equal(fresh$get_value(export = "greeting_calls"), 0)
-  expect_equal(fresh$get_value(export = "provider_calls"), 0)
-  expect_false(fresh$get_js(
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "greeting_calls"),
+    0
+  )
+  expect_equal(
+    pz_get_shiny_value(fresh, export = "provider_calls"),
+    0
+  )
+  expect_false(pz_evaluate(
+    fresh,
     "document.querySelector('#chat').innerText.includes('Unexpected greeting')"
   ))
 })
 
 test_that("client replacement retains ownership through a held terminal", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -733,13 +830,15 @@ test_that("client replacement retains ownership through a held terminal", {
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
   submit <- function(text) {
-    app$run_js(sprintf(
-      "Shiny.setInputValue('draft', {value: %s, submit: true}, {priority: 'event'})",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
+    pz_evaluate(
+      app,
+      sprintf(
+        "Shiny.setInputValue('draft', {value: %s, submit: true}, {priority: 'event'})",
+        jsonlite::toJSON(text, auto_unbox = TRUE)
+      )
+    )
   }
   record <- function() {
     files <- list.files(
@@ -751,21 +850,31 @@ test_that("client replacement retains ownership through a held terminal", {
     expect_length(files, 1L)
     jsonlite::fromJSON(files[[1]], simplifyVector = FALSE)
   }
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
   submit("old input")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('echo: old input')"
   )
   expect_identical(record()$nodes$n_0001$checkpoint, "candidate")
-  app$run_js("Shiny.setInputValue('swap_client', {sync: true})")
-  app$wait_for_idle()
-  expect_false(app$get_value(export = "replacement_active"))
-  app$run_js("Shiny.setInputValue('release_terminal', {text: ''})")
-  app$wait_for_idle()
-  expect_true(app$get_value(export = "replacement_active"))
-  expect_true(app$get_value(export = "same_owner"))
-  expect_true(app$get_value(export = "same_end_callbacks"))
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('swap_client', {sync: true})"
+  )
+  pz_wait_for_shiny_idle(app)
+  expect_false(pz_get_shiny_value(
+    app,
+    export = "replacement_active"
+  ))
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('release_terminal', {text: ''})"
+  )
+  pz_wait_for_shiny_idle(app)
+  expect_true(pz_get_shiny_value(app, export = "replacement_active"))
+  expect_true(pz_get_shiny_value(app, export = "same_owner"))
+  expect_true(pz_get_shiny_value(app, export = "same_end_callbacks"))
   first <- wait_for_valid_history(record, "n_0001")$nodes$n_0001
   expect_identical(first$checkpoint, "valid")
   expect_identical(
@@ -773,12 +882,13 @@ test_that("client replacement retains ownership through a held terminal", {
     "replacement"
   )
   submit("new input")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('replacement: new input')"
   )
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Be terse.",
       context = list("old input", "echo: old input"),
@@ -786,20 +896,27 @@ test_that("client replacement retains ownership through a held terminal", {
     )
   )
   expect_equal(record()$response_count, 2)
-  app$run_js("Shiny.setInputValue('swap_client', {sync: false})")
-  app$wait_for_idle()
-  expect_true(app$get_value(export = "same_owner"))
-  expect_true(app$get_value(export = "same_end_callbacks"))
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('swap_client', {sync: false})"
+  )
+  pz_wait_for_shiny_idle(app)
+  expect_true(pz_get_shiny_value(app, export = "same_owner"))
+  expect_true(pz_get_shiny_value(app, export = "same_end_callbacks"))
   submit("idle swap input")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('replacement: idle swap input')"
   )
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   expect_equal(
-    app$get_value(export = "provider_input")$prompt,
+    pz_get_shiny_value(app, export = "provider_input")$prompt,
     "Replacement prompt"
   )
-  expect_length(app$get_value(export = "provider_input")$context, 0)
+  expect_length(
+    pz_get_shiny_value(app, export = "provider_input")$context,
+    0
+  )
   saved <- record()
   expect_equal(saved$response_count, 3)
   expect_identical(
@@ -828,12 +945,13 @@ test_that("client replacement retains ownership through a held terminal", {
     fixed = TRUE
   )
   submit("after snapshot")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('replacement: after snapshot')"
   )
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   expect_equal(
-    app$get_value(export = "provider_input")$context,
+    pz_get_shiny_value(app, export = "provider_input")$context,
     list(
       "idle swap input",
       "replacement: idle swap input"
@@ -850,7 +968,6 @@ for (prompt_edit in c("Disconnect prompt", "", "failed save")) {
       dQuote(prompt_edit)
     ),
     {
-      skip_if_shinytest2_unavailable()
       history_dir <- withr::local_tempdir()
       events <- tempfile()
       withr::defer(unlink(events))
@@ -863,26 +980,31 @@ for (prompt_edit in c("Disconnect prompt", "", "failed save")) {
           "helper-deterministic-chat.R"
         ))
       )
-      app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-      withr::defer(app$stop())
-      app$run_js(
+      app <- history_pz_open(test_path("apps/history-v2-admission"))
+      pz_evaluate(
+        app,
         "Shiny.setInputValue('draft', {value: 'save me', submit: true})"
       )
-      app$wait_for_js(
+      pz_wait_for_js(
+        app,
         "document.querySelector('#chat [role=log]').innerText.includes('echo: save me')"
       )
-      app$wait_for_idle()
+      pz_wait_for_shiny_idle(app)
       expect_identical(
         readLines(events),
         c("boot", "ready", "terminal-save", "provider", "terminal-save")
       )
-      app$run_js(sprintf(
-        "Shiny.setInputValue('change_prompt', %s)",
-        jsonlite::toJSON(prompt_edit, auto_unbox = TRUE)
-      ))
-      app$wait_for_idle()
-      app$get_chromote_session()$Page$reload()
-      app$wait_for_js(
+      pz_evaluate(
+        app,
+        sprintf(
+          "Shiny.setInputValue('change_prompt', %s)",
+          jsonlite::toJSON(prompt_edit, auto_unbox = TRUE)
+        )
+      )
+      pz_wait_for_shiny_idle(app)
+      app <- pz_nav_reload(app, wait = "load")
+      pz_wait_for_js(
+        app,
         "document.querySelector('#chat [role=log]')?.innerText.includes('echo: save me')"
       )
       expect_identical(
@@ -918,14 +1040,18 @@ for (prompt_edit in c("Disconnect prompt", "", "failed save")) {
         '"marker":"terminal"',
         fixed = TRUE
       )
-      app$wait_for_js(sprintf(
-        "document.querySelector('#restored_marker')?.textContent.includes(%s)",
-        jsonlite::toJSON(prompt, auto_unbox = TRUE)
-      ))
+      pz_wait_for_js(
+        app,
+        sprintf(
+          "document.querySelector('#restored_marker')?.textContent.includes(%s)",
+          jsonlite::toJSON(prompt, auto_unbox = TRUE)
+        )
+      )
       # Closing the fresh, unchanged session must not rewrite its record.
       saved_bytes <- readLines(files[[1]])
-      app$get_chromote_session()$Page$reload()
-      app$wait_for_js(
+      app <- pz_nav_reload(app, wait = "load")
+      pz_wait_for_js(
+        app,
         "document.querySelector('#chat [role=log]')?.innerText.includes('echo: save me')"
       )
       expect_identical(
@@ -939,7 +1065,6 @@ for (prompt_edit in c("Disconnect prompt", "", "failed save")) {
 }
 
 test_that("a raw early packet rides the first history_update and is accepted once", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   events <- tempfile()
   withr::defer(unlink(events))
@@ -951,19 +1076,19 @@ test_that("a raw early packet rides the first history_update and is accepted onc
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  browser <- app$get_chromote_session()
-  app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
-  browser$Page$reload()
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_evaluate(app, "sessionStorage.setItem('sendEarly', 'yes')")
+  app <- pz_nav_reload(app, wait = "load")
+  pz_wait_for_js(
+    app,
     "window.Shiny?.shinyapp?.isConnected() && window.earlySent === true && document.querySelector('#restored_marker')?.classList.contains('shiny-bound-output')"
   )
-  expect_true(app$get_js("window.earlySent"))
+  expect_true(pz_evaluate(app, "window.earlySent"))
   # The release gate held the packet until the connect-time decision, so
   # Shiny can process it without special ordering. Wait for its terminal
   # flush before issuing the independent ordinary input.
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#stream_probe')?.textContent === '1 idle'"
   )
   expect_identical(
@@ -971,19 +1096,23 @@ test_that("a raw early packet rides the first history_update and is accepted onc
     c("boot", "ready", "cleaned", "boot")
   )
   expect_equal(
-    app$get_js(
+    pz_evaluate(
+      app,
       "earlyActions.filter(a => a.type === 'input_received' && a.id === 'early-once').length"
     ),
     1
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('chat_user_input:shinychat.userInput', {text: 'ordinary input', client_message_id: 'fresh-once'}, {priority: 'event'})"
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#stream_probe')?.textContent === '2 idle'"
   )
   expect_equal(
-    app$get_js(
+    pz_evaluate(
+      app,
       "earlyActions.filter(a => a.type === 'input_received' && a.id === 'fresh-once').length"
     ),
     1
@@ -1009,7 +1138,6 @@ test_that("a raw early packet rides the first history_update and is accepted onc
 })
 
 test_that("disconnect neither promotes a pending node nor makes it writable", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   events <- tempfile()
   withr::defer(unlink(events))
@@ -1027,14 +1155,15 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
-  app$run_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('draft', {value: 'unfinished', submit: true})"
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.innerText.includes('echo: unfinished')"
   )
   files <- list.files(
@@ -1047,33 +1176,43 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
   pending <- readLines(files[[1]])
   pending_record <- jsonlite::fromJSON(pending)
   expect_identical(pending_record$nodes$n_0001$checkpoint, "candidate")
-  app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
+  pz_evaluate(app, "sessionStorage.setItem('sendEarly', 'yes')")
   # The reload reaches the pending record through the public url restore
   # rather than browser-mode localStorage. The query param is set without
   # a navigation (history.replaceState) and the reload both opens it as a
   # new session and closes the old one, whose cleanup this test asserts:
   # a JS-initiated navigation would keep the old websocket alive and its
   # session-end callbacks would never run (verified empirically).
-  app$run_js(sprintf(
-    "window.history.replaceState(null, '', '?shinychat_conversation_id=%s')",
-    pending_record$id
-  ))
-  app$get_chromote_session()$Page$reload()
-  app$wait_for_js(
+  pz_evaluate(
+    app,
+    sprintf(
+      "window.history.replaceState(null, '', '?shinychat_conversation_id=%s')",
+      pending_record$id
+    )
+  )
+  app <- pz_nav_reload(app, wait = "load")
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  app$wait_for_js("window.earlySent === true")
-  app$wait_for_js(
+  pz_wait_for_js(app, "window.earlySent === true")
+  pz_wait_for_js(
+    app,
     "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
   )
-  expect_null(app$get_js(
+  expect_null(pz_evaluate(
+    app,
     "document.querySelector('#shiny-disconnected-overlay')"
   ))
   expect_equal(
-    app$get_js("earlyActions.filter(a => a.type === 'input_received').length"),
+    pz_evaluate(
+      app,
+      "earlyActions.filter(a => a.type === 'input_received').length"
+    ),
     0
   )
-  expect_true(app$get_js(
+  expect_true(pz_evaluate(
+    app,
     "earlyActions.some(a => a.type === 'history_update' && a.active_read_only === true && a.active_read_only_reason === 'interrupted')"
   ))
   expect_identical(
@@ -1092,23 +1231,24 @@ test_that("disconnect neither promotes a pending node nor makes it writable", {
   expect_identical(readLines(files[[1]]), pending)
   expect_false(any(grepl(
     "Cannot restore a conversation",
-    app$get_logs()$message,
+    history_pz_logs(app),
     fixed = TRUE
   )))
   # The unfinished exchange is not shown, and the late old tail never arrives.
-  expect_false(app$get_js(
+  expect_false(pz_evaluate(
+    app,
     "document.querySelector('#chat')?.innerText.includes('unfinished') ?? false"
   ))
-  expect_false(app$get_js(
+  expect_false(pz_evaluate(
+    app,
     "document.querySelector('#chat')?.innerText.includes('late old tail') ?? false"
   ))
   # The viewer's own disconnect does not write either.
-  app$stop()
+  pz_close(app)
   expect_identical(readLines(files[[1]]), pending)
 })
 
 test_that("a browser-mode reload during the first response reopens the pending conversation", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   events <- tempfile()
   withr::defer(unlink(events))
@@ -1126,14 +1266,15 @@ test_that("a browser-mode reload during the first response reopens the pending c
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
-  app$run_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('draft', {value: 'unfinished', submit: true})"
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.innerText.includes('echo: unfinished')"
   )
   files <- list.files(
@@ -1149,26 +1290,36 @@ test_that("a browser-mode reload during the first response reopens the pending c
   # The admission-time announcement is what names the pending
   # conversation in localStorage, before the held response settles.
   expect_identical(
-    app$get_js("localStorage.getItem('shinychat-current:chat')"),
+    pz_evaluate(
+      app,
+      "localStorage.getItem('shinychat-current:chat')"
+    ),
     pending_record$id
   )
-  app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
-  app$get_chromote_session()$Page$reload()
-  app$wait_for_js(
+  pz_evaluate(app, "sessionStorage.setItem('sendEarly', 'yes')")
+  app <- pz_nav_reload(app, wait = "load")
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  app$wait_for_js("window.earlySent === true")
-  app$wait_for_js(
+  pz_wait_for_js(app, "window.earlySent === true")
+  pz_wait_for_js(
+    app,
     "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
   )
-  expect_null(app$get_js(
+  expect_null(pz_evaluate(
+    app,
     "document.querySelector('#shiny-disconnected-overlay')"
   ))
   expect_equal(
-    app$get_js("earlyActions.filter(a => a.type === 'input_received').length"),
+    pz_evaluate(
+      app,
+      "earlyActions.filter(a => a.type === 'input_received').length"
+    ),
     0
   )
-  expect_true(app$get_js(
+  expect_true(pz_evaluate(
+    app,
     "earlyActions.some(a => a.type === 'history_update' && a.active_read_only === true && a.active_read_only_reason === 'interrupted')"
   ))
   expect_identical(
@@ -1187,23 +1338,24 @@ test_that("a browser-mode reload during the first response reopens the pending c
   expect_identical(readLines(files[[1]]), pending)
   expect_false(any(grepl(
     "Cannot restore a conversation",
-    app$get_logs()$message,
+    history_pz_logs(app),
     fixed = TRUE
   )))
   # The unfinished exchange is not shown, and the late old tail never arrives.
-  expect_false(app$get_js(
+  expect_false(pz_evaluate(
+    app,
     "document.querySelector('#chat')?.innerText.includes('unfinished') ?? false"
   ))
-  expect_false(app$get_js(
+  expect_false(pz_evaluate(
+    app,
     "document.querySelector('#chat')?.innerText.includes('late old tail') ?? false"
   ))
   # The viewer's own disconnect does not write either.
-  app$stop()
+  pz_close(app)
   expect_identical(readLines(files[[1]]), pending)
 })
 
 test_that("disconnect after an unsynced swap preserves the restorable model", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   events <- tempfile()
   withr::defer(unlink(events))
@@ -1215,13 +1367,16 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$run_js("Shiny.setInputValue('draft', {value: 'original', submit: true})")
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('draft', {value: 'original', submit: true})"
+  )
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('echo: original')"
   )
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   files <- list.files(
     history_dir,
     "^record\\.json$",
@@ -1230,12 +1385,16 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
   )
   expect_length(files, 1L)
   saved <- readLines(files[[1]])
-  app$run_js("Shiny.setInputValue('swap_client', {sync: false, seed: true})")
-  app$wait_for_idle()
-  expect_true(app$get_value(export = "replacement_active"))
-  expect_true(app$get_value(export = "same_owner"))
-  app$get_chromote_session()$Page$reload()
-  app$wait_for_js(
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('swap_client', {sync: false, seed: true})"
+  )
+  pz_wait_for_shiny_idle(app)
+  expect_true(pz_get_shiny_value(app, export = "replacement_active"))
+  expect_true(pz_get_shiny_value(app, export = "same_owner"))
+  app <- pz_nav_reload(app, wait = "load")
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.innerText.includes('echo: original')"
   )
   expect_identical(tail(readLines(events), 3L), c("cleaned", "boot", "ready"))
@@ -1252,16 +1411,24 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
     }),
     list("original", "echo: original")
   )
-  app$run_js("Shiny.setInputValue('draft', {value: 'next', submit: true})")
-  app$wait_for_js(
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('draft', {value: 'next', submit: true})"
+  )
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('echo: next')"
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#stream_probe')?.textContent === '1 idle'"
   )
   expect_equal(
     jsonlite::fromJSON(
-      app$get_js("document.querySelector('#provider_probe').textContent"),
+      pz_evaluate(
+        app,
+        "document.querySelector('#provider_probe').textContent"
+      ),
       simplifyVector = FALSE
     ),
     list(
@@ -1273,7 +1440,6 @@ test_that("disconnect after an unsynced swap preserves the restorable model", {
 })
 
 exercise_claimed_slash_swap <- function(mode) {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -1294,57 +1460,59 @@ exercise_claimed_slash_swap <- function(mode) {
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
   submit <- function(text) {
-    app$run_js(sprintf(
-      "Shiny.setInputValue('draft', {value: %s, submit: true}, {priority: 'event'})",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
+    pz_evaluate(
+      app,
+      sprintf(
+        "Shiny.setInputValue('draft', {value: %s, submit: true}, {priority: 'event'})",
+        jsonlite::toJSON(text, auto_unbox = TRUE)
+      )
+    )
   }
-  app$run_js(
+  pz_evaluate(
+    app,
     "window.slashActions = []; $(document).on('shiny:message', ({message}) => {
     const action = message.custom?.shinyChatMessage?.action;
     if (action) slashActions.push(action.type);
   });"
   )
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
-  app$run_js(
-    "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, '/echo held');"
-  )
-  browser <- app$get_chromote_session()
-  for (event in c("keyDown", "keyUp")) {
-    browser$Input$dispatchKeyEvent(
-      type = event,
-      code = "Enter",
-      key = "Enter",
-      windowsVirtualKeyCode = 13
-    )
-  }
-  app$wait_for_js(
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
+  history_pz_enter(app, "/echo held")
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('echo: /echo held')"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('swap_client', {sync: false}, {priority: 'event'})"
   )
-  app$wait_for_idle()
-  expect_false(app$get_value(export = "replacement_active"))
+  pz_wait_for_shiny_idle(app)
+  expect_false(pz_get_shiny_value(
+    app,
+    export = "replacement_active"
+  ))
   if (mode != "unsynced") {
-    app$run_js(
+    pz_evaluate(
+      app,
       "Shiny.setInputValue('swap_client', {sync: true, seed: true}, {priority: 'event'})"
     )
-    app$wait_for_idle()
+    pz_wait_for_shiny_idle(app)
   }
-  expect_false(app$get_value(export = "replacement_active"))
+  expect_false(pz_get_shiny_value(
+    app,
+    export = "replacement_active"
+  ))
   expect_identical(
-    app$get_value(export = "replacement_prompt"),
+    pz_get_shiny_value(app, export = "replacement_prompt"),
     "Replacement prompt"
   )
-  expect_length(app$get_value(export = "live_turns"), 1L)
+  expect_length(pz_get_shiny_value(app, export = "live_turns"), 1L)
   file <- list.files(
     history_dir,
     "^record\\.json$",
@@ -1362,13 +1530,13 @@ exercise_claimed_slash_swap <- function(mode) {
     # stays removed and the rejection trace it shared the branch with
     # runs on.
     expect_identical(
-      app$get_value(export = "terminal_trace"),
+      pz_get_shiny_value(app, export = "terminal_trace"),
       list("pending candidate original")
     )
   }
   if (mode == "teardown") {
     bytes <- readLines(file)
-    app$run_js("sessionStorage.setItem('sendEarly', 'yes')")
+    pz_evaluate(app, "sessionStorage.setItem('sendEarly', 'yes')")
     # Mechanism change: the reload reaches the unfinished record through
     # the public url restore instead of browser-mode localStorage (the
     # pending slash exchange has not told the client the active id, so
@@ -1378,16 +1546,21 @@ exercise_claimed_slash_swap <- function(mode) {
     # cleanup this branch asserts: a JS-initiated navigation would keep
     # the old websocket alive and its session-end callbacks would never
     # run (verified empirically).
-    app$run_js(sprintf(
-      "window.history.replaceState(null, '', '?shinychat_conversation_id=%s')",
-      before$id
-    ))
-    browser$Page$reload()
-    app$wait_for_js(
+    pz_evaluate(
+      app,
+      sprintf(
+        "window.history.replaceState(null, '', '?shinychat_conversation_id=%s')",
+        before$id
+      )
+    )
+    app <- pz_nav_reload(app, wait = "load")
+    pz_wait_for_js(
+      app,
       "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
     )
-    app$wait_for_js("window.earlySent === true")
-    app$wait_for_js(
+    pz_wait_for_js(app, "window.earlySent === true")
+    pz_wait_for_js(
+      app,
       "earlyActions.some(a => a.type === 'input_rejected' && a.id === 'early-once')"
     )
     expect_identical(readLines(file), bytes)
@@ -1405,16 +1578,21 @@ exercise_claimed_slash_swap <- function(mode) {
       )
     )
     expect_length(
-      app$get_js("earlyActions.filter(a => a.type === 'input_received')"),
+      pz_evaluate(
+        app,
+        "earlyActions.filter(a => a.type === 'input_received')"
+      ),
       0L
     )
-    expect_false(app$get_js(
+    expect_false(pz_evaluate(
+      app,
       "document.querySelector('#chat')?.innerText.includes('late old tail') ?? false"
     ))
     return(invisible())
   }
   if (mode == "stop") {
-    app$run_js(
+    pz_evaluate(
+      app,
       "window.afterStop = []; window.afterStopMetadata = [];
        $(document).on('shiny:message', ({message}) => {
          const action = message.custom?.shinyChatMessage?.action;
@@ -1422,35 +1600,43 @@ exercise_claimed_slash_swap <- function(mode) {
          if (action?.type === 'update_exchange_metadata') afterStopMetadata.push(action);
        });"
     )
-    stop <- "document.querySelector('#chat button[aria-label=\"Stop generating\"]')"
-    app$wait_for_js(paste0("Boolean(", stop, ")"))
-    app$run_js(paste0(stop, ".click()"))
-    app$wait_for_js("afterStop.includes('chunk_end')")
-    app$wait_for_idle()
+    pz_act_click(
+      app,
+      '#chat button[aria-label="Stop generating"]'
+    )
+    pz_wait_for_js(app, "afterStop.includes('chunk_end')")
+    pz_wait_for_shiny_idle(app)
     # Stop settles the exchange as cancelled without a model snapshot.
     stopped <- jsonlite::fromJSON(file, simplifyVector = FALSE)
     expect_identical(stopped$nodes$n_0001$status, "cancelled")
     expect_identical(stopped$nodes$n_0001$checkpoint, "invalid")
     expect_identical(stopped$nodes$n_0001$state, before$nodes$n_0001$state)
-    app$run_js(
+    pz_evaluate(
+      app,
       "window.afterStop = []; window.afterStopMetadata = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
     )
-    app$wait_for_idle()
-    expect_false(app$get_value(export = "replacement_active"))
+    pz_wait_for_shiny_idle(app)
+    expect_false(pz_get_shiny_value(
+      app,
+      export = "replacement_active"
+    ))
     expect_identical(
-      app$get_value(export = "replacement_prompt"),
+      pz_get_shiny_value(app, export = "replacement_prompt"),
       "Replacement prompt"
     )
     # The late producer publishes nothing. Drain only republishes the
     # transition state of the cancelled exchange.
-    expect_false(app$get_js(
+    expect_false(pz_evaluate(
+      app,
       "afterStop.some(type => type.startsWith('chunk'))"
     ))
-    expect_true(app$get_js(
+    expect_true(pz_evaluate(
+      app,
       "afterStop.includes('update_exchange_metadata') && afterStop.includes('history_update')"
     ))
     expect_identical(
-      app$get_js(
+      pz_evaluate(
+        app,
         "Object.values(afterStopMetadata.at(-1)?.data ?? {}).map(e => e.status)"
       ),
       list("cancelled")
@@ -1459,16 +1645,18 @@ exercise_claimed_slash_swap <- function(mode) {
     return(invisible())
   }
   if (mode == "reject") {
-    app$run_js("Shiny.setInputValue('reject_terminal', true)")
-    app$wait_for_idle()
-    app$wait_for_js("slashActions.includes('chunk_end')")
+    pz_evaluate(app, "Shiny.setInputValue('reject_terminal', true)")
+    pz_wait_for_shiny_idle(app)
+    pz_wait_for_js(app, "slashActions.includes('chunk_end')")
     expect_identical(
-      app$get_js(
+      pz_evaluate(
+        app,
         "slashActions.filter(a => ['input_received', 'input_rejected', 'chunk_end'].includes(a))"
       ),
       list("input_received", "chunk_end")
     )
-    display <- app$get_js(
+    display <- pz_evaluate(
+      app,
       "document.querySelector('#chat [role=log]').innerText"
     )
     # The failure is the exchange's error footer plus a notification, not an
@@ -1480,7 +1668,8 @@ exercise_claimed_slash_swap <- function(mode) {
     )
     expect_no_match(display, "An error occurred", fixed = TRUE)
     expect_no_match(display, "private provider failure", fixed = TRUE)
-    app$wait_for_js(
+    pz_wait_for_js(
+      app,
       "document.querySelector('#shiny-notification-panel .shiny-notification-error') !== null"
     )
     # A rejected stream is an accepted exchange: it takes the terminal
@@ -1491,7 +1680,7 @@ exercise_claimed_slash_swap <- function(mode) {
       "n_0001"
     )
     expect_identical(
-      app$get_value(export = "terminal_trace"),
+      pz_get_shiny_value(app, export = "terminal_trace"),
       list(
         "pending candidate original",
         "error candidate original",
@@ -1506,14 +1695,20 @@ exercise_claimed_slash_swap <- function(mode) {
       terminal$nodes$n_0001$error$message,
       "The response stream could not be completed."
     )
-    expect_true(app$get_value(export = "same_owner"))
-    expect_true(app$get_value(export = "replacement_active"))
+    expect_true(pz_get_shiny_value(app, export = "same_owner"))
+    expect_true(pz_get_shiny_value(
+      app,
+      export = "replacement_active"
+    ))
     return(invisible())
   }
-  app$run_js("Shiny.setInputValue('release_terminal', {text: ''})")
-  app$wait_for_idle()
-  expect_true(app$get_value(export = "replacement_active"))
-  expect_true(app$get_value(export = "same_owner"))
+  pz_evaluate(
+    app,
+    "Shiny.setInputValue('release_terminal', {text: ''})"
+  )
+  pz_wait_for_shiny_idle(app)
+  expect_true(pz_get_shiny_value(app, export = "replacement_active"))
+  expect_true(pz_get_shiny_value(app, export = "same_owner"))
   terminal <- wait_for_valid_history(
     function() jsonlite::fromJSON(file, simplifyVector = FALSE),
     "n_0001"
@@ -1529,11 +1724,12 @@ exercise_claimed_slash_swap <- function(mode) {
     3L
   )
   submit("after held slash")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]').innerText.includes('replacement: after held slash')"
   )
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = if (mode == "unsynced") "Replacement prompt" else "Be terse.",
       context = if (mode == "unsynced") {
@@ -1569,7 +1765,6 @@ test_that("teardown revokes a claimed slash and its pending client swap", {
 })
 
 test_that("idle slash can swap immediately and capture display with the live client", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -1581,12 +1776,13 @@ test_that("idle slash can swap immediately and capture display with the live cli
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', event => {
@@ -1603,31 +1799,25 @@ test_that("idle slash can swap immediately and capture display with the live cli
   "
   )
   enter <- function(text) {
-    app$run_js(sprintf(
-      "window.actions = []; const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, %s);",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
-    browser <- app$get_chromote_session()
-    for (event in c("keyDown", "keyUp")) {
-      browser$Input$dispatchKeyEvent(
-        type = event,
-        code = "Enter",
-        key = "Enter",
-        windowsVirtualKeyCode = 13
-      )
-    }
+    pz_evaluate(app, "window.actions = []")
+    history_pz_enter(app, text)
   }
   submit <- function(text) {
     enter(text)
-    app$wait_for_js(
+    pz_wait_for_js(
+      app,
       "actions.some(a => a.type === 'input_received' && a.id === lastId)"
     )
-    app$wait_for_idle()
+    pz_wait_for_shiny_idle(app)
     expect_identical(
-      app$get_js(
+      pz_evaluate(
+        app,
         "actions.filter(a => a.type === 'input_received' || a.type === 'input_rejected')"
       ),
-      list(list(type = "input_received", id = app$get_js("lastId")))
+      list(list(
+        type = "input_received",
+        id = pz_evaluate(app, "lastId")
+      ))
     )
   }
   read_record <- function() {
@@ -1651,7 +1841,8 @@ test_that("idle slash can swap immediately and capture display with the live cli
     )
   }
   metadata_keys <- function() {
-    unlist(app$get_js(
+    unlist(pz_evaluate(
+      app,
       "Object.keys(actions.filter(a => a.type === 'update_exchange_metadata').at(-1).data)"
     ))
   }
@@ -1659,7 +1850,7 @@ test_that("idle slash can swap immediately and capture display with the live cli
     parsed <- hist_v2_record_from_list(record)
     expect_equal(
       lapply(hist_v2_resolve_turns(parsed, id), ellmer_record_from_json),
-      app$get_value(export = "turns")
+      pz_get_shiny_value(app, export = "turns")
     )
     expect_identical(hist_v2_resolve_system_prompt(parsed, id), prompt)
     expect_identical(record$nodes[[id]]$status, "ok")
@@ -1675,13 +1866,15 @@ test_that("idle slash can swap immediately and capture display with the live cli
   expect_identical(synced$nodes$n_0001$checkpoint, "valid")
   expect_identical(tail(metadata_keys(), 1), "0")
   expect_identical(
-    app$get_js(
+    pz_evaluate(
+      app,
       "document.querySelector('#chat [role=log]').lastElementChild.innerText"
     ),
     "Display after swap"
   )
   expect_equal(
-    app$get_js(
+    pz_evaluate(
+      app,
       "Array.from(document.querySelector('#chat [role=log]').children).filter(el => el.innerText === 'Display after swap').length"
     ),
     1L
@@ -1690,7 +1883,7 @@ test_that("idle slash can swap immediately and capture display with the live cli
   expect_equal(synced$response_count, 1)
   submit("after sync")
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Be terse.",
       context = list("seed context"),
@@ -1705,9 +1898,9 @@ test_that("idle slash can swap immediately and capture display with the live cli
   # state.
 
   submit("more original context")
-  expect_length(app$get_value(export = "live_turns"), 5L)
+  expect_length(pz_get_shiny_value(app, export = "live_turns"), 5L)
   expect_equal(
-    app$get_value(export = "provider_input")$context,
+    pz_get_shiny_value(app, export = "provider_input")$context,
     list("seed context", "after sync", "replacement: after sync")
   )
   expect_identical(tail(metadata_keys(), 1), "4")
@@ -1730,7 +1923,7 @@ test_that("idle slash can swap immediately and capture display with the live cli
 
   submit("after streamed swap")
   expect_equal(
-    app$get_value(export = "provider_input")$context,
+    pz_get_shiny_value(app, export = "provider_input")$context,
     list("unrelated context", "/swap stream", "replacement: /swap stream")
   )
 
@@ -1747,7 +1940,7 @@ test_that("idle slash can swap immediately and capture display with the live cli
   )
   submit("after quiet swap")
   expect_equal(
-    app$get_value(export = "provider_input"),
+    pz_get_shiny_value(app, export = "provider_input"),
     list(
       prompt = "Replacement prompt",
       context = list("unrelated context"),
@@ -1760,17 +1953,17 @@ test_that("idle slash can swap immediately and capture display with the live cli
   # the segments stay removed and the reload-restore tail keeps its
   # saved-record comparison.
   saved_record <- read_record()
-  restored <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(restored$stop())
+  restored <- history_pz_open(test_path("apps/history-v2-admission"))
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(restored, saved_record$id)
-  restored$wait_for_js(
+  restored <- history_pz_open_conversation(restored, saved_record$id)
+  pz_wait_for_js(
+    restored,
     "document.querySelector('#chat [role=log]')?.innerText.includes('replacement: after quiet swap')"
   )
   expect_identical(read_record(), saved_record)
   expect_equal(
-    restored$get_value(export = "live_turns"),
+    pz_get_shiny_value(restored, export = "live_turns"),
     lapply(
       hist_v2_resolve_turns(hist_v2_record_from_list(saved_record)),
       ellmer_record_from_json
@@ -1779,7 +1972,6 @@ test_that("idle slash can swap immediately and capture display with the live cli
 })
 
 test_that("a fresh browser session registers the HTML dependencies of replayed display", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -1788,24 +1980,13 @@ test_that("a fresh browser session registers the HTML dependencies of replayed d
     ))
   )
   app_dir <- test_path("apps/history-v2-html-deps")
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(
+  app <- history_pz_open(app_dir)
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
   submit <- function(text) {
-    app$run_js(sprintf(
-      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, %s);",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
-    for (event in c("keyDown", "keyUp")) {
-      app$get_chromote_session()$Input$dispatchKeyEvent(
-        type = event,
-        code = "Enter",
-        key = "Enter",
-        windowsVirtualKeyCode = 13
-      )
-    }
+    history_pz_enter(app, text)
   }
   files <- function() {
     list.files(
@@ -1836,27 +2017,33 @@ test_that("a fresh browser session registers the HTML dependencies of replayed d
   # Emitted model display: the stream's tool card arrives live with its icon's
   # dependency, and the stored message carries the same dependency.
   submit("go")
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.lastElementChild?.innerText.includes('tool answer')"
   )
   settled("n_0001")
-  expect_true(app$get_js("window.hdModelDep === true"))
+  expect_true(pz_evaluate(app, "window.hdModelDep === true"))
 
   # Slash display: the live append registers its dependency on arrival.
   submit("/widget now")
-  app$wait_for_js("window.hdSlashDep === true")
+  pz_wait_for_js(app, "window.hdSlashDep === true")
   record <- settled("n_0002")
   expect_length(files(), 1L)
 
   # Reload the page into the stored conversation: a new document and Shiny
   # session in the same server process (the dependencies' resource URLs are
   # registered once per process), which starts without either dependency.
-  open_conversation(app, record$id)
-  app$wait_for_js(
+  app <- history_pz_open_conversation(app, record$id)
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=log]')?.innerText.includes('tool answer')"
   )
-  app$wait_for_js("window.hdModelDep === true && window.hdSlashDep === true")
-  expect_true(app$get_js(
+  pz_wait_for_js(
+    app,
+    "window.hdModelDep === true && window.hdSlashDep === true"
+  )
+  expect_true(pz_evaluate(
+    app,
     "window.hdModelDep === true && window.hdSlashDep === true"
   ))
 })

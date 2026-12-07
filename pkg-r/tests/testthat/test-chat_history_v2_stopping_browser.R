@@ -4,7 +4,6 @@
 # for held slash and ordinary producers.
 
 test_that("Stop gates transitions until held slash and ordinary producers drain", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
@@ -12,13 +11,22 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
       "helper-deterministic-chat.R"
     ))
   )
-  app <- shinytest2::AppDriver$new(test_path("apps/history-v2-admission"))
-  withr::defer(app$stop())
-  browser <- app$get_chromote_session()
-  app$wait_for_js(
+  app <- history_pz_open(test_path("apps/history-v2-admission"))
+  textbox <- "#chat [role=textbox]"
+  retry_button <- '#chat button[aria-label="Retry message"]'
+  stop_button <- '#chat button[aria-label="Stop generating"]'
+  log <- "#chat [role=log]"
+  error_notification <- "#shiny-notification-panel .shiny-notification-error"
+  error_notification_close <- paste(
+    error_notification,
+    ".shiny-notification-close"
+  )
+  pz_wait_for_js(
+    app,
     "document.querySelector('#chat [role=textbox]')?.isContentEditable"
   )
-  app$run_js(
+  pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', ({message}) => {
@@ -26,8 +34,6 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
       if (envelope?.id === 'chat') actions.push(envelope.action);
     });
     window.logText = () => document.querySelector('#chat [role=log]').innerText;
-    window.retryButton = () =>
-      document.querySelector('#chat button[aria-label=\"Retry message\"]');
     window.stopButton = () =>
       document.querySelector('#chat button[aria-label=\"Stop generating\"]');
     window.requestNew = id => Shiny.setInputValue(
@@ -43,28 +49,15 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
     "
   )
   type_and_send <- function(text) {
-    app$run_js(sprintf(
-      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, %s);",
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    ))
-    enter <- function() {
-      for (event in c("keyDown", "keyUp")) {
-        browser$Input$dispatchKeyEvent(
-          type = event,
-          code = "Enter",
-          key = "Enter",
-          windowsVirtualKeyCode = 13
-        )
-      }
-    }
-    enter()
+    history_pz_enter(app, text)
     # A bare command name first completes from the slash menu.
     if (
-      isTRUE(app$get_js(
+      isTRUE(pz_evaluate(
+        app,
         "document.querySelector('#chat [role=textbox]').innerText.trim().length > 0 && document.querySelector('#chat [role=textbox]').isContentEditable"
       ))
     ) {
-      enter()
+      pz_act_press(app, "Enter")
     }
   }
   records <- function() {
@@ -77,64 +70,77 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
     stats::setNames(lapply(files, readLines), files)
   }
   stop_stream <- function() {
-    app$wait_for_js("Boolean(stopButton())")
-    app$run_js("actions = []; stopButton().click()")
-    app$wait_for_js("actions.some(a => a.type === 'chunk_end')")
-    app$wait_for_idle()
+    pz_expect_exists(app, stop_button)
+    pz_evaluate(app, "actions = []")
+    pz_act_click(app, stop_button)
+    pz_wait_for_js(app, "actions.some(a => a.type === 'chunk_end')")
+    pz_wait_for_shiny_idle(app)
   }
   new_chat_outcome <- function(id) {
-    app$run_js(sprintf("requestNew('%s')", id))
-    app$wait_for_js(sprintf("outcome('%s') !== null", id))
-    app$get_js(sprintf("outcome('%s')", id))
+    pz_evaluate(app, sprintf("requestNew('%s')", id))
+    pz_wait_for_js(app, sprintf("outcome('%s') !== null", id))
+    pz_evaluate(app, sprintf("outcome('%s')", id))
+  }
+  expect_log_empty <- function() {
+    pz_expect_js(app, "el => el.innerText.trim() === ''", target = log)
   }
 
   # A failed slash exchange keeps a valid checkpoint and offers Retry.
   type_and_send("/broken")
-  app$wait_for_js("Boolean(retryButton())")
-  app$wait_for_idle()
+  pz_expect_exists(app, retry_button)
+  pz_wait_for_shiny_idle(app)
+  # The command failure's persistent error notification overlaps the Stop
+  # button, so dismiss it as a user would before the real Stop click.
+  pz_expect_exists(app, error_notification)
+  pz_act_click(app, error_notification_close)
+  pz_expect_exists(app, error_notification, not = TRUE)
 
   # Held slash producer.
-  app$run_js("Shiny.setInputValue('hold_terminal', true)")
-  app$wait_for_idle()
+  pz_evaluate(app, "Shiny.setInputValue('hold_terminal', true)")
+  pz_wait_for_shiny_idle(app)
   type_and_send("/echo held")
-  app$wait_for_js("logText().includes('echo: /echo held')")
+  history_pz_expect_log(app, "echo: /echo held")
   stop_stream()
   # Stop withdraws the Retry offer while the producer can still be pulled.
-  app$wait_for_js("retryButton() === null")
+  pz_expect_exists(app, retry_button, not = TRUE)
   before <- records()
   expect_identical(new_chat_outcome("new-while-slash"), "rejected")
-  expect_true(app$get_js("logText().includes('echo: /echo held')"))
+  expect_true(pz_evaluate(app, "logText().includes('echo: /echo held')"))
   expect_identical(records(), before)
 
-  app$run_js(
+  pz_evaluate(
+    app,
     "actions = []; Shiny.setInputValue('release_terminal', {text: 'late slash chunk'})"
   )
-  app$wait_for_idle()
+  pz_wait_for_shiny_idle(app)
   # Drain republishes the offer; the late chunk is never displayed or stored.
-  app$wait_for_js("Boolean(retryButton())")
-  expect_false(app$get_js("logText().includes('late slash chunk')"))
-  expect_false(app$get_js(
+  pz_expect_exists(app, retry_button)
+  expect_false(pz_evaluate(app, "logText().includes('late slash chunk')"))
+  expect_false(pz_evaluate(
+    app,
     "actions.some(a => a.type.startsWith('chunk'))"
   ))
   expect_identical(records(), before)
   expect_identical(new_chat_outcome("new-after-slash"), "accepted")
-  app$wait_for_js("logText().trim() === ''")
+  expect_log_empty()
 
   # Held ordinary producer.
-  app$run_js(
+  pz_evaluate(
+    app,
     "Shiny.setInputValue('draft', {value: 'held ordinary', submit: true}, {priority: 'event'})"
   )
-  app$wait_for_js("logText().includes('echo: held ordinary')")
+  history_pz_expect_log(app, "echo: held ordinary")
   stop_stream()
   before <- records()
   expect_identical(new_chat_outcome("new-while-ordinary"), "rejected")
   expect_identical(records(), before)
-  app$run_js(
+  pz_evaluate(
+    app,
     "actions = []; Shiny.setInputValue('release_terminal', {text: 'late ordinary chunk'})"
   )
-  app$wait_for_idle()
-  expect_identical(app$get_value(export = "stream_status"), "idle")
-  expect_false(app$get_js("logText().includes('late ordinary chunk')"))
+  pz_wait_for_shiny_idle(app)
+  expect_identical(pz_get_shiny_value(app, export = "stream_status"), "idle")
+  expect_false(pz_evaluate(app, "logText().includes('late ordinary chunk')"))
   # The ordinary stream's final drain captured the stopped client: the
   # cancelled node is now a checkpoint with a model entry, and the late chunk
   # is nowhere in the record.
@@ -152,5 +158,5 @@ test_that("Stop gates transitions until held slash and ordinary producers drain"
   expect_identical(node$checkpoint, "valid")
   expect_false(is.null(node$state[["shinychat:turns"]]))
   expect_identical(new_chat_outcome("new-after-ordinary"), "accepted")
-  app$wait_for_js("logText().trim() === ''")
+  expect_log_empty()
 })

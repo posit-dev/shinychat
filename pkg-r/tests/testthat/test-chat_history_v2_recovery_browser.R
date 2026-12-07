@@ -2,115 +2,138 @@
 # recoverable: keyboard sibling navigation between a compatible B and an
 # incompatible C, a read-only composer on C, a writable one back on B, and a
 # fresh reload that stays read-only on C. The file is parsed at each step.
+# Driven through paparazzi; raw JavaScript is reserved for unbound inputs.
 
-rcb_helpers <- function(history_dir) {
-  ready <- "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
-  key <- function(app, type, key, code, vk, text = NULL) {
-    args <- list(
-      type = type,
-      key = key,
-      code = code,
-      windowsVirtualKeyCode = vk,
-      nativeVirtualKeyCode = vk
-    )
-    args$text <- text
-    do.call(app$get_chromote_session()$Input$dispatchKeyEvent, args)
-  }
-  press_enter <- function(app) {
-    key(app, "keyDown", "Enter", "Enter", 13L, text = "\r")
-    key(app, "keyUp", "Enter", "Enter", 13L)
-  }
-  settled <- function(app, text) {
-    app$wait_for_js(sprintf(
-      "document.querySelector('#chat [role=log]').textContent.includes('%s')",
-      text
-    ))
-    app$wait_for_idle()
-  }
-  submit <- function(app, text) {
-    app$run_js(sprintf(
-      "
-      const box = document.querySelector('#chat [role=textbox]');
-      box.focus(); document.execCommand('insertText', false, '%s');
-    ",
-      text
-    ))
-    press_enter(app)
-    settled(app, paste0("echo: ", text))
-  }
-  edit_last <- function(app, text) {
-    app$run_js(
-      "Array.from(document.querySelectorAll('#chat button[aria-label=\"Edit message\"]')).at(-1).click()"
-    )
-    app$wait_for_js(
-      "document.querySelector('#chat button[aria-label=\"Save and resend\"]') !== null"
-    )
-    app$run_js(sprintf(
-      "
-      const box = document.querySelector('#chat button[aria-label=\"Save and resend\"]').parentElement.querySelector('[role=textbox]');
-      box.focus();
-      const range = document.createRange();
-      range.selectNodeContents(box);
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
-      document.execCommand('insertText', false, '%s');
-    ",
-      text
-    ))
-    app$run_js(
-      "document.querySelector('#chat button[aria-label=\"Save and resend\"]').click()"
-    )
-    settled(app, paste0("echo: ", text))
-  }
-  # Sibling navigation is operated from the keyboard: focus, then Enter.
-  sibling_key <- function(app, label) {
-    selector <- sprintf("#chat button[aria-label=\"%s version\"]", label)
-    app$wait_for_js(sprintf(
-      "document.querySelector('%s') && !document.querySelector('%s').disabled",
-      selector,
-      selector
-    ))
-    app$run_js(sprintf("document.querySelector('%s').focus()", selector))
-    expect_true(app$get_js(sprintf(
-      "document.activeElement === document.querySelector('%s')",
-      selector
-    )))
-    press_enter(app)
-  }
-  read_only <- "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
-  editable <- "document.querySelector('#chat .shiny-chat-readonly-message') === null && document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
-  log_text <- "document.querySelector('#chat [role=log]').textContent"
-  files <- function() {
-    list.files(history_dir, "\\.json$", recursive = TRUE, full.names = TRUE)
-  }
-  parsed <- function() {
-    expect_length(files(), 1L)
-    jsonlite::fromJSON(files(), simplifyVector = FALSE)
-  }
-  bytes <- function() readBin(files(), "raw", n = file.info(files())$size)
-  counter <- function(app, output) app$get_value(output = output)
-  as.list(environment())
-}
-
-test_that("browser browses an incompatible position and recovers on a compatible one", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
+recovery_browser_setup <- function(env = parent.frame()) {
+  history_dir <- withr::local_tempdir(.local_envir = env)
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    # A fresh AppDriver reopens the stored conversation through the public
-    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    # A fresh page reopens the stored conversation through the public url
+    # restore (?shinychat_conversation_id), not a boot-time restore_id.
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
-    ))
+    )),
+    .local_envir = env
   )
-  list2env(rcb_helpers(history_dir), environment())
-  app_dir <- test_path("apps/history-v2-recovery")
+
+  box <- "#chat [role=textbox]"
+  composer <- "#chat .shiny-chat-input"
+  readonly_message <- "#chat .shiny-chat-readonly-message"
+  retry_button <- '#chat button[aria-label="Retry message"]'
+  stop_button <- '#chat button[aria-label="Stop generating"]'
+  not_sent <- "#chat .shiny-chat-message-not-sent"
+
+  files <- function() {
+    list.files(
+      history_dir,
+      "\\.json$",
+      recursive = TRUE,
+      full.names = TRUE
+    )
+  }
+  helpers <- list(
+    history_dir = history_dir,
+    app_dir = test_path("apps/history-v2-recovery"),
+    box = box,
+    composer = composer,
+    readonly_message = readonly_message,
+    retry_button = retry_button,
+    stop_button = stop_button,
+    not_sent = not_sent,
+    ready = function(page) {
+      pz_expect_js(
+        page,
+        "el => el.getAttribute('aria-readonly') === null",
+        target = box
+      )
+    },
+    settled = function(page, text) {
+      page |>
+        history_pz_expect_log(text) |>
+        pz_wait_for_shiny_idle()
+    },
+    submit = function(page, text) {
+      history_pz_submit(page, text)
+    },
+    edit_last = function(page, text) {
+      user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
+      edit_button <- pz_loc(
+        "button[aria-label='Edit message']",
+        within = user_message
+      )
+      edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
+      page |>
+        pz_act_hover(user_message) |>
+        pz_act_click(edit_button) |>
+        pz_expect_visible(edit_box) |>
+        pz_act_click(edit_box) |>
+        pz_act_press("Mod+a") |>
+        pz_act_type(text) |>
+        pz_act_click('#chat button[aria-label="Save and resend"]') |>
+        history_pz_expect_log(paste0("echo: ", text)) |>
+        pz_wait_for_shiny_idle()
+    },
+    # Sibling navigation is operated from the keyboard: focus, then Enter.
+    sibling_key = function(page, label) {
+      button <- sprintf('#chat button[aria-label="%s version"]', label)
+      page |>
+        pz_expect_enabled(button) |>
+        pz_act_focus(button) |>
+        pz_expect_focused(button) |>
+        pz_act_press("Enter")
+    },
+    read_only = function(page) {
+      pz_expect_exists(page, readonly_message)
+    },
+    editable = function(page) {
+      page |>
+        pz_expect_count(0L, target = readonly_message) |>
+        pz_expect_js(
+          "el => el.getAttribute('aria-readonly') === null",
+          target = box
+        )
+    },
+    composer_hidden = function(page, hidden) {
+      pz_expect_js(
+        page,
+        sprintf(
+          "el => (el.closest('[hidden]') !== null) === %s",
+          tolower(hidden)
+        ),
+        target = composer
+      )
+    },
+    # Flip an unbound provider input and wait for the app to absorb it.
+    hold_terminal = function(page, on) {
+      pz_evaluate(
+        page,
+        sprintf("Shiny.setInputValue('hold_terminal', %s)", tolower(on))
+      )
+      pz_wait_for_shiny_idle(page)
+    },
+    parsed = function() {
+      expect_length(files(), 1L)
+      jsonlite::fromJSON(files(), simplifyVector = FALSE)
+    },
+    bytes = function() readBin(files(), "raw", n = file.info(files())$size),
+    # Counters are read once after the page is idle, so a count that is
+    # still moving cannot satisfy the assertion by passing through a value.
+    expect_counter = function(page, output, value) {
+      pz_wait_for_shiny_idle(page)
+      expect_identical(pz_get_shiny_value(page, output = output), value)
+    }
+  )
+  list2env(helpers, envir = env)
+  invisible(env)
+}
+
+test_that("browser browses an incompatible position and recovers on a compatible one", {
+  recovery_browser_setup()
 
   # Seed: X, B and an edited sibling C, with B selected.
-  seed <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(seed$stop())
-  seed$wait_for_js(ready)
+  seed <- history_pz_open(app_dir)
+  ready(seed)
   submit(seed, "first")
   submit(seed, "second")
   edit_last(seed, "replacement")
@@ -118,7 +141,7 @@ test_that("browser browses an incompatible position and recovers on a compatible
   settled(seed, "echo: second")
   expect_identical(parsed()$active_leaf, "n_0002")
   expect_identical(parsed()$nodes$n_0001$children, list("n_0002", "n_0003"))
-  seed$stop()
+  pz_close(seed)
 
   # C's recorded turns now use a version this build does not understand.
   store <- FileConversationStore$new(dir = history_dir)
@@ -132,112 +155,84 @@ test_that("browser browses an incompatible position and recovers on a compatible
     2L
   )
 
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
+  app <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(app, seeded$id)
-  app$wait_for_js(ready)
-  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
-  expect_identical(counter(app, "provider_calls"), "0")
-  expect_identical(counter(app, "restore_calls"), "1")
+  app <- open_conversation(app, seeded$id)
+  ready(app)
+  history_pz_expect_log(app, "echo: second")
+  pz_wait_for_shiny_idle(app)
+  expect_counter(app, "provider_calls", "0")
+  expect_counter(app, "restore_calls", "1")
 
   # Keyboard Next shows C read-only: no model applied, values applied.
   sibling_key(app, "Next")
-  app$wait_for_js(sprintf("%s.includes('echo: replacement')", log_text))
-  app$wait_for_js(read_only)
-  app$wait_for_idle()
-  expect_true(app$get_js(
-    "document.querySelector('#chat .shiny-chat-readonly-message').textContent.includes('saved model context')"
-  ))
+  history_pz_expect_log(app, "echo: replacement")
+  read_only(app)
+  pz_wait_for_shiny_idle(app)
+  pz_expect_text(
+    app,
+    pz_regex("saved model context", fixed = TRUE),
+    target = readonly_message
+  )
   # The composer is hidden, and the read-only block offers New chat.
-  expect_true(app$get_js(
-    "document.querySelector('#chat .shiny-chat-input').closest('[hidden]') !== null"
-  ))
-  expect_true(app$get_js(
-    "document.querySelector('#chat .shiny-chat-readonly-new-chat') !== null"
-  ))
-  expect_identical(counter(app, "restore_calls"), "2")
-  expect_identical(counter(app, "provider_calls"), "0")
+  composer_hidden(app, TRUE)
+  pz_expect_exists(app, "#chat .shiny-chat-readonly-new-chat")
+  expect_counter(app, "restore_calls", "2")
+  expect_counter(app, "provider_calls", "0")
   on_c <- parsed()
   expect_identical(on_c$active_leaf, "n_0003")
   expect_identical(on_c$nodes$n_0003, seeded$nodes$n_0003)
 
   # Back on B the composer is writable and the provider answers once.
   sibling_key(app, "Previous")
-  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
-  app$wait_for_js(editable)
-  expect_true(app$get_js(
-    "document.querySelector('#chat .shiny-chat-input').closest('[hidden]') === null"
-  ))
-  expect_identical(counter(app, "restore_calls"), "3")
+  history_pz_expect_log(app, "echo: second")
+  editable(app)
+  composer_hidden(app, FALSE)
+  expect_counter(app, "restore_calls", "3")
   submit(app, "again")
-  expect_identical(counter(app, "provider_calls"), "1")
+  expect_counter(app, "provider_calls", "1")
   recovered <- parsed()
   expect_identical(recovered$nodes$n_0004$checkpoint, "valid")
   expect_identical(recovered$nodes$n_0003, seeded$nodes$n_0003)
 
   # C, selected again, stays read-only across a fresh reload.
   sibling_key(app, "Next")
-  app$wait_for_js(read_only)
-  app$wait_for_idle()
-  app$stop()
+  read_only(app)
+  pz_wait_for_shiny_idle(app)
+  pz_close(app)
   on_disk <- bytes()
   expect_identical(parsed()$active_leaf, "n_0003")
 
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
+  fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(fresh, seeded$id)
-  fresh$wait_for_js(read_only)
-  fresh$wait_for_js(sprintf("%s.includes('echo: replacement')", log_text))
-  fresh$wait_for_idle()
-  expect_identical(counter(fresh, "provider_calls"), "0")
-  expect_identical(counter(fresh, "restore_calls"), "1")
+  fresh <- open_conversation(fresh, seeded$id)
+  read_only(fresh)
+  history_pz_expect_log(fresh, "echo: replacement")
+  pz_wait_for_shiny_idle(fresh)
+  expect_counter(fresh, "provider_calls", "0")
+  expect_counter(fresh, "restore_calls", "1")
   expect_identical(bytes(), on_disk)
-  fresh$stop()
+  pz_close(fresh)
   expect_identical(bytes(), on_disk)
 })
 
 test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
-  withr::local_envvar(
-    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    # A fresh AppDriver reopens the stored conversation through the public
-    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
-    SHINYCHAT_TEST_RESTORE_MODE = "url",
-    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
-      "helper-deterministic-chat.R"
-    ))
-  )
-  list2env(rcb_helpers(history_dir), environment())
-  app_dir <- test_path("apps/history-v2-recovery")
-  retry <- "document.querySelector('#chat button[aria-label=\"Retry message\"]')"
-  not_sent <- "document.querySelector('#chat .shiny-chat-message-not-sent') !== null"
+  recovery_browser_setup()
 
   # Two answered exchanges, then a third whose stream is stopped in the page.
-  seed <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(seed$stop())
-  seed$wait_for_js(ready)
+  seed <- history_pz_open(app_dir)
+  ready(seed)
   submit(seed, "first")
   submit(seed, "second")
-  seed$run_js("Shiny.setInputValue('hold_terminal', true)")
-  seed$wait_for_idle()
-  seed$run_js(
-    "
-    const box = document.querySelector('#chat [role=textbox]');
-    box.focus(); document.execCommand('insertText', false, 'third');
-  "
-  )
-  press_enter(seed)
+  hold_terminal(seed, TRUE)
+  history_pz_enter(seed, "third")
   settled(seed, "echo: third")
-  stop_button <- "document.querySelector('#chat button[aria-label=\"Stop generating\"]')"
-  seed$wait_for_js(paste0("Boolean(", stop_button, ")"))
-  seed$run_js(paste0(stop_button, ".click()"))
-  seed$wait_for_js(read_only)
-  seed$wait_for_idle()
+  pz_expect_visible(seed, stop_button)
+  pz_act_click(seed, stop_button)
+  read_only(seed)
+  pz_wait_for_shiny_idle(seed)
   stopped <- parsed()
   expect_identical(stopped$active_leaf, "n_0003")
   expect_identical(stopped$nodes$n_0003$status, "cancelled")
@@ -250,39 +245,40 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   expect_null(stopped$nodes$n_0003$state[["shinychat:turns"]])
   expect_null(stopped$nodes$n_0003$error)
   expect_identical(stopped$nodes$n_0002$checkpoint, "valid")
-  # The held producer never settles, so this session withholds Retry.
-  expect_false(seed$get_js(paste0("Boolean(", retry, ")")))
-  expect_false(seed$get_js(not_sent))
-  seed$stop()
+  # The held producer never settles, so this session withholds Retry. These
+  # are one-shot reads: polling for absence would pass vacuously.
+  expect_identical(pz_get_count(seed, target = retry_button), 0L)
+  expect_identical(pz_get_count(seed, target = not_sent), 0L)
+  pz_close(seed)
   on_disk <- bytes()
 
   # A fresh session shows the cancelled exchange with its partial reply and
   # offers Retry without calling the provider or on_restore.
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  open_conversation(app, stopped$id)
-  app$wait_for_js(read_only)
-  app$wait_for_js(sprintf("%s.includes('echo: third')", log_text))
-  app$wait_for_js(paste0("Boolean(", retry, ")"))
-  app$wait_for_idle()
-  expect_true(app$get_js(sprintf("%s.includes('echo: second')", log_text)))
-  expect_false(app$get_js(
-    "document.querySelector('#chat .shiny-chat-readonly-message').textContent.includes('was interrupted')"
+  app <- history_pz_open(app_dir)
+  app <- open_conversation(app, stopped$id)
+  read_only(app)
+  history_pz_expect_log(app, "echo: third")
+  pz_expect_exists(app, retry_button)
+  pz_wait_for_shiny_idle(app)
+  history_pz_expect_log(app, "echo: second")
+  expect_false(grepl(
+    "was interrupted",
+    pz_get_text(app, target = readonly_message),
+    fixed = TRUE
   ))
-  expect_false(app$get_js(not_sent))
-  expect_identical(counter(app, "provider_calls"), "0")
-  expect_identical(counter(app, "restore_calls"), "0")
+  expect_identical(pz_get_count(app, target = not_sent), 0L)
+  expect_counter(app, "provider_calls", "0")
+  expect_counter(app, "restore_calls", "0")
   expect_identical(bytes(), on_disk)
 
   # Retry restores the second exchange and streams a new sibling.
-  app$run_js("Shiny.setInputValue('hold_terminal', false)")
-  app$wait_for_idle()
-  app$run_js(paste0(retry, ".click()"))
-  app$wait_for_js(editable)
-  app$wait_for_idle()
-  expect_identical(counter(app, "provider_calls"), "1")
-  expect_identical(counter(app, "restore_calls"), "1")
-  app$stop()
+  hold_terminal(app, FALSE)
+  pz_act_click(app, retry_button)
+  editable(app)
+  pz_wait_for_shiny_idle(app)
+  expect_counter(app, "provider_calls", "1")
+  expect_counter(app, "restore_calls", "1")
+  pz_close(app)
   retried <- parsed()
   leaf <- retried$active_leaf
   expect_false(identical(leaf, "n_0003"))

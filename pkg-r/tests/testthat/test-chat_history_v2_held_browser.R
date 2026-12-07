@@ -1,6 +1,10 @@
+# Real-Chrome proof that held edits retain their draft text and attachment
+# when refused, and that an accepted edit replays the uploaded file. Driven
+# through paparazzi; raw JavaScript is reserved for Shiny wire interception
+# and malformed or injected packets.
 test_that("held edits retain files on refusal and replay accepted files", {
-  skip_if_shinytest2_unavailable()
   history_dir <- withr::local_tempdir()
+  files_dir <- withr::local_tempdir()
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
     # The fresh page reopens the conversation through the public url restore
@@ -11,12 +15,21 @@ test_that("held edits retain files on refusal and replay accepted files", {
     ))
   )
   app_dir <- test_path("apps/history-v2-branches")
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(
-    "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
+  box <- "#chat [role=textbox]"
+  edit_box <- ".shiny-chat-edit-box"
+  editor <- ".shiny-chat-edit-box [role=textbox]"
+  save_button <- '.shiny-chat-edit-box button[aria-label="Save and resend"]'
+  readonly_chat <- "#chat .shiny-chat-readonly"
+
+  app <- history_pz_open(app_dir)
+  pz_expect_js(
+    app,
+    "el => el.getAttribute('aria-readonly') === null",
+    target = box
   )
-  app$run_js(
+  # Wire interception: record chat actions and hold the edit packet.
+  pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', event => {
@@ -28,18 +41,9 @@ test_that("held edits retain files on refusal and replay accepted files", {
       if (key === 'chat_message_edit') window.heldEdit = value;
       else sendInput(key, value, options);
     };
-    const composer = document.querySelector('#chat [role=textbox]');
-    composer.focus();
-    document.execCommand('insertText', false, 'original');
     "
   )
-  app$run_js(
-    "document.querySelector('#chat button[aria-label=\"Send message\"]').click()"
-  )
-  app$wait_for_js(
-    "document.querySelector('#chat [role=log]').textContent.includes('echo: original')"
-  )
-  app$wait_for_idle()
+  history_pz_submit(app, "original")
   file <- list.files(
     history_dir,
     "\\.json$",
@@ -47,117 +51,150 @@ test_that("held edits retain files on refusal and replay accepted files", {
     full.names = TRUE
   )
   before <- readLines(file)
-  app$run_js(
-    "
-    document.querySelector('#chat button[aria-label=\"Edit message\"]').click();
-    "
-  )
-  app$wait_for_js(
-    "document.querySelector('.shiny-chat-edit-box input[type=file]') !== null"
-  )
-  app$run_js(
+
+  user_message <- pz_loc("#chat .shiny-chat-user-message", which = "last")
+  app |>
+    pz_act_hover(user_message) |>
+    pz_act_click(pz_loc(
+      "button[aria-label='Edit message']",
+      within = user_message
+    )) |>
+    pz_expect_exists(".shiny-chat-edit-box input[type=file]") |>
+    pz_expect_visible(editor) |>
+    pz_act_click(editor) |>
+    pz_act_press("End") |>
+    pz_act_type(" revised")
+  pz_evaluate(
+    app,
     "
     window.editBox = () => document.querySelector('.shiny-chat-edit-box');
     window.editor = () => editBox()?.querySelector('[role=textbox]');
-    const box = editor();
-    box.focus();
-    document.execCommand('insertText', false, ' revised');
-    window.draft = box.textContent;
-    const files = new DataTransfer();
-    files.items.add(new File(['hello attachment'], 'draft.txt', {type: 'text/plain'}));
-    const upload = editBox().querySelector('input[type=file]');
-    upload.files = files.files;
-    upload.dispatchEvent(new Event('change', {bubbles: true}));
+    window.draft = editor().textContent;
     "
   )
-  app$wait_for_js("editBox().textContent.includes('draft.txt')")
-  app$run_js(
+  attachment <- file.path(files_dir, "draft.txt")
+  writeBin(charToRaw("hello attachment"), attachment)
+  app |>
+    pz_set_files(
+      attachment,
+      target = ".shiny-chat-edit-box input[type=file]"
+    ) |>
+    pz_expect_text(pz_regex("draft.txt", fixed = TRUE), target = edit_box) |>
+    pz_act_click(save_button) |>
+    pz_expect_js(
+      "el => el.getAttribute('aria-readonly') === 'true'",
+      target = editor
+    )
+  pz_evaluate(
+    app,
     "
-    window.save = () => editBox().querySelector('button[aria-label=\"Save and resend\"]').click();
     window.sendEdit = patch => sendInput('chat_message_edit', {...heldEdit, ...patch}, {priority: 'event'});
-    save();
     "
   )
-  app$wait_for_js("editor()?.getAttribute('aria-readonly') === 'true'")
-  expect_true(app$get_js("heldEdit.attachments[0].name === 'draft.txt'"))
-  app$run_js(
+  expect_true(pz_evaluate(app, "heldEdit.attachments[0].name === 'draft.txt'"))
+
+  # A malformed replay (wrong mime type) is refused and the edit is released.
+  pz_evaluate(
+    app,
     "
     window.firstRequest = heldEdit.requestId;
     sendEdit({attachments: [{...heldEdit.attachments[0], mime: 'text/markdown'}]});
     "
   )
-  app$wait_for_js(
+  pz_wait_for_js(
+    app,
     "actions.some(x => x.type === 'history_transition_complete' && x.requestId === firstRequest)"
   )
-  expect_true(app$get_js(
-    "editor()?.textContent === draft && editBox().textContent.includes('draft.txt')"
-  ))
-  expect_true(app$get_js("editor()?.getAttribute('aria-readonly') === null"))
+  app |>
+    pz_expect_js(
+      "el => el.textContent === window.draft",
+      target = editor
+    ) |>
+    pz_expect_text(pz_regex("draft.txt", fixed = TRUE), target = edit_box) |>
+    pz_expect_js(
+      "el => el.getAttribute('aria-readonly') === null",
+      target = editor
+    )
   expect_identical(
-    app$get_js(
+    pz_evaluate(
+      app,
       "actions.filter(x => x.type === 'history_transition_rejected' && x.requestId === firstRequest).map(x => x.reason).join('|')"
     ),
     "This message can no longer be resubmitted."
   )
-  expect_true(app$get_js(
-    "document.querySelectorAll('.shiny-notification-error').length === 1"
-  ))
+  pz_expect_count(app, 1L, target = ".shiny-notification-error")
   expect_true(any(grepl(
     "Could not edit the saved message",
-    app$get_logs()$message,
+    history_pz_logs(app),
     fixed = TRUE
   )))
   expect_identical(readLines(file), before)
-  expect_identical(app$get_value(output = "provider_input"), "1:original")
-  app$run_js(
+  expect_identical(
+    pz_get_shiny_value(app, output = "provider_input"),
+    "1:original"
+  )
+
+  # Injected stale completion/projection packets do not release a new hold.
+  pz_act_click(app, save_button)
+  pz_evaluate(
+    app,
     "
-    save();
     window.inject = action => sendInput('test_history_action', action, {priority: 'event'});
     inject({type: 'history_transition_complete', requestId: firstRequest});
     "
   )
-  app$wait_for_idle()
-  app$run_js(
+  pz_wait_for_shiny_idle(app)
+  pz_evaluate(
+    app,
     "inject({type: 'history_edit_projection', requestId: firstRequest, index: 0, content: 'stale', attachments: []});"
   )
-  app$wait_for_idle()
-  expect_true(app$get_js(
+  pz_wait_for_shiny_idle(app)
+  expect_true(pz_evaluate(
+    app,
     "heldEdit.requestId !== firstRequest && editor()?.getAttribute('aria-readonly') === 'true' && editor().textContent === draft"
   ))
-  app$run_js("sendEdit({});")
-  app$wait_for_js(
+
+  # The held edit, replayed unchanged, is accepted with the uploaded file.
+  pz_evaluate(app, "sendEdit({});")
+  pz_wait_for_js(
+    app,
     "actions.some(x => x.type === 'history_edit_projection' && x.requestId === heldEdit.requestId)"
   )
-  app$wait_for_js(
-    "document.querySelector('#provider_input').textContent.endsWith(':draft.txt')"
-  )
-  app$wait_for_idle()
-  expect_true(app$get_js("editBox() == null"))
+  app |>
+    pz_expect_js(
+      "el => el.textContent.endsWith(':draft.txt')",
+      target = "#provider_input"
+    ) |>
+    pz_wait_for_shiny_idle() |>
+    pz_expect_count(0L, target = edit_box)
   record <- jsonlite::fromJSON(file, simplifyVector = FALSE)
   accepted <- record$nodes[[record$active_leaf]]
   expect_identical(accepted$input$attachments[[1]]$name, "draft.txt")
   # `input` alone owns the attachment row.
   expect_null(accepted$messages[[1]]$attachments)
-  app$run_js(sprintf(
-    "inject({type: 'history_update', enabled: true, conversations: [], active_id: '%s', active_read_only: true});",
-    record$id
-  ))
-  app$wait_for_js(
-    "document.querySelector('#chat .shiny-chat-readonly') !== null"
+
+  # After a read-only update, an unrelated completion leaves no edit box.
+  pz_evaluate(
+    app,
+    sprintf(
+      "inject({type: 'history_update', enabled: true, conversations: [], active_id: '%s', active_read_only: true});",
+      record$id
+    )
   )
-  app$run_js(
+  pz_expect_exists(app, readonly_chat)
+  pz_evaluate(
+    app,
     "inject({type: 'history_transition_complete', requestId: 'unrelated'});"
   )
-  app$wait_for_js("actions.some(x => x.requestId === 'unrelated')")
-  expect_true(app$get_js(
+  pz_wait_for_js(app, "actions.some(x => x.requestId === 'unrelated')")
+  expect_true(pz_evaluate(
+    app,
     "editBox() === null && document.querySelector('#chat .shiny-chat-readonly') !== null"
   ))
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
+
+  fresh <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(fresh, record$id)
-  fresh$wait_for_js(
-    "document.querySelector('#chat [role=log]').textContent.includes('draft.txt')"
-  )
+  fresh <- open_conversation(fresh, record$id)
+  history_pz_expect_log(fresh, "draft.txt")
 })
