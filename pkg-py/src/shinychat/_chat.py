@@ -482,7 +482,7 @@ class Chat:
                 tuple[int, StoredMessage] | None
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
-            self._user_submit_handler_count = 0
+            self._user_submit_effects: list[Effect_] = []
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -847,8 +847,6 @@ class Chat:
             from shiny import reactive
 
             fn_params = inspect.signature(fn).parameters
-            handler_index = self._user_submit_handler_count
-            self._user_submit_handler_count += 1
 
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
@@ -878,13 +876,20 @@ class Chat:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
                     # Handlers run in registration order, so only the last
-                    # one knows no other handler will still produce a reply.
-                    if handler_index == self._user_submit_handler_count - 1:
+                    # live one knows no other handler will still produce a
+                    # reply.
+                    live = [
+                        effect
+                        for effect in self._user_submit_effects
+                        if not effect._destroyed
+                    ]
+                    if live and live[-1] is handle_user_input:
                         await self._conclude_handler_exchange(exchange_id)
                 except Exception as e:
                     await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
+            self._user_submit_effects.append(handle_user_input)
 
             return handle_user_input
 

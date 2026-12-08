@@ -521,3 +521,36 @@ async def test_handler_without_output_leaves_exchange_for_a_later_reply(
     assert [m.as_stored_message().content for m in node.messages] == [
         "late reply"
     ]
+
+
+@pytest.mark.anyio
+async def test_destroying_the_last_handler_hands_conclusion_to_the_previous_one(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    control = await _streamed_control(harness)
+    nodes_before = list(harness.record.nodes)
+    before = harness.counters()
+    _destroy_handlers(harness)
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        await harness.chat.append_message("reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        return None
+
+    last.destroy()
+
+    await harness.submit("one live handler")
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text="one live handler",
+        contents=["reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
