@@ -1422,18 +1422,20 @@ async def test_values_settlement_failure_warns_and_invalidates_terminal_checkpoi
         == expected_turns
     )
 
-    # The chat continues after the fix: the new exchange's own capture
-    # records cleanly, and the finished exchange keeps resolving to the
-    # recorded starting values.
+    # The invalid terminal keeps its truthful ``ok`` outcome but refuses
+    # ordinary typed follow-up even after the app is fixed (shinychat#gvga):
+    # recovery is Retry/Edit from its valid parent. The finished exchange
+    # keeps resolving to the recorded starting values.
     failing = False
     live["filter"] = "east"
-    second = await chat._transcript.record_accepted_input_and_notify(
-        _stored_message("user", "east")
-    )
-    assert second != exchange_id
-    assert record.nodes[second].state[VALUES_STATE_KEY].data == {
-        "filter": "east"
-    }
+    nodes_before = set(record.nodes)
+    with pytest.raises(RuntimeError, match="invalid-checkpoint"):
+        await chat._transcript.record_accepted_input_and_notify(
+            _stored_message("user", "east")
+        )
+    assert set(record.nodes) == nodes_before
+    assert record.active_leaf == exchange_id
+    assert record.nodes[exchange_id].status == "ok"
     assert VALUES_STATE_KEY not in record.nodes[exchange_id].state
     assert resolve_path_values(record, exchange_id) == {"filter": "all"}
 
