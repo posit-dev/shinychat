@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import shinychat._history as history_module
 import shinychat._history_plan as history_plan_module
-from _history_test_helpers import replay_exchange_record
+from _history_test_helpers import append_reply, replay_exchange_record
 from _session_api_contract import FakeSessionReactiveApi
 from shiny import reactive
 from shiny._utils import AsyncCallbacks, wrap_async
@@ -2649,9 +2649,7 @@ async def test_v2_client_new_chat_closes_record_and_renews_greeting(
                 ChatMessage(content="first question", role="user"),
                 dispatch_user_submit=False,
             )
-            await chat.append_message(
-                ChatMessage(content="first answer", role="assistant")
-            )
+            await append_reply(chat, "first answer")
             assert recorder.record is not None
             closed_id = recorder.record.id
 
@@ -2698,9 +2696,7 @@ async def test_v2_client_new_chat_closes_record_and_renews_greeting(
                 ChatMessage(content="second question", role="user"),
                 dispatch_user_submit=False,
             )
-            await chat.append_message(
-                ChatMessage(content="second answer", role="assistant")
-            )
+            await append_reply(chat, "second answer")
             fresh = recorder.record
             assert fresh is not None
             assert fresh.id != closed_id
@@ -3436,7 +3432,7 @@ async def test_v2_clear_retains_input_admitted_after_clear_dispatch(
         ChatMessage(content="old input", role="user"),
         dispatch_user_submit=False,
     )
-    await chat.append_message("old response")
+    await append_reply(chat, "old response")
     await reactive.flush()
     await reactive.flush()
     assert recorder.record is not None
@@ -3465,7 +3461,7 @@ async def test_v2_clear_retains_input_admitted_after_clear_dispatch(
             )
             assert chat._transcript.read()[-1].message.content == "tail input"
             await _finish_held_clear_task(clear_task, release_clear)
-            await chat.append_message("tail response")
+            await append_reply(chat, "tail response")
             await reactive.flush()
             await reactive.flush()
 
@@ -3532,7 +3528,7 @@ async def test_v2_public_clear_messages_rejects_without_mutation(
             ChatMessage(content="first question", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("first answer")
+        await append_reply(chat, "first answer")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3601,7 +3597,7 @@ async def test_v2_public_clear_rejection_preserves_exchange_indices(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
 
@@ -3615,7 +3611,7 @@ async def test_v2_public_clear_rejection_preserves_exchange_indices(
             ChatMessage(content="Q2", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A2")
+        await append_reply(chat, "A2")
         await reactive.flush()
         await reactive.flush()
 
@@ -3724,7 +3720,7 @@ async def test_v2_switch_replay_clears_and_repopulates_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3781,7 +3777,7 @@ async def test_v2_delete_active_conversation_clears_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3821,7 +3817,7 @@ async def test_v2_failed_restore_cleanup_clears_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -4008,7 +4004,7 @@ async def test_capture_failure_reports_unsent_input_and_new_chat_recovers(
         assert "rejected" not in str(recorder.record.model_dump(mode="json"))
         recovered_id = chat._transcript.open_exchange_id
         assert recovered_id is not None and recovered_id != prior_open_id
-        await chat.append_message("fresh response")
+        await append_reply(chat, "fresh response")
         saved = await store.get(partition, recorder.record.id)
         assert isinstance(saved, ConversationRecordV2)
         assert saved.nodes[recovered_id].input is not None
@@ -4262,7 +4258,7 @@ async def test_postcommit_input_failure_keeps_shared_owner_without_dispatch(
             )
             == 1
         )
-        await chat.append_message("independent app output")
+        await append_reply(chat, "independent app output")
         assert chat._transcript.read()[-1].exchange_id == exchange_id
         saved = await store.get(
             ConversationPartition(chat_id=chat.id, scope="test"),
@@ -4399,12 +4395,16 @@ async def test_app_output_during_failed_input_put_targets_shared_committed_excha
                 saved.nodes[exchange_id].input
                 == chat._transcript.read()[0].message
             )
-            assert (
-                saved.nodes[exchange_id]
-                .messages[-1]
-                .model_dump(mode="json")["segments"][0]["content"]
-                == "concurrent app output"
-            )
+            # The output is pre-reply UI: the shared exchange retains it in
+            # commit order and stays pending, so nothing about it is saved.
+            live_node = recorder.record.nodes[exchange_id]
+            assert live_node.status == "pending"
+            assert [
+                message.as_stored_message().content
+                for message in live_node.messages
+            ] == ["concurrent app output"]
+            assert saved.nodes[exchange_id].status == "pending"
+            assert saved.nodes[exchange_id].messages == []
         finally:
             release.set()
             await asyncio.gather(
@@ -4684,9 +4684,9 @@ async def test_browser_attachment_input_discards_unknown_fields_through_history(
         assert record is not None
         first = record.active_leaf
         assert first is not None
-        # Complete the exchange through the normal app-output path, making
-        # it a coherent checkpoint that a fresh controller can replay.
-        await chat.append_message("attachment received")
+        # Complete the exchange through a streamed reply, making it a
+        # coherent checkpoint that a fresh controller can replay.
+        await append_reply(chat, "attachment received")
         await reactive.flush()
 
     record = recorder.record

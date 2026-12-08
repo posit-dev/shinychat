@@ -59,3 +59,77 @@ async def replay_exchange_record(
                 planned_state=planned_state,
                 source_isolated=source_isolated,
             )
+
+
+async def complete_reply(
+    transcript: Any,
+    recorder: Any,
+    exchange_id: str | None,
+    message: Any,
+    *,
+    icon: str | None = None,
+    stream_id: str = "reply",
+) -> None:
+    """Complete an open exchange with a streamed assistant reply.
+
+    The real response stream is the only thing that settles a pending
+    exchange: a complete assistant append before it is pre-reply UI that the
+    exchange retains. Tests that need a finished response drive this instead
+    of a complete append. It wires the recorder's stream callbacks onto
+    ``transcript`` when the test built it without them.
+    """
+    from shinychat._chat_transcript import TranscriptEntry
+    from shinychat._history_types import StoredMessage
+
+    if transcript._on_stream_started is None:
+        transcript._on_stream_started = recorder.stream_started
+    if transcript._on_stream_updated is None:
+        transcript._on_stream_updated = recorder.stream_updated
+    if transcript._on_stream_finished is None:
+        transcript._on_stream_finished = recorder.stream_finished
+
+    async def sent() -> bool:
+        return True
+
+    assert await transcript.start_stream(
+        stream_id=stream_id,
+        entry=TranscriptEntry(
+            message=StoredMessage(role=message.role, segments=[]), icon=icon
+        ),
+        owner_task=None,
+        exchange_id=exchange_id,
+        send=sent,
+    )
+    assert await transcript.transition_stream(
+        stream_id=stream_id,
+        source_segments=[],
+        message=message,
+        operation="replace",
+        send=sent,
+    )
+    assert await transcript.end_stream(
+        stream_id=stream_id, status=None, error=None, send=sent
+    )
+
+
+async def append_reply(chat: Any, content: str) -> None:
+    """Complete the open exchange with a streamed assistant reply on a ``Chat``.
+
+    A complete ``append_message()`` before the reply is pre-reply UI that the
+    pending exchange retains, so tests that need a finished response stream
+    one, as the built-in client does, and wait for its terminal outcome.
+    """
+    import asyncio
+
+    from shiny import reactive
+
+    async def chunks():
+        yield content
+
+    await chat.append_message_stream(chunks())
+    while True:
+        with reactive.isolate():
+            status = chat.latest_message_stream.status()
+        if status != "running" and chat._transcript.active_stream_id is None:
+            return
+        await asyncio.sleep(0.005)
