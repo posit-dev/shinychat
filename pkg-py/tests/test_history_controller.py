@@ -10541,6 +10541,70 @@ async def test_delete_active_url_mode_sends_navigate_null():
 
 
 @pytest.mark.anyio
+async def test_delete_active_runs_fresh_chat_settled_lifecycle():
+    # Deleting the active conversation is a fresh chat, like New chat: the
+    # settled hook fires with restored=False once the reset is complete.
+    controller, store, chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "doomed")
+    )
+    assert recorder.record is not None
+    active_id = recorder.record.id
+    await store.put(part(), recorder.record)
+
+    observed: list[tuple[bool, str | None, bool, list[str]]] = []
+
+    async def on_settled(restored: bool) -> None:
+        observed.append(
+            (
+                restored,
+                controller._active_id_now(),
+                recorder.record is None,
+                list(store.deleted),
+            )
+        )
+
+    controller.on_settled = on_settled
+
+    await controller.delete(active_id)
+
+    # The hook sees the finished reset (no active id or record, the
+    # conversation already removed from the store), exactly once.
+    assert observed == [(False, None, True, [active_id])]
+
+
+@pytest.mark.anyio
+async def test_delete_inactive_does_not_run_settled_lifecycle():
+    controller, store, chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "keep me")
+    )
+    assert recorder.record is not None
+    active = recorder.record
+    other = new_conversation_record(title="other")
+    store.records[other.id] = other
+    settled: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        settled.append(restored)
+
+    controller.on_settled = on_settled
+    cleared = chat.cleared
+
+    await controller.delete(other.id)
+
+    assert store.deleted == [other.id]
+    assert settled == []
+    assert recorder.record is active
+    assert controller._active_id_now() == active.id
+    assert chat.cleared == cleared
+
+
+@pytest.mark.anyio
 async def test_delete_inactive_does_not_navigate():
     controller, store, chat = _make_nav_controller(with_url_mode=True)
     other = new_conversation_record(title="other")

@@ -3758,6 +3758,54 @@ async def test_v2_switch_replay_clears_and_repopulates_screen(
 
 
 @pytest.mark.anyio
+async def test_v2_delete_active_conversation_reinitializes_greeting(
+    tmp_path: Any,
+) -> None:
+    # Deleting the active conversation is a fresh chat: the greeting wiring
+    # resolves again, as it does for New chat. Deleting an inactive
+    # conversation leaves the active chat (and its greeting) alone.
+    chat, _session, _client, store = await _make_initialized_live_v2_chat(
+        tmp_path, "delete_active_greeting"
+    )
+    try:
+        controller = chat.history._controller
+        assert controller is not None
+        recorder = controller._exchange_recorder
+        assert recorder is not None
+        partition = ConversationPartition(
+            chat_id=chat.id, scope="test"
+        )
+        chat.history.setup_greeting("## Hi")
+        assert chat.get_greeting() is None
+
+        await chat._record_accepted_user_input_with_capture(
+            ChatMessage(content="Q1", role="user"),
+            dispatch_user_submit=False,
+        )
+        await append_reply(chat, "A1")
+        await reactive.flush()
+        await reactive.flush()
+        assert recorder.record is not None
+        active_id = recorder.record.id
+
+        other = new_conversation_record(title="other")
+        await store.put(partition, other)
+        await controller.delete(other.id)
+
+        assert chat.get_greeting() is None
+        assert recorder.record is not None
+        assert controller._active_id_now() == active_id
+
+        await controller.delete(active_id)
+
+        assert recorder.record is None
+        assert controller._active_id_now() is None
+        assert chat.get_greeting() == "## Hi"
+    finally:
+        chat.destroy()
+
+
+@pytest.mark.anyio
 async def test_v2_delete_active_conversation_clears_screen(
     tmp_path: Any,
 ) -> None:
