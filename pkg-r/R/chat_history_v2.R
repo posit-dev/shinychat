@@ -508,7 +508,6 @@ HistoryOwnerV2 <- R6::R6Class(
               private$put_record(record)
             }
             self$record <- record
-            private$replay_display(record)
             if (!is.null(unavailable)) {
               private$mark_restriction("model_unavailable")
               touched <- TRUE
@@ -516,10 +515,14 @@ HistoryOwnerV2 <- R6::R6Class(
           } else {
             touched <- TRUE
             private$apply_model(record, destination, prompt)
-            private$replay_display(record)
             private$put_record(record)
             self$record <- record
           }
+          # Order is model, then app values, then display, as in Python:
+          # content a callback adds to the chat is replaced by the replay
+          # rather than left trailing the restored history. A selected
+          # not-sent position has no app values to restore.
+          restore_error <- NULL
           if (!not_sent) {
             # Values apply to the app even when the model does not.
             if (!is.null(unavailable)) {
@@ -528,10 +531,33 @@ HistoryOwnerV2 <- R6::R6Class(
               private$model_attached <- TRUE
             }
             touched <- TRUE
-            shiny::withReactiveDomain(
-              private$session,
-              shiny::isolate(private$run_restore_callbacks(values))
+            # A failed callback does not stop the replay: the selected
+            # destination stays browsable behind its restriction.
+            restore_error <- tryCatch(
+              {
+                shiny::withReactiveDomain(
+                  private$session,
+                  shiny::isolate(private$run_restore_callbacks(values))
+                )
+                NULL
+              },
+              error = identity
             )
+          }
+          # The callback failure is the one to report: it is why the view is
+          # restricted, and a display failure here must not hide it.
+          replay_error <- tryCatch(
+            {
+              private$replay_display(record)
+              NULL
+            },
+            error = identity
+          )
+          if (!is.null(restore_error)) {
+            stop(restore_error)
+          }
+          if (!is.null(replay_error)) {
+            stop(replay_error)
           }
           if (!display_only) {
             private$finish_recovery()
