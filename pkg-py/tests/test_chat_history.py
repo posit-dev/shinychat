@@ -4276,6 +4276,195 @@ async def test_postcommit_input_failure_keeps_shared_owner_without_dispatch(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("entry_point", ["normal", "slash"])
+@pytest.mark.parametrize("on_error", ["unhandled", "sanitize", "actual"])
+@pytest.mark.parametrize(
+    "failure", ["destructive_block", "capture_runtime_error", "put_failure"]
+)
+async def test_input_failure_completes_receipt_before_applying_error_policy(
+    tmp_path: Any, request: Any, entry_point: str, on_error: str, failure: str
+) -> None:
+    from shiny.types import NotifyException
+
+    chat, session, _, store = await _make_initialized_live_v2_chat(
+        tmp_path, "receipt_before_policy"
+    )
+    request.addfinalizer(chat.destroy)
+    next(
+        effect
+        for effect in chat._effects
+        if effect._fn.__name__ == "handle_user_input"
+    ).destroy()
+    dispatched: list[str] = []
+
+    @chat.on_user_submit
+    async def submitted(text: str) -> None:
+        dispatched.append(text)
+
+    @chat.slash_command("send", "Send")
+    async def slash(text: str) -> None:
+        dispatched.append(text)
+
+    chat.on_error = cast(Any, on_error)
+    error = RuntimeError(f"injected {failure} failure")
+    precommit = failure != "put_failure"
+    events: list[tuple[str, Any]] = []
+    real_send_action = chat._send_action
+    real_raise_exception = chat._raise_exception
+
+    async def spy_send_action(action: Any) -> None:
+        events.append(("action", action["type"]))
+        await real_send_action(action)
+
+    async def spy_raise_exception(e: BaseException) -> None:
+        try:
+            await real_raise_exception(e)
+        except BaseException as raised:
+            events.append(("raised", raised))
+            raise
+
+    original_put = store.put
+    original_callback = chat._transcript._on_accepted_input
+    with session_context(cast(Any, session)), reactive.isolate():
+        await reactive.flush()
+        transcript_before = _transcript_snapshot(chat)
+        if failure == "destructive_block":
+            chat._destructive_history_blocks_input = True
+        elif failure == "capture_runtime_error":
+            chat._transcript._on_accepted_input = AsyncMock(side_effect=error)
+        else:
+            store.put = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+        payload: dict[str, Any] = (
+            {"text": "held", "attachments": [], "seq": 1}
+            if entry_point == "normal"
+            else {"command": "send", "userText": "held", "echo": True}
+        )
+        payload["client_message_id"] = "held-client"
+        input_id = (
+            chat.user_input_id
+            if entry_point == "normal"
+            else chat._slash_command_id
+        )
+        try:
+            with (
+                patch.object(chat, "_send_action", spy_send_action),
+                patch.object(chat, "_raise_exception", spy_raise_exception),
+                patch("shiny.ui.notification_show", MagicMock()),
+            ):
+                cast(Any, session.input[input_id])._set(payload)
+                await asyncio.wait_for(reactive.flush(), timeout=2)
+        finally:
+            store.put = original_put  # type: ignore[method-assign]
+            chat._transcript._on_accepted_input = original_callback
+
+        receipts = [
+            kind
+            for tag, kind in events
+            if tag == "action" and kind in ("input_received", "input_rejected")
+        ]
+        # Exactly one terminal receipt, and it matches the admission outcome.
+        assert receipts == ["input_rejected" if precommit else "input_received"]
+        sent = [
+            m["action"]
+            for m in session.messages
+            if m["action"]["type"] in ("input_received", "input_rejected")
+        ]
+        assert [a["id"] for a in sent] == ["held-client"]
+        # The configured policy still applies, after the receipt.
+        raised = [value for tag, value in events if tag == "raised"]
+        assert len(raised) == 1
+        receipt_index = next(
+            i
+            for i, (tag, kind) in enumerate(events)
+            if tag == "action" and kind in ("input_received", "input_rejected")
+        )
+        raised_index = next(
+            i for i, (tag, _) in enumerate(events) if tag == "raised"
+        )
+        assert receipt_index < raised_index
+        if on_error == "unhandled":
+            assert raised[0] is error or str(raised[0]).startswith(
+                "Cannot accept user input"
+            )
+            assert not isinstance(raised[0], NotifyException)
+        else:
+            assert isinstance(raised[0], NotifyException)
+            assert raised[0].sanitize == (on_error == "sanitize")
+            assert isinstance(raised[0].__cause__, RuntimeError)
+        assert dispatched == []
+        if precommit:
+            # Nothing was committed, so the draft stays with the browser.
+            assert _transcript_snapshot(chat) == transcript_before
+            assert "held" not in str(chat.user_input())
+        else:
+            assert chat._transcript.read()[-1].message.content == (
+                "held" if entry_point == "normal" else "/send held"
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("on_error", ["unhandled", "sanitize"])
+async def test_slash_handler_failure_after_receipt_sends_no_second_receipt(
+    tmp_path: Any, request: Any, on_error: str
+) -> None:
+    chat, session, _, _ = await _make_initialized_live_v2_chat(
+        tmp_path, "slash_handler_failure_receipt"
+    )
+    request.addfinalizer(chat.destroy)
+    chat.on_error = cast(Any, on_error)
+
+    @chat.slash_command("send", "Send")
+    async def slash(text: str) -> None:
+        raise RuntimeError("handler failed")
+
+    with session_context(cast(Any, session)), reactive.isolate():
+        cast(Any, session.input[chat._slash_command_id])._set(
+            {
+                "command": "send",
+                "userText": "held",
+                "echo": True,
+                "client_message_id": "held-client",
+            }
+        )
+        await reactive.flush()
+    actions = [m["action"] for m in session.messages]
+    assert [
+        a for a in actions if a["type"] in ("input_received", "input_rejected")
+    ] == [{"type": "input_received", "id": "held-client"}]
+
+
+@pytest.mark.anyio
+async def test_generic_rejection_delivery_failure_keeps_original_error(
+    tmp_path: Any, request: Any
+) -> None:
+    chat, session, _, _ = await _make_initialized_live_v2_chat(
+        tmp_path, "generic_rejection_delivery"
+    )
+    request.addfinalizer(chat.destroy)
+    chat.on_error = "unhandled"
+    original = RuntimeError("original failure")
+    raised: list[BaseException] = []
+    real_raise_exception = chat._raise_exception
+
+    async def failing_send_action(action: Any) -> None:
+        raise ConnectionError("transport closed")
+
+    async def spy_raise_exception(e: BaseException) -> None:
+        raised.append(e)
+        await real_raise_exception(e)
+
+    with (
+        session_context(cast(Any, session)),
+        patch.object(chat, "_send_action", failing_send_action),
+        patch.object(chat, "_raise_exception", spy_raise_exception),
+        pytest.warns(UserWarning, match="Could not reject"),
+        pytest.raises(RuntimeError, match="original failure"),
+    ):
+        await chat._handle_input_exception(original, "held-client")
+    assert raised == [original]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["normal", "slash"])
 async def test_first_model_capture_failure_commits_neither_input_owner(
     tmp_path: Any, request: Any, entry_point: str
 ) -> None:
