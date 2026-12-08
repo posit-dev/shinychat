@@ -482,6 +482,7 @@ class Chat:
                 tuple[int, StoredMessage] | None
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
+            self._user_submit_handler_count = 0
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -604,6 +605,7 @@ class Chat:
                         if echo:
                             await self._send_input_rejected(client_message_id)
                         return
+                    echoed_exchange_id: str | None = None
                     if echo:
                         full_text = f"/{command} {user_text}".rstrip()
                         msg = ChatMessage(content=full_text, role="user")
@@ -628,6 +630,9 @@ class Chat:
                                     client_message_id
                                 )
                                 return
+                            echoed_exchange_id = (
+                                self._transcript.open_exchange_id
+                            )
                             await self._send_input_received(client_message_id)
                         except _ModelCaptureError as e:
                             await self._handle_input_exception(
@@ -645,6 +650,10 @@ class Chat:
                             await _utils.wrap_async(
                                 cast(UserSubmitFunction0, reg.handler)
                             )()
+                    # R's dispatch_slash() concludes here too: a slash handler
+                    # that returned with only complete appends has nothing
+                    # left to wait for.
+                    await self._conclude_handler_exchange(echoed_exchange_id)
                 except Exception as e:
                     if committed:
                         await self._send_input_received_after_failure(
@@ -838,6 +847,8 @@ class Chat:
             from shiny import reactive
 
             fn_params = inspect.signature(fn).parameters
+            handler_index = self._user_submit_handler_count
+            self._user_submit_handler_count += 1
 
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
@@ -847,6 +858,7 @@ class Chat:
                     if submission is None:
                         return
                     _, stored = submission
+                    exchange_id = self._transcript.open_exchange_id
                     user_input = UserInput(
                         text=str(stored.content),
                         attachments=stored.attachments,
@@ -865,6 +877,10 @@ class Chat:
                     else:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
+                    # Handlers run in registration order, so only the last
+                    # one knows no other handler will still produce a reply.
+                    if handler_index == self._user_submit_handler_count - 1:
+                        await self._conclude_handler_exchange(exchange_id)
                 except Exception as e:
                     await self._raise_exception(e)
 
@@ -2271,6 +2287,20 @@ class Chat:
 
         self._pending_response_settlements.append(consumers)
         self._schedule_response_settlement_wakeup()
+
+    async def _conclude_handler_exchange(self, exchange_id: str | None) -> None:
+        """Conclude a handler's exchange when it returned with no producer.
+
+        A stream opened by ``append_message_stream()`` is reserved in the
+        transcript synchronously, before the handler can return, so an active
+        stream means the real response will settle the exchange. Otherwise
+        the retained complete appends are the reply: settle the exchange now
+        and run the one response settlement it owes.
+        """
+        if exchange_id is None or self._transcript.active_stream_id is not None:
+            return
+        if await self.history._conclude_handler_exchange(exchange_id):
+            self._schedule_response_settlement()
 
     def _schedule_response_settlement_wakeup(self) -> None:
         if self._cancel_response_settlement_wakeup is not None:

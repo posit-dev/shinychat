@@ -411,6 +411,15 @@ class ChatHistory:
             controller._exchange_recorder.exchange_is_pending(exchange_id)
         )
 
+    async def _conclude_handler_exchange(self, exchange_id: str | None) -> bool:
+        """Settle a handler's exchange that returned with no producer."""
+        controller = self._controller
+        if controller is None:
+            return False
+        return await controller._exchange_recorder.conclude_without_producer(
+            exchange_id
+        )
+
     def _history_submission_admitted(self) -> bool:
         controller = self._controller
         return self._history_action_admitted() and (
