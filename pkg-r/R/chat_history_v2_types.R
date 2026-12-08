@@ -45,10 +45,14 @@ HistV2StateEntry <- S7::new_class(
   )
 )
 
+# The record envelope's `schema_version` is the effective version of the whole
+# v2 message contract, so a stored message carries no version of its own.
+# `version` is a legacy v1 cached-UI marker, kept when a record already has one
+# (R builds before this change, v1 imports) and never invented or required.
 HistV2StoredMessage <- S7::new_class(
   "HistV2StoredMessage",
   properties = list(
-    version = S7::class_integer,
+    version = NULL | S7::class_integer,
     role = S7::class_character,
     segments = S7::class_list,
     attachments = S7::class_list | NULL,
@@ -154,8 +158,8 @@ HistV2Record <- S7::new_class(
 )
 
 # Fresh capture starts without unknown fields. These factories normalize the
-# state version and choose the stored-message version; readers call the
-# classes directly to preserve recorded versions and unknown fields.
+# state version; readers call the classes directly to preserve recorded
+# versions and unknown fields. A fresh stored message has no version.
 new_hist_v2_state_entry <- function(kind, version, mode, data) {
   HistV2StateEntry(
     kind = kind,
@@ -168,7 +172,6 @@ new_hist_v2_state_entry <- function(kind, version, mode, data) {
 
 new_hist_v2_stored_message <- function(role, segments, attachments = NULL) {
   HistV2StoredMessage(
-    version = STORED_UI_VERSION,
     role = role,
     segments = segments,
     attachments = attachments,
@@ -718,10 +721,12 @@ hist_v2_state_entry_to_list <- function(entry) {
 
 hist_v2_stored_message_to_list <- function(message) {
   out <- list(
-    version = unbox_int(message@version),
     role = message@role,
     segments = lapply(message@segments, hist_v2_drop_null_fields)
   )
+  if (!is.null(message@version)) {
+    out <- c(list(version = unbox_int(message@version)), out)
+  }
   if (!is.null(message@attachments)) {
     out$attachments <- message@attachments
   }
@@ -911,12 +916,24 @@ hist_v2_state_entry_from_list <- function(data) {
 
 hist_v2_stored_message_from_list <- function(data) {
   hist_v2_check_object(data, "StoredMessage")
-  hist_v2_check_fields(data, c("version", "role", "segments"), "StoredMessage")
+  hist_v2_check_fields(data, c("role", "segments"), "StoredMessage")
+  # An absent or null `version` is the unversioned v2 shape. A present legacy
+  # marker must be a whole number, so it round-trips as written.
+  if (
+    !is.null(data$version) &&
+      (!is.numeric(data$version) ||
+        length(data$version) != 1L ||
+        is.na(data$version) ||
+        abs(data$version) > .Machine$integer.max ||
+        data$version != trunc(data$version))
+  ) {
+    hist_v2_invalid_record("StoredMessage version must be an integer.")
+  }
   hist_v2_check_string(data$role, "StoredMessage role")
   hist_v2_check_list(data$segments, "StoredMessage segments")
   hist_v2_check_list(data$attachments, "StoredMessage attachments")
   HistV2StoredMessage(
-    version = as.integer(data$version),
+    version = if (is.null(data$version)) NULL else as.integer(data$version),
     role = as.character(data$role),
     segments = as.list(data$segments),
     attachments = data$attachments,
