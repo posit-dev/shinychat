@@ -7,57 +7,124 @@ from shinychat.playwright import ChatController
 HERE = Path(__file__).parent
 
 
-def test_invalid_parent_disables_edit_but_valid_parent_stays_editable(
+def test_invalid_first_exchange_denies_follow_up_with_no_recovery(
+    page: Page, local_app: ShinyAppProc
+) -> None:
+    """An input-bearing invalid leaf with no valid parent is view-only."""
+    page.goto(local_app.url)
+    chat = ChatController(page, "chat")
+    expect(chat.loc).to_be_visible(timeout=30_000)
+    page.get_by_label("Fail checkpoint capture").check()
+
+    chat.set_user_input("invalid start")
+    expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
+    chat.send_user_input(method="enter")
+    chat.expect_latest_message("Echo: invalid start", timeout=10_000)
+
+    # The response completed (`ok`), but its context was not captured, so a
+    # typed follow-up is denied. The copy must not claim the message was
+    # never sent, and with no valid parent there is nothing to retry or edit.
+    status = chat.loc.locator(".shiny-chat-readonly").get_by_role("status")
+    expect(status).to_contain_text("saved context couldn't be verified")
+    expect(status).not_to_contain_text("not sent")
+    expect(chat.loc_input).to_be_hidden(timeout=30_000)
+    first_user = page.locator(".shiny-chat-user-message").first
+    first_user.hover()
+    expect(
+        first_user.get_by_role("button", name="Retry message")
+    ).to_have_count(0)
+    expect(first_user.get_by_role("button", name="Edit message")).to_have_count(
+        0
+    )
+
+
+def test_invalid_leaf_recovers_through_valid_parent_with_retry(
     page: Page, local_app: ShinyAppProc
 ) -> None:
     page.goto(local_app.url)
     chat = ChatController(page, "chat")
     expect(chat.loc).to_be_visible(timeout=30_000)
     capture_failure = page.get_by_label("Fail checkpoint capture")
-    capture_failure.check()
 
-    chat.set_user_input("invalid start")
+    chat.set_user_input("healthy parent")
     expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
     chat.send_user_input(method="enter")
-    chat.expect_latest_message("Echo: invalid start", timeout=10_000)
+    chat.expect_latest_message("Echo: healthy parent", timeout=10_000)
     expect(chat.loc_input).to_be_editable(timeout=30_000)
-    first_user = page.locator(".shiny-chat-user-message").first
-    first_user.hover()
-    first_edit = first_user.get_by_role("button", name="Edit message")
-    expect(first_edit).to_have_attribute("aria-disabled", "true")
-    first_edit.hover()
-    expect(page.get_by_role("tooltip")).to_have_text(
-        "This message can't be edited."
-    )
 
-    # The failed root and first settlement remain invalid. Once capture works,
-    # the second exchange settles as a valid checkpoint for the third input.
-    capture_failure.uncheck()
-    chat.set_user_input("healthy checkpoint")
+    capture_failure.check()
+    chat.set_user_input("unverified child")
     chat.send_user_input(method="enter")
-    chat.expect_latest_message("Echo: healthy checkpoint", timeout=10_000)
-    expect(chat.loc_input).to_be_editable(timeout=30_000)
-    second_user = page.locator(".shiny-chat-user-message").nth(1)
-    expect(
-        second_user.get_by_role("button", name="Edit message")
-    ).to_have_attribute("aria-disabled", "true")
+    chat.expect_latest_message("Echo: unverified child", timeout=10_000)
 
-    chat.set_user_input("editable input")
-    chat.send_user_input(method="enter")
-    chat.expect_latest_message("Echo: editable input", timeout=10_000)
-    expect(chat.loc_input).to_be_editable(timeout=30_000)
-    third_user = page.locator(".shiny-chat-user-message").nth(2)
-    third_user.hover()
+    # `ok` + `invalid`: typed follow-up is denied, recovery is Retry or Edit
+    # through the valid parent.
+    status = chat.loc.locator(".shiny-chat-readonly").get_by_role("status")
+    expect(status).to_contain_text("Retry or edit your message")
+    expect(status).not_to_contain_text("not sent")
+    expect(chat.loc_input).to_be_hidden(timeout=30_000)
+    denied_user = page.locator(".shiny-chat-user-message").nth(1)
+    denied_user.hover()
     expect(
-        third_user.get_by_role("button", name="Retry message")
-    ).to_have_count(0)
-    third_user.get_by_role("button", name="Edit message").click()
-    expect(
-        third_user.get_by_role("textbox", name="Chat message")
+        denied_user.get_by_role("button", name="Edit message")
     ).to_be_visible()
-    expect(
-        first_user.get_by_role("button", name="Edit message")
-    ).to_have_attribute("aria-disabled", "true")
+
+    capture_failure.uncheck()
+    denied_user.get_by_role("button", name="Retry message").click()
+    # The denied reply has the same text as the retried one, so wait for the
+    # read-only bar to clear rather than for the message.
+    expect(chat.loc.locator(".shiny-chat-readonly")).to_have_count(
+        0, timeout=15_000
+    )
+    chat.expect_latest_message("Echo: unverified child", timeout=15_000)
+    expect(chat.loc_input).to_be_editable(timeout=30_000)
+    # The denied branch stays in the saved tree, but only valid checkpoints
+    # are navigable, so the transcript shows the recovered exchange alone.
+    expect(page.locator(".shiny-chat-user-message")).to_have_count(2)
+    expect(page.locator(".shiny-chat-sibling-nav")).to_have_count(0)
+
+    # The retried exchange captured a valid checkpoint, so conversation
+    # continues normally.
+    chat.set_user_input("after recovery")
+    expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
+    chat.send_user_input(method="enter")
+    chat.expect_latest_message("Echo: after recovery", timeout=10_000)
+    expect(chat.loc_input).to_be_editable(timeout=30_000)
+
+
+def test_invalid_leaf_recovers_through_valid_parent_with_edit(
+    page: Page, local_app: ShinyAppProc
+) -> None:
+    page.goto(local_app.url)
+    chat = ChatController(page, "chat")
+    expect(chat.loc).to_be_visible(timeout=30_000)
+    capture_failure = page.get_by_label("Fail checkpoint capture")
+
+    chat.set_user_input("healthy parent")
+    expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
+    chat.send_user_input(method="enter")
+    chat.expect_latest_message("Echo: healthy parent", timeout=10_000)
+
+    capture_failure.check()
+    chat.set_user_input("unverified child")
+    chat.send_user_input(method="enter")
+    chat.expect_latest_message("Echo: unverified child", timeout=10_000)
+    expect(chat.loc_input).to_be_hidden(timeout=30_000)
+
+    capture_failure.uncheck()
+    denied_user = page.locator(".shiny-chat-user-message").nth(1)
+    denied_user.hover()
+    denied_user.get_by_role("button", name="Edit message").click()
+    editor = denied_user.get_by_role("textbox", name="Chat message")
+    expect(editor).to_be_visible(timeout=5_000)
+    editor.click()
+    editor.press("ControlOrMeta+a")
+    editor.press_sequentially("edited child")
+    denied_user.locator(".shiny-chat-btn-send").click()
+
+    chat.expect_latest_message("Echo: edited child", timeout=15_000)
+    expect(chat.loc_input).to_be_editable(timeout=30_000)
+    expect(page.locator(".shiny-chat-user-message")).to_have_count(2)
 
 
 def test_edit_creates_branch_and_regenerates(
