@@ -3047,6 +3047,80 @@ test_that("explicit save can capture a valid leaf before older settlement runs",
   })
 })
 
+# An explicitly saved empty pending draft root saves (shinychat#bmcv):
+# the draft is a started exchange whose durability Python's explicit save
+# permits (`save_current_locked()`). Restoring the stored draft materializes
+# its root as the genuinely empty, idle pending draft root.
+test_that("an explicit save persists a restored empty pending draft root", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  draft <- hist_v2_detach_record(new_hist_v2_record("started draft"))
+  store$put(partition, draft)
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = draft$id, {
+    owner <- resolve_history_owner(session, "chat")
+    root_id <- hist_v2_root_id(owner$record)
+    expect_identical(owner$record@active_leaf, root_id)
+    expect_identical(owner$record@nodes[[root_id]]@status, "pending")
+    expect_identical(owner$record@nodes[[root_id]]@checkpoint, "valid")
+    expect_null(owner$record@nodes[[root_id]]@input)
+    expect_length(owner$record@nodes[[root_id]]@messages, 0L)
+
+    puts_before <- length(store$puts)
+    expect_true(owner$save())
+    expect_length(store$puts, puts_before + 1L)
+    saved <- store$get(partition, draft$id)
+    expect_identical(saved$nodes[[root_id]]$status, "pending")
+    expect_identical(saved$nodes[[root_id]]$checkpoint, "valid")
+    expect_null(saved$nodes[[root_id]]$input)
+    expect_length(saved$nodes[[root_id]]$messages, 0L)
+
+    # A draft root that streamed content is no longer genuinely empty: with
+    # its checkpoint still valid, only the draft's emptiness can keep the
+    # refusal that a streamed inputless root must keep.
+    owner$record@nodes[[root_id]]@messages <- list(
+      new_hist_v2_captured_message(
+        "assistant",
+        list(list(content = "streamed", content_type = "markdown"))
+      )
+    )
+    expect_false(owner$save())
+    expect_length(store$puts, puts_before + 1L)
+  })
+})
+
+# A pending child keeps the refusal even when its stored checkpoint field
+# says valid: only the root draft is eligible (shinychat#bmcv). Without the
+# explicit checkpoint the validity gate alone would refuse, and the test
+# would not pin the pending guard's own boundary.
+test_that("a pending non-root leaf still refuses an explicit save", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  record <- new_hist_v2_record("open exchange")
+  record <- hist_v2_open_exchange(
+    record,
+    input = new_hist_v2_stored_message(
+      "user",
+      list(list(content = "question", content_type = "markdown"))
+    )
+  )
+  record@nodes[[record@active_leaf]]@checkpoint <- "valid"
+  detached <- hist_v2_detach_record(record)
+  store$put(partition, detached)
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = detached$id, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(
+      owner$record@nodes[[owner$record@active_leaf]]@status,
+      "pending"
+    )
+    expect_false(
+      identical(owner$record@active_leaf, hist_v2_root_id(owner$record))
+    )
+    puts_before <- length(store$puts)
+    expect_false(owner$save())
+    expect_length(store$puts, puts_before)
+  })
+})
+
 # --- chat_history_on_response(): the stream-completion capture seam --------
 #
 # The seam moved from the retired v1 runtime to chat_history_v2.R.
