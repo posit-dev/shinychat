@@ -771,7 +771,13 @@ async def test_v2_recorder_persists_one_input_response_and_replays_display():
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "hello")
     )
-    await complete_reply(transcript, recorder, exchange_id, _stored_message("assistant", "hi"), icon="<i>bot</i>")
+    await complete_reply(
+        transcript,
+        recorder,
+        exchange_id,
+        _stored_message("assistant", "hi"),
+        icon="<i>bot</i>",
+    )
 
     record = recorder.record
     assert isinstance(record, ConversationRecordV2)
@@ -915,7 +921,9 @@ async def test_v2_attachment_input_captures_display_and_strips_model_text(
     first = await transcript.record_accepted_input_and_notify(
         _attachment_input()
     )
-    await complete_reply(transcript, recorder, first, _stored_message("assistant", "Thanks"))
+    await complete_reply(
+        transcript, recorder, first, _stored_message("assistant", "Thanks")
+    )
     # A second accepted input closes the first exchange's node and captures
     # its turns state, completing the record for the assertions below.
     await transcript.record_accepted_input_and_notify(
@@ -1311,7 +1319,12 @@ async def test_v2_active_rename_survives_later_capture_in_file_store(
     )
     assert recorder.record is not None
     await controller.rename(recorder.record.id, "Renamed")
-    await complete_reply(transcript, recorder, exchange_id, _stored_message("assistant", "answer"))
+    await complete_reply(
+        transcript,
+        recorder,
+        exchange_id,
+        _stored_message("assistant", "answer"),
+    )
 
     stored = await store.get(part(), recorder.record.id)
     assert isinstance(stored, ConversationRecordV2)
@@ -1349,7 +1362,12 @@ async def test_v2_inactive_rename_does_not_affect_active_recorder_capture() -> (
     active_id = recorder.record.id
 
     await controller.rename(inactive.id, "Renamed inactive")
-    await complete_reply(transcript, recorder, exchange_id, _stored_message("assistant", "active answer"))
+    await complete_reply(
+        transcript,
+        recorder,
+        exchange_id,
+        _stored_message("assistant", "active answer"),
+    )
 
     stored_inactive = await store.get(part(), inactive.id)
     stored_active = await store.get(part(), active_id)
@@ -8666,7 +8684,12 @@ async def test_v2_recorder_user_append_after_exchange_creates_settled_inputless_
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "question")
     )
-    await complete_reply(transcript, recorder, exchange_id, _stored_message("assistant", "answer"))
+    await complete_reply(
+        transcript,
+        recorder,
+        exchange_id,
+        _stored_message("assistant", "answer"),
+    )
     record = recorder.record
     assert isinstance(record, ConversationRecordV2)
     assert record.nodes[exchange_id].checkpoint == "candidate"
@@ -8795,7 +8818,9 @@ async def test_v2_recorder_assistant_append_in_pending_exchange_waits_for_real_r
         saves.append(values)
 
     store = InMemoryConversationStore()
-    controller, _ = _make_controller(store=store, save_callbacks=[save_callback])
+    controller, _ = _make_controller(
+        store=store, save_callbacks=[save_callback]
+    )
     recorder = controller._exchange_recorder
     assert recorder is not None
     transcript = ChatTranscript(
@@ -8879,6 +8904,49 @@ async def test_v2_recorder_assistant_append_in_pending_exchange_waits_for_real_r
         message.as_stored_message().content
         for message in stored.nodes[exchange_id].messages
     ] == ["notice", "answer"]
+
+
+@pytest.mark.anyio
+async def test_v2_recorder_complete_assistant_append_alone_does_not_settle_exchange() -> (
+    None
+):
+    # R's append_ui() buffers a complete append in the pending exchange; only
+    # the response stream (or the failure/cancel paths) settles it. A handler
+    # whose only output is a complete append leaves the exchange pending and
+    # unresolved, and later input treats it as an unresolved predecessor.
+    saves: list[dict[str, Any]] = []
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store, save_callbacks=[saves.append])
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_message_committed=recorder.message_committed,
+    )
+    first = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "question")
+    )
+    saves_at_admission = len(saves)
+    await transcript.append(
+        TranscriptEntry(message=_stored_message("assistant", "the reply")),
+        exchange_id=first,
+        send=_sent,
+    )
+    record = recorder.record
+    assert isinstance(record, ConversationRecordV2)
+    node = record.nodes[first]
+    assert node.status == "pending"
+    assert record.response_count == 0
+    assert len(saves) == saves_at_admission
+    assert not await recorder.response_settled()
+
+    second = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "next question")
+    )
+    assert second != first
+    assert record.nodes[second].parent_id == first
+    assert record.nodes[first].status != "ok"
+    assert record.nodes[first].checkpoint_state != "valid"
 
 
 @pytest.mark.anyio
@@ -9124,7 +9192,12 @@ async def test_v2_recorder_user_stream_after_settled_exchange_opens_inputless_ch
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "question")
     )
-    await complete_reply(transcript, recorder, exchange_id, _stored_message("assistant", "answer"))
+    await complete_reply(
+        transcript,
+        recorder,
+        exchange_id,
+        _stored_message("assistant", "answer"),
+    )
     record = recorder.record
     assert isinstance(record, ConversationRecordV2)
     assert record.nodes[exchange_id].status == "ok"

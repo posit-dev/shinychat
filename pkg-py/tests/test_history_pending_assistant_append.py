@@ -276,6 +276,7 @@ async def test_pre_reply_assistant_append_shares_the_pending_exchange(
     assert isinstance(stored, ConversationRecordV2)
     assert list(stored.nodes) == list(record.nodes)
     assert [
-        m.as_stored_message().content for m in stored.nodes[exchange_id].messages
+        m.as_stored_message().content
+        for m in stored.nodes[exchange_id].messages
     ] == ["notice", "real answer"]
     assert stored.response_count == 3

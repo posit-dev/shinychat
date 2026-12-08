@@ -1169,9 +1169,7 @@ class _ExchangeRecorder:
                     # marker and no partial UI becomes durable. A pending
                     # exchange that already has children is a late
                     # response, handled below.
-                    self.record.append_message(
-                        target, captured, settles=False
-                    )
+                    self.record.append_message(target, captured, settles=False)
                     await self.persist_record_locked()
                     return
                 has_children = is_assistant and _has_children(
