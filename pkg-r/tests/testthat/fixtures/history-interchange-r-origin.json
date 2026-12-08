@@ -1,0 +1,255 @@
+{
+  "description": "A schema-2 record written by R's FileConversationStore from a real chat_server() + ellmer client. The first input carries the legacy message version marker. Opened by Python as display-only interchange. Regenerate with SHINYCHAT_WRITE_INTERCHANGE_FIXTURE=1 make r-check-tests FILTER=interchange, then make r-sync-fixtures. The x_future_* fields stand in for fields a newer writer adds.",
+  "origin": "r",
+  "record": {
+    "schema_version": 2,
+    "id": "c_001a257777b218e5a16c9b4",
+    "title": "first question",
+    "response_count": 3,
+    "created_at": "2026-12-08T21:02:57Z",
+    "updated_at": "2026-12-08T21:02:58Z",
+    "client_info": {
+      "provider": "deterministic",
+      "model": "deterministic-model"
+    },
+    "nodes": {
+      "n_0000": {
+        "children": [
+          "n_0001"
+        ],
+        "selected_child": "n_0001",
+        "created_at": "2026-12-08T21:02:57Z",
+        "status": "pending",
+        "messages": [],
+        "state": {
+          "shinychat:turns": {
+            "kind": "shinychat:turns",
+            "version": 1,
+            "mode": "snapshot",
+            "data": []
+          },
+          "shinychat:system_prompt": {
+            "kind": "shinychat:system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          },
+          "shinychat:values": {
+            "kind": "shinychat:values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "first"
+            }
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "n_0001": {
+        "parent_id": "n_0000",
+        "children": [
+          "n_0002",
+          "n_0003"
+        ],
+        "selected_child": "n_0003",
+        "created_at": "2026-12-08T21:02:57Z",
+        "status": "ok",
+        "input": {
+          "version": 1,
+          "role": "user",
+          "segments": [
+            {
+              "content": "first question",
+              "content_type": "markdown"
+            }
+          ]
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: first question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:turns": {
+            "kind": "shinychat:turns",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::UserTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"first question\"]}]}]}]}]}]}",
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::AssistantTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\",\"json\",\"tokens\",\"cost\",\"duration\",\"finish_reason\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"reply: first question\"]}]}]}]},{\"type\":\"list\",\"attributes\":{},\"value\":[]},{\"type\":\"double\",\"attributes\":{},\"value\":[14,21,0]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"character\",\"attributes\":{},\"value\":[null]}]}]}"
+            ]
+          },
+          "shinychat:system_prompt": {
+            "kind": "shinychat:system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "n_0002": {
+        "parent_id": "n_0001",
+        "children": [],
+        "created_at": "2026-12-08T21:02:58Z",
+        "status": "ok",
+        "input": {
+          "role": "user",
+          "segments": [
+            {
+              "content": "second question",
+              "content_type": "markdown"
+            }
+          ]
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: second question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:values": {
+            "kind": "shinychat:values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "second"
+            }
+          },
+          "shinychat:turns": {
+            "kind": "shinychat:turns",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::UserTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"second question\"]}]}]}]}]}]}",
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::AssistantTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\",\"json\",\"tokens\",\"cost\",\"duration\",\"finish_reason\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"reply: second question\"]}]}]}]},{\"type\":\"list\",\"attributes\":{},\"value\":[]},{\"type\":\"double\",\"attributes\":{},\"value\":[15,22,0]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"character\",\"attributes\":{},\"value\":[null]}]}]}"
+            ]
+          },
+          "shinychat:system_prompt": {
+            "kind": "shinychat:system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "n_0003": {
+        "parent_id": "n_0001",
+        "children": [],
+        "created_at": "2026-12-08T21:02:58Z",
+        "status": "ok",
+        "input": {
+          "role": "user",
+          "segments": [
+            {
+              "content": "edited question",
+              "content_type": "markdown"
+            }
+          ]
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: edited question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:values": {
+            "kind": "shinychat:values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "edited"
+            }
+          },
+          "shinychat:turns": {
+            "kind": "shinychat:turns",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::UserTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"edited question\"]}]}]}]}]}]}",
+              "{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::AssistantTurn\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"contents\",\"json\",\"tokens\",\"cost\",\"duration\",\"finish_reason\"]}},\"value\":[{\"type\":\"list\",\"attributes\":{},\"value\":[{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"version\",\"class\",\"props\"]}},\"value\":[{\"type\":\"double\",\"attributes\":{},\"value\":[1]},{\"type\":\"character\",\"attributes\":{},\"value\":[\"ellmer::ContentText\"]},{\"type\":\"list\",\"attributes\":{\"names\":{\"type\":\"character\",\"attributes\":{},\"value\":[\"text\"]}},\"value\":[{\"type\":\"character\",\"attributes\":{},\"value\":[\"reply: edited question\"]}]}]}]},{\"type\":\"list\",\"attributes\":{},\"value\":[]},{\"type\":\"double\",\"attributes\":{},\"value\":[15,22,0]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"double\",\"attributes\":{},\"value\":[\"NA\"]},{\"type\":\"character\",\"attributes\":{},\"value\":[null]}]}]}"
+            ],
+            "x_future_entry_field": [
+              1,
+              "two"
+            ]
+          },
+          "shinychat:system_prompt": {
+            "kind": "shinychat:system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          }
+        },
+        "checkpoint": "valid",
+        "x_future_node_field": {
+          "kept": true
+        }
+      }
+    },
+    "next_node_seq": 4,
+    "active_leaf": "n_0003",
+    "x_future_record_field": "kept"
+  },
+  "expect": {
+    "active_leaf": "n_0003",
+    "sibling_leaf": "n_0002",
+    "display": {
+      "n_0003": [
+        [
+          "user",
+          "first question"
+        ],
+        [
+          "assistant",
+          "reply: first question"
+        ],
+        [
+          "user",
+          "edited question"
+        ],
+        [
+          "assistant",
+          "reply: edited question"
+        ]
+      ],
+      "n_0002": [
+        [
+          "user",
+          "first question"
+        ],
+        [
+          "assistant",
+          "reply: first question"
+        ],
+        [
+          "user",
+          "second question"
+        ],
+        [
+          "assistant",
+          "reply: second question"
+        ]
+      ]
+    }
+  }
+}
