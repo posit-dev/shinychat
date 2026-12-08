@@ -198,6 +198,22 @@ HistoryOwnerV2 <- R6::R6Class(
     # coherent selected checkpoint. The ExtendedTask's busy state is irrelevant.
     save = function() {
       record <- self$record
+      # A pending active leaf refuses unless it is the record's genuinely
+      # empty draft root (no input, no messages): an explicitly saved draft
+      # is durable, matching Python's `save_current_locked()`. Every other
+      # pending position keeps its refusal -- staged slash candidates and
+      # streamed or input-bearing positions are non-root children or carry
+      # content, and an in-flight root stream has already moved the fresh
+      # root off its valid checkpoint (`open_ui_stream()`) or holds the
+      # responding phase, which the `idle()` gate refuses. The root is
+      # looked up only for a pending leaf, like Python's `root_id`, so a
+      # corrupt tree aborts there and a settled leaf never touches it.
+      leaf <- if (is.null(record)) NULL else record@nodes[[record@active_leaf]]
+      empty_draft_root <- !is.null(leaf) &&
+        identical(leaf@status, "pending") &&
+        identical(record@active_leaf, hist_v2_root_id(record)) &&
+        is.null(leaf@input) &&
+        length(leaf@messages) == 0L
       if (
         is.null(record) ||
           !private$idle(
@@ -211,8 +227,8 @@ HistoryOwnerV2 <- R6::R6Class(
           !private$model_attached ||
           !private$source_writable() ||
           !is.null(private$restriction) ||
-          identical(record@nodes[[record@active_leaf]]@status, "pending") ||
-          !identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
+          !identical(leaf@checkpoint, "valid") ||
+          (identical(leaf@status, "pending") && !empty_draft_root)
       ) {
         return(invisible(FALSE))
       }
