@@ -148,7 +148,7 @@ Retry/Edit restores the valid parent and always creates a new sibling, including
 
 Request matching and transition completion coordinate interaction, not checkpoint validity. Ordinary busy/admission gates still protect response work.
 
-Full load/switch instead replays target display, applies recorded state, installs the record, then restores app values and publishes metadata. Sibling browsing restores values before replaying target display. All use the same restoration role; raw Shiny inputs require app updates. Mechanical selection never calls app capture just to leave a position. New chat has no saved target, so it does not call `on_restore`.
+Full load/switch instead replays target display, applies recorded state, installs the record, then restores app values and publishes metadata. Sibling browsing restores values before replaying target display. A browse that fails after it started changing the live model, saved selection, or screen, for any reason other than an `on_restore` failure (model restore, store write, display replay), takes the failed-restore cleanup in both languages: reset to an empty draft with no restriction, never a half-applied position, and the saved record stays as the last successful write left it. Only an `on_restore` failure installs `app_restore_failed` and keeps the destination browsable. Publication after a successful write (conversation list, metadata) is best-effort and warns. All use the same restoration role; raw Shiny inputs require app updates. Mechanical selection never calls app capture just to leave a position. New chat has no saved target, so it does not call `on_restore`.
 
 ## Sessions and storage
 
