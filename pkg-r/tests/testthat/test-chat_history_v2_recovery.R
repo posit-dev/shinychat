@@ -290,6 +290,42 @@ test_that("an unsupported turns version is a classified cause; malformed beats i
   expect_match(conditionMessage(err), "Invalid shinychat:turns entry")
 })
 
+test_that("typed continuation is denied from an input-bearing invalid leaf of any status", {
+  fx <- rc_fixture()
+  with_hist_v2_chat(fx$client, fx$store, {
+    owner <- resolve_history_owner(session, "chat")
+    private <- rc_private(owner)
+    leaf_with <- function(status, checkpoint, input) {
+      record <- hist_v2_open_exchange(
+        new_hist_v2_record("t"),
+        if (input) {
+          new_hist_v2_stored_message(
+            "user",
+            list(list(content = "q", content_type = "markdown"))
+          )
+        }
+      )
+      id <- record@active_leaf
+      node <- record@nodes[[id]]
+      node@status <- status
+      node@checkpoint <- checkpoint
+      record@nodes[[id]] <- node
+      record
+    }
+    # Python shares this rule (shinychat#gvga): neither status nor `not_sent`
+    # matters, and an `ok` response whose capture failed is still denied.
+    for (status in c("ok", "error", "cancelled")) {
+      owner$record <- leaf_with(status, "invalid", TRUE)
+      expect_false(private$continuation_allowed(), info = status)
+    }
+    owner$record <- leaf_with("ok", "valid", TRUE)
+    expect_true(private$continuation_allowed())
+    # An inputless invalid position has nothing displayed to lose.
+    owner$record <- leaf_with("ok", "invalid", FALSE)
+    expect_true(private$continuation_allowed())
+  })
+})
+
 test_that("continuation restrictions keep the first reason and gate resubmit by target", {
   fx <- rc_fixture()
   with_hist_v2_chat(fx$client, fx$store, {

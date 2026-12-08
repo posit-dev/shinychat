@@ -283,6 +283,17 @@ validity are separate: a cancelled or errored response can still be a valid
 checkpoint when all required state was captured reliably. A store-write error
 with reliable state is a durability failure, not a state-capture failure.
 
+When a response's checkpoint is invalid, the exchange keeps its true outcome:
+a response that completed stays a success and one that failed stays an error.
+Because the model isn't known to hold that exchange, the message box becomes
+read-only, and a follow-up submitted by other means is refused without running
+the app. This applies whatever the response outcome. Instead, use **Retry** or
+edit the message: Shinychat restores the valid message before it and creates a
+new version, and the version that couldn't be captured stays saved. If the failed exchange was the first one, there is no valid message to
+go back to, so the conversation can be viewed but not continued; start a new
+chat. A position with no message of its own, such as a greeting or note, can
+still be continued.
+
 History does not save streamed display fragments between terminal boundaries.
 A hard process crash can therefore lose the unfinished question and answer.
 For a source-isolated restored viewer, history projects paths to coherent
