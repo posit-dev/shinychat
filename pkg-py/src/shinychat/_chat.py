@@ -483,6 +483,10 @@ class Chat:
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
             self._user_submit_effects: list[Effect_] = []
+            # The exchange an earlier (non-last) handler raised for: the
+            # last live handler concludes it as an error even if it
+            # appended nothing itself.
+            self._failed_submit_exchange_id: str | None = None
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -889,19 +893,28 @@ class Chat:
                         await afunc()
                     if self._is_last_live_submit_handler(handle_user_input):
                         concluding = True
-                        await self._conclude_handler_exchange(exchange_id)
+                        failed_earlier = (
+                            exchange_id is not None
+                            and self._failed_submit_exchange_id == exchange_id
+                        )
+                        await self._conclude_handler_exchange(
+                            exchange_id, failed=failed_earlier
+                        )
                 except Exception as e:
                     # A handler that raised has finished: settle its exchange
                     # as an error (as R's on_response_error does) rather than
                     # leave it pending. A conclusion failure is not a handler
-                    # failure, and an earlier handler leaves the exchange to
-                    # a later one.
-                    if not concluding and self._is_last_live_submit_handler(
-                        handle_user_input
-                    ):
+                    # failure. An earlier handler leaves the exchange to a
+                    # later one, but records its failure so the last live
+                    # handler concludes the exchange as an error.
+                    if concluding:
+                        pass
+                    elif self._is_last_live_submit_handler(handle_user_input):
                         await self._conclude_failed_handler_exchange(
                             exchange_id
                         )
+                    else:
+                        self._failed_submit_exchange_id = exchange_id
                     await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
