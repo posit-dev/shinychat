@@ -35,6 +35,8 @@ A partition `(chat_id, scope)` holds multiple conversations. Each conversation h
 
 Each node has parent/child links, remembered `selected_child`, optional input, captured messages, versioned state entries, response outcome, and checkpoint classification. The root is the unique parentless node, not a hard-coded identifier.
 
+The record's `schema_version` is the effective version of the whole v2 message and display contract. A stored input and a captured message carry no version of their own, and a fresh capture in either language omits one. A message `version` field is a legacy v1 cached-UI marker, not a second schema gate: readers accept its absence, never branch on its value for display, restore, or submission, and preserve it as known data when an existing or v1-imported record already has one. Only the outer `schema_version` and the state-entry `version` have reader semantics.
+
 - **`active_leaf` selects a root-to-position path.** Other branches remain stored but are not displayed.
 - **`selected_child` remembers a choice at each parent.** Switching branches preserves the other branch's remembered descendants.
 - **Checkpoint selection stays inside a chosen subtree.** It follows eligible remembered children, falls back to the newest eligible child when needed, and returns a valid destination or none. Browsing also admits a known terminal incomplete outcome (a not-sent preparation, or an explicit `cancelled` + `invalid` exchange); this is a display destination, not a model checkpoint. An invalid flag alone never grants that capability.
