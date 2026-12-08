@@ -594,6 +594,7 @@ class Chat:
                 echo = bool(data.get("echo", True))
                 committed = False
                 receipt_sent = False
+                handler_exchange_id: str | None = None
 
                 def mark_committed() -> None:
                     nonlocal committed
@@ -633,6 +634,7 @@ class Chat:
                         receipt_sent = True
                     cmds = self._slash_commands()
                     reg = cmds.get(command) if cmds else None
+                    handler_exchange_id = echoed_exchange_id
                     if reg is not None and reg.handler is not None:
                         if reg.takes_args:
                             await _utils.wrap_async(
@@ -645,8 +647,17 @@ class Chat:
                     # R's dispatch_slash() concludes here too: a slash handler
                     # that returned with only complete appends has nothing
                     # left to wait for.
+                    handler_exchange_id = None
                     await self._conclude_handler_exchange(echoed_exchange_id)
                 except Exception as e:
+                    if handler_exchange_id is not None:
+                        # The handler raised: settle its exchange as an error
+                        # (R's on_response_error) instead of leaving it
+                        # pending. A conclusion failure is not a handler
+                        # failure and never reaches here.
+                        await self._conclude_failed_handler_exchange(
+                            handler_exchange_id
+                        )
                     if committed:
                         if not receipt_sent:
                             await self._send_input_received_after_failure(
@@ -850,6 +861,8 @@ class Chat:
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
             async def handle_user_input():
+                exchange_id: str | None = None
+                concluding = False
                 try:
                     submission = self._normal_user_submission()
                     if submission is None:
@@ -874,17 +887,21 @@ class Chat:
                     else:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
-                    # Handlers run in registration order, so only the last
-                    # live one knows no other handler will still produce a
-                    # reply.
-                    live = [
-                        effect
-                        for effect in self._user_submit_effects
-                        if not effect._destroyed
-                    ]
-                    if live and live[-1] is handle_user_input:
+                    if self._is_last_live_submit_handler(handle_user_input):
+                        concluding = True
                         await self._conclude_handler_exchange(exchange_id)
                 except Exception as e:
+                    # A handler that raised has finished: settle its exchange
+                    # as an error (as R's on_response_error does) rather than
+                    # leave it pending. A conclusion failure is not a handler
+                    # failure, and an earlier handler leaves the exchange to
+                    # a later one.
+                    if not concluding and self._is_last_live_submit_handler(
+                        handle_user_input
+                    ):
+                        await self._conclude_failed_handler_exchange(
+                            exchange_id
+                        )
                     await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
@@ -2301,19 +2318,67 @@ class Chat:
         self._pending_response_settlements.append(consumers)
         self._schedule_response_settlement_wakeup()
 
-    async def _conclude_handler_exchange(self, exchange_id: str | None) -> None:
-        """Conclude a handler's exchange when it returned with no producer.
+    async def _conclude_handler_exchange(
+        self, exchange_id: str | None, *, failed: bool = False
+    ) -> None:
+        """Conclude a handler's exchange when it finished with no producer.
 
         A stream opened by ``append_message_stream()`` is reserved in the
         transcript synchronously, before the handler can return, so an active
         stream means the real response will settle the exchange. Otherwise
         the retained complete appends are the reply: settle the exchange now
-        and run the one response settlement it owes.
+        and run the one response settlement it owes. ``failed`` settles the
+        exchange of a handler that raised, as an error outcome.
+
+        A failed model capture still leaves the exchange finished (its
+        checkpoint invalid), so the settlement runs and publishes the denial
+        before the capture error propagates.
         """
         if exchange_id is None or self._transcript.active_stream_id is not None:
             return
-        if await self.history._conclude_handler_exchange(exchange_id):
+        was_pending = self.history._append_awaits_response(exchange_id)
+        try:
+            concluded = await self.history._conclude_handler_exchange(
+                exchange_id, failed=failed
+            )
+        except BaseException:
+            if was_pending and not self.history._append_awaits_response(
+                exchange_id
+            ):
+                self._schedule_response_settlement()
+            raise
+        if concluded:
             self._schedule_response_settlement()
+
+    async def _conclude_failed_handler_exchange(
+        self, exchange_id: str | None
+    ) -> None:
+        """Settle the exchange of a handler that raised, then let the
+        handler's own error propagate.
+
+        A conclusion failure here must not replace the handler's error, which
+        is what the app's error policy reports.
+        """
+        try:
+            await self._conclude_handler_exchange(exchange_id, failed=True)
+        except Exception as error:
+            warnings.warn(
+                f"Could not settle the exchange of a failed handler: {error}",
+                stacklevel=2,
+            )
+
+    def _is_last_live_submit_handler(self, handler: Effect_) -> bool:
+        """Whether ``handler`` is the last live ``on_user_submit`` handler.
+
+        Handlers run in registration order, so only the last live one knows
+        no other handler will still produce a reply.
+        """
+        live = [
+            effect
+            for effect in self._user_submit_effects
+            if not effect._destroyed
+        ]
+        return bool(live) and live[-1] is handler
 
     def _schedule_response_settlement_wakeup(self) -> None:
         if self._cancel_response_settlement_wakeup is not None:
