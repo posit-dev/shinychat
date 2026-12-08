@@ -922,6 +922,7 @@ hist_v2_stored_message_from_list <- function(data) {
       (!is.numeric(data$version) ||
         length(data$version) != 1L ||
         is.na(data$version) ||
+        abs(data$version) > .Machine$integer.max ||
         data$version != trunc(data$version))
   ) {
     hist_v2_invalid_record("StoredMessage version must be an integer.")

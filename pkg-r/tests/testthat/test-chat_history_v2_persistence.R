@@ -136,7 +136,7 @@ test_that("a legacy input `version` marker survives a round trip", {
 })
 
 test_that("a malformed legacy `version` marker is a malformed record, not NA", {
-  for (bad in list("one", 1.5, NA_real_, c(1, 2), TRUE)) {
+  for (bad in list("one", 1.5, NA_real_, c(1, 2), TRUE, 3e9, Inf)) {
     expect_error(
       hist_v2_stored_message_from_list(rrax_message(version = bad)),
       "StoredMessage version must be an integer",
