@@ -678,7 +678,9 @@ hist_v2_merge_extra <- function(out, extra) {
 # which has no R types) passes through unchanged.
 hist_v2_encode_turn <- function(turn) {
   if (is.list(turn)) {
-    as.character(jsonlite::serializeJSON(turn))
+    # digits = 17 keeps every recorded double exactly representable on the
+    # way back out; the default (8) silently rounds values like 1/3.
+    as.character(jsonlite::serializeJSON(turn, digits = 17))
   } else {
     turn
   }

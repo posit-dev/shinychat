@@ -999,6 +999,33 @@ test_that("recorded turns keep their R types through the store's JSON", {
   expect_no_error(lapply(restored@data, ellmer::contents_replay))
 })
 
+test_that("recorded turns keep full double precision through the store's JSON", {
+  turn <- ellmer::AssistantTurn(
+    list(ellmer::ContentText("hi")),
+    tokens = c(1, 2, 3),
+    cost = 0.1234567890123456,
+    duration = 1 / 3,
+    finish_reason = "stop"
+  )
+  turns <- list(ellmer::contents_record(turn))
+
+  entry <- new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", turns)
+  wire <- jsonlite::toJSON(
+    hist_v2_state_entry_to_list(entry),
+    auto_unbox = TRUE,
+    null = "null"
+  )
+  restored <- hist_v2_state_entry_from_list(
+    jsonlite::fromJSON(wire, simplifyVector = FALSE)
+  )
+
+  expect_identical(restored@data, turns)
+  restored_turn <- restored@data[[1]]
+  expect_identical(restored_turn$props$cost, 0.1234567890123456)
+  expect_identical(restored_turn$props$duration, 1 / 3)
+  expect_no_error(ellmer::contents_replay(restored_turn))
+})
+
 test_that("a stored turn that is not a recorded turn is an invalid record", {
   data <- list(
     kind = "shinychat:turns",
