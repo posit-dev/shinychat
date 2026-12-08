@@ -469,6 +469,10 @@ test_that("Versioned stored UI is carried verbatim", {
   record <- imported$record
   input <- record@nodes$n_0002@input
   expect_identical(input@segments, v1$nodes$n_0001$ui[[1]]$segments)
+  # The v1 cached-UI marker is legacy data: an imported input keeps it
+  # (preservation), where fresh v2 capture omits it.
+  expect_identical(input@version, 1L)
+  expect_identical(hist_v2_stored_message_to_list(input)$version, 1L)
   # The v1 strip flag is not part of the v2 message.
   expect_false(
     "attachment_content_stripped" %in%
@@ -476,6 +480,19 @@ test_that("Versioned stored UI is carried verbatim", {
         hist_v2_stored_message_to_list(input)
       )
   )
+})
+
+test_that("An unversioned stored message imports as unversioned v2 input", {
+  # The envelope's schema_version owns the v2 contract: the importer copies a
+  # marker when the message has one and never invents one when it does not.
+  message <- hist_v2_stored_message_from_list(list(
+    role = "user",
+    segments = list(list(content = "Hello", content_type = "markdown"))
+  ))
+  input <- v1_input_message(message)
+
+  expect_null(input@version)
+  expect_false("version" %in% names(hist_v2_stored_message_to_list(input)))
 })
 
 test_that("Unversioned UI is re-derived from its turns", {

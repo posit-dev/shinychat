@@ -89,6 +89,121 @@ test_that("v2 reader retains an S7 validation error as the malformed-record caus
   expect_match(conditionMessage(error$parent), "status must be one of:")
 })
 
+# The record envelope's `schema_version` is the effective version of the whole
+# v2 message contract. A stored message carries no version of its own; a
+# legacy `version` marker (v1-cached UI, older R builds) is preserved data.
+rrax_message <- function(...) {
+  c(
+    list(
+      role = "user",
+      segments = list(list(content = "hi", content_type = "markdown"))
+    ),
+    list(...)
+  )
+}
+
+test_that("a Python-shaped v2 input without `version` parses and stays unversioned", {
+  message <- hist_v2_stored_message_from_list(rrax_message())
+
+  expect_null(message@version)
+  expect_identical(message@role, "user")
+  # Reading invents no version, and writing the unversioned shape back
+  # produces no marker.
+  expect_identical(hist_v2_stored_message_to_list(message), rrax_message())
+})
+
+test_that("a null `version` reads the same as an absent one", {
+  message <- hist_v2_stored_message_from_list(rrax_message(version = NULL))
+
+  expect_null(message@version)
+  expect_false("version" %in% names(hist_v2_stored_message_to_list(message)))
+})
+
+test_that("a legacy input `version` marker survives a round trip", {
+  legacy <- rrax_message(version = 1L)
+  message <- hist_v2_stored_message_from_list(legacy)
+
+  expect_identical(message@version, 1L)
+  expect_identical(
+    hist_v2_stored_message_to_list(message)[c("version", "role", "segments")],
+    legacy[c("version", "role", "segments")]
+  )
+  # A JSON-decoded marker arrives as a double and still reads as an integer.
+  expect_identical(
+    hist_v2_stored_message_from_list(rrax_message(version = 1))@version,
+    1L
+  )
+})
+
+test_that("a malformed legacy `version` marker is a malformed record, not NA", {
+  for (bad in list("one", 1.5, NA_real_, c(1, 2), TRUE)) {
+    expect_error(
+      hist_v2_stored_message_from_list(rrax_message(version = bad)),
+      "StoredMessage version must be an integer",
+      class = "shinychat_error_invalid_record"
+    )
+  }
+})
+
+test_that("fresh v2 input is captured without a message version", {
+  message <- new_hist_v2_stored_message(
+    role = "user",
+    segments = list(list(content = "hi", content_type = "markdown"))
+  )
+
+  expect_null(message@version)
+  expect_false("version" %in% names(hist_v2_stored_message_to_list(message)))
+})
+
+for (backend in c("memory", "file")) {
+  test_that(
+    paste(
+      backend,
+      "store round trip keeps unversioned input unversioned and a legacy marker intact"
+    ),
+    {
+      partition <- conversation_partition("chat", "u1")
+      dir <- withr::local_tempdir()
+      store <- if (backend == "memory") {
+        InMemoryConversationStore$new()
+      } else {
+        FileConversationStore$new(dir = dir)
+      }
+      fresh <- new_hist_v2_stored_message(
+        "user",
+        list(list(content = "fresh", content_type = "markdown"))
+      )
+      record <- hist_v2_open_exchange(new_hist_v2_record("Saved"), fresh)
+      raw <- hist_v2_detach_record(record)
+      raw$nodes$n_0001$status <- "ok"
+      legacy <- hist_v2_open_exchange(
+        hist_v2_record_from_list(raw),
+        new_hist_v2_stored_message(
+          "user",
+          list(list(content = "legacy", content_type = "markdown"))
+        ),
+        parent_id = "n_0001"
+      )
+      raw <- hist_v2_detach_record(legacy)
+      raw$nodes$n_0002$input$version <- 1L
+      store$put(partition, raw)
+
+      typed <- hist_v2_record_from_list(store$get(partition, raw$id))
+      typed@title <- "Renamed"
+      store$put(partition, hist_v2_detach_record(typed))
+
+      reader <- if (backend == "file") {
+        FileConversationStore$new(dir = dir)
+      } else {
+        store
+      }
+      persisted <- reader$get(partition, raw$id)$nodes
+      expect_false("version" %in% names(persisted$n_0001$input))
+      expect_identical(persisted$n_0002$input$version, 1L)
+    }
+  )
+}
+
 test_that("v2 state serialization drops only top-level unknown nulls", {
   entry <- HistV2StateEntry(
     kind = "opaque",
