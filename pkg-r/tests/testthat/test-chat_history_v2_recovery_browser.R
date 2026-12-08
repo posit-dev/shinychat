@@ -290,3 +290,72 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
   expect_identical(retried$nodes[[leaf]]$status, "ok")
   expect_identical(retried$nodes$n_0003, stopped$nodes$n_0003)
 })
+
+test_that("browser sibling browsing replaces chat content a restore callback appends", {
+  skip_if_shinytest2_unavailable()
+  history_dir <- withr::local_tempdir()
+  withr::local_envvar(
+    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
+    SHINYCHAT_TEST_RESTORE_MODE = "url",
+    SHINYCHAT_TEST_RESTORE_NOTE = "1",
+    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
+      "helper-deterministic-chat.R"
+    ))
+  )
+  list2env(rcb_helpers(history_dir), environment())
+  app_dir <- test_path("apps/history-v2-recovery")
+
+  app <- shinytest2::AppDriver$new(app_dir)
+  withr::defer(app$stop())
+  app$wait_for_js(ready)
+  app$run_js(
+    "
+    window.actions = [];
+    $(document).on('shiny:message', event => {
+      const envelope = event.message.custom?.shinyChatMessage;
+      if (envelope?.id === 'chat') actions.push(envelope.action);
+    });
+  "
+  )
+  submit(app, "first")
+  submit(app, "second")
+  edit_last(app, "replacement")
+  # The edit's own restore is not under test; count browsing from here.
+  baseline <- as.integer(counter(app, "restore_calls"))
+
+  # Browsing runs on_restore once; the note it appends is replaced by the
+  # replay, so it does not trail the destination's history.
+  app$run_js("window.actions.length = 0")
+  sibling_key(app, "Previous")
+  settled(app, "echo: second")
+  app$wait_for_js(sprintf(
+    "document.querySelector('#restore_calls').textContent === '%d'",
+    baseline + 1L
+  ))
+  app$wait_for_idle()
+  expect_false(app$get_js(sprintf(
+    "%s.includes('restore note')",
+    log_text
+  )))
+  expect_true(app$get_js(
+    "(() => {
+      const notes = actions.flatMap((a, i) => JSON.stringify(a).includes('restore note') ? [i] : []);
+      const clears = actions.flatMap((a, i) => a.type === 'clear' ? [i] : []);
+      return notes.length > 0 && Math.max(...notes) < Math.max(...clears);
+    })()"
+  ))
+
+  # Forward browsing behaves the same way.
+  app$run_js("window.actions.length = 0")
+  sibling_key(app, "Next")
+  settled(app, "echo: replacement")
+  app$wait_for_js(sprintf(
+    "document.querySelector('#restore_calls').textContent === '%d'",
+    baseline + 2L
+  ))
+  app$wait_for_idle()
+  expect_false(app$get_js(sprintf(
+    "%s.includes('restore note')",
+    log_text
+  )))
+})

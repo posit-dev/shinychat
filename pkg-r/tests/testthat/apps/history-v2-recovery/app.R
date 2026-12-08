@@ -64,6 +64,11 @@ server <- function(input, output, session) {
   chat$history$on_restore(function(values) {
     restore_calls(isolate(restore_calls()) + 1L)
     dataset(values$dataset)
+    # Set by a test that proves callback-generated chat content is replaced,
+    # not trailed, by a replayed sibling.
+    if (nzchar(Sys.getenv("SHINYCHAT_TEST_RESTORE_NOTE"))) {
+      chat_append("chat", "restore note")
+    }
   })
   output$dataset <- renderText(dataset())
   output$provider_calls <- renderText(provider_calls())

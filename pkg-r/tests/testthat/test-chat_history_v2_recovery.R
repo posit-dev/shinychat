@@ -1161,3 +1161,215 @@ test_that("An unusable parent context refuses the Retry before staging", {
     expect_identical(owner$record@active_leaf, "n_0004")
   })
 })
+
+# --- sibling browsing order -----------------------------------------------
+
+# A callback that observes what has happened when it runs and appends chat
+# content, like an app that reports the restored state in the transcript.
+rc_probe_callback <- function(fx, chat, session, spy, events, id) {
+  chat$history$on_restore(function(values) {
+    events$log[[length(events$log) + 1L]] <- list(
+      label = values$label,
+      leaf = fx$store$get(conversation_partition("chat", "u1"), id)$active_leaf,
+      turns = rc_turns(fx$client),
+      clears = length(rc_actions(spy, "clear"))
+    )
+    chat_append("chat", "callback note", session = session)
+    if (isTRUE(events$fail)) {
+      stop("callback broken")
+    }
+  })
+}
+
+# The index of each wire action of `type` among all recorded actions.
+rc_positions <- function(spy, type) {
+  which(vapply(wire_actions(spy), function(x) identical(x$type, type), TRUE))
+}
+
+# The messages displayed after the last clear, and the position of the first
+# callback note relative to that clear.
+rc_after_clear <- function(spy) {
+  actions <- wire_actions(spy)
+  clear <- max(rc_positions(spy, "clear"))
+  shown <- vapply(
+    Filter(function(x) identical(x$type, "message"), actions[-seq_len(clear)]),
+    function(x) x$message$segments[[1]]$content,
+    ""
+  )
+  shown
+}
+
+rc_note_positions <- function(spy) {
+  which(vapply(
+    wire_actions(spy),
+    function(x) grepl("callback note", jsonlite::toJSON(x, auto_unbox = TRUE)),
+    TRUE
+  ))
+}
+
+# Drain the stream a callback's `chat_append()` started.
+rc_drain <- function(session) {
+  for (i in 1:10) {
+    later::run_now(0.02)
+    session$flushReact()
+  }
+}
+
+test_that("sibling browsing applies the model and values before replaying the display", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, select = "B")
+  turns_at <- function(node) {
+    lapply(
+      hist_v2_resolve_turns(rc_parsed(fx, id), node),
+      hist_v2_canonical_turn_json
+    )
+  }
+
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    events <- new.env(parent = emptyenv())
+    events$log <- list()
+    rc_probe_callback(fx, chat, session, spy, events, id)
+    spy$messages <- list()
+
+    expect_true(owner$navigate(2L, "next", "to-c"))
+    rc_drain(session)
+
+    # The probe ran once, after the model and the saved selection reached
+    # the target and before any replay, and its content did not survive.
+    expect_length(events$log, 1L)
+    seen <- events$log[[1]]
+    expect_identical(seen$label, "c")
+    expect_identical(seen$leaf, "n_0003")
+    expect_identical(seen$turns, turns_at("n_0003"))
+    expect_false(identical(seen$turns, turns_at("n_0002")))
+    expect_identical(seen$clears, 0L)
+    expect_true(length(rc_note_positions(spy)) > 0L)
+    expect_true(all(rc_note_positions(spy) < max(rc_positions(spy, "clear"))))
+    expect_identical(rc_after_clear(spy), c("X", "echo: X", "C", "echo: C"))
+    expect_null(rc_private(owner)$restriction)
+
+    # Backward browsing follows the same order.
+    events$log <- list()
+    spy$messages <- list()
+    expect_true(owner$navigate(2L, "prev", "to-b"))
+    rc_drain(session)
+    expect_length(events$log, 1L)
+    expect_identical(events$log[[1]]$label, "b")
+    expect_identical(events$log[[1]]$leaf, "n_0002")
+    expect_identical(events$log[[1]]$turns, turns_at("n_0002"))
+    expect_identical(events$log[[1]]$clears, 0L)
+    expect_true(length(rc_note_positions(spy)) > 0L)
+    expect_true(all(rc_note_positions(spy) < max(rc_positions(spy, "clear"))))
+    expect_identical(rc_after_clear(spy), c("X", "echo: X", "B", "echo: B"))
+  })
+})
+
+test_that("a failing on_restore runs before replay and leaves the destination browsable", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, select = "B")
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    events <- new.env(parent = emptyenv())
+    events$log <- list()
+    rc_probe_callback(fx, chat, session, spy, events, id)
+    events$fail <- TRUE
+    spy$messages <- list()
+
+    # rc_add_callback's callback runs first and succeeds; the probe appends
+    # chat content and then throws.
+    expect_error(owner$navigate(2L, "next", "to-c"), "callback broken")
+    rc_drain(session)
+
+    expect_length(events$log, 1L)
+    expect_identical(events$log[[1]]$clears, 0L)
+    expect_true(length(rc_note_positions(spy)) > 0L)
+    expect_true(all(rc_note_positions(spy) < max(rc_positions(spy, "clear"))))
+    expect_identical(rc_after_clear(spy), c("X", "echo: X", "C", "echo: C"))
+    expect_identical(owner$record@active_leaf, "n_0003")
+    expect_identical(rc_parsed(fx, id)@active_leaf, "n_0003")
+    expect_identical(rc_private(owner)$restriction, "app_restore_failed")
+    update <- rc_last(spy, "history_update")
+    expect_true(update$active_read_only)
+    expect_identical(update$active_read_only_reason, "app_restore_failed")
+    expect_error(owner$on_user_input("blocked"), "Cannot continue")
+  })
+})
+
+test_that("a failed publication after a successful on_restore is not an app-restore failure", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, select = "B")
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    private <- rc_private(owner)
+    unlockBinding("replay_display", private)
+    private$replay_display <- function(record) stop("publish broke")
+    expect_error(owner$navigate(2L, "next", "to-c"), "publish broke")
+    expect_identical(fx$values, list(label = "c"))
+    expect_null(private$restriction)
+  })
+})
+
+for (kind in names(rc_incompatible)) {
+  test_that(
+    paste0(
+      "display-only browsing to incompatible context (",
+      kind,
+      ") restores values before replay"
+    ),
+    {
+      fx <- rc_fixture()
+      id <- rc_write_tree(fx, select = "B")
+      rc_rewrite(fx, id, "n_0003", get(rc_incompatible[[kind]]))
+
+      rc_session(fx, {
+        rc_restore(owner, session, id)
+        events <- new.env(parent = emptyenv())
+        events$log <- list()
+        rc_probe_callback(fx, chat, session, spy, events, id)
+        live <- rc_turns(fx$client)
+        spy$messages <- list()
+
+        expect_true(owner$navigate(2L, "next", "to-c"))
+        rc_drain(session)
+
+        expect_length(events$log, 1L)
+        seen <- events$log[[1]]
+        expect_identical(seen$label, "c")
+        # Display-only: the selection is saved, the live model is untouched.
+        expect_identical(seen$leaf, "n_0003")
+        expect_identical(seen$turns, live)
+        expect_identical(seen$clears, 0L)
+        expect_true(length(rc_note_positions(spy)) > 0L)
+        expect_true(all(
+          rc_note_positions(spy) < max(rc_positions(spy, "clear"))
+        ))
+        expect_identical(rc_after_clear(spy), c("X", "echo: X", "C", "echo: C"))
+        expect_identical(rc_private(owner)$restriction, "model_unavailable")
+      })
+    }
+  )
+}
+
+test_that("browsing to a not-sent position skips on_restore and still replays", {
+  fx <- rc_fixture()
+  id <- rc_write_tree(fx, not_sent = TRUE, select = "C")
+  rc_session(fx, {
+    rc_restore(owner, session, id)
+    events <- new.env(parent = emptyenv())
+    events$log <- list()
+    rc_probe_callback(fx, chat, session, spy, events, id)
+    calls <- fx$restore_calls
+    spy$messages <- list()
+
+    expect_true(owner$navigate(2L, "next", "to-n"))
+    rc_drain(session)
+
+    expect_identical(owner$record@active_leaf, "n_0004")
+    expect_identical(fx$restore_calls, calls)
+    expect_length(events$log, 0L)
+    expect_length(rc_note_positions(spy), 0L)
+    expect_length(rc_positions(spy, "clear"), 1L)
+    expect_true("N" %in% rc_after_clear(spy))
+  })
+})
