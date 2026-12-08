@@ -568,7 +568,9 @@ class Chat:
                         await self._send_input_received_after_failure(
                             client_message_id
                         )
-                    await self._handle_input_exception(e, client_message_id)
+                        await self._raise_exception(e)
+                    else:
+                        await self._handle_input_exception(e, client_message_id)
 
             @reactive.effect
             async def _sync_slash_commands():
@@ -591,6 +593,7 @@ class Chat:
                 user_text = data.get("userText", "")
                 echo = bool(data.get("echo", True))
                 committed = False
+                receipt_sent = False
 
                 def mark_committed() -> None:
                     nonlocal committed
@@ -609,36 +612,25 @@ class Chat:
                     if echo:
                         full_text = f"/{command} {user_text}".rstrip()
                         msg = ChatMessage(content=full_text, role="user")
-                        from ._history_recorder import _ModelCaptureError
-
-                        try:
-                            admitted = await (
-                                self._record_accepted_user_input_with_capture(
-                                    msg,
-                                    dispatch_user_submit=False,
-                                    on_commit=mark_committed,
-                                )
+                        admitted = (
+                            await self._record_accepted_user_input_with_capture(
+                                msg,
+                                dispatch_user_submit=False,
+                                on_commit=mark_committed,
                             )
-                            if not admitted:
-                                # Defensive: the early admission check above
-                                # currently intercepts every refusal before
-                                # this call, with no await between, so this
-                                # branch is unreachable today. Keep it so the
-                                # echo is never acknowledged if that early
-                                # check ever changes or moves.
-                                await self._send_input_rejected(
-                                    client_message_id
-                                )
-                                return
-                            echoed_exchange_id = (
-                                self._transcript.open_exchange_id
-                            )
-                            await self._send_input_received(client_message_id)
-                        except _ModelCaptureError as e:
-                            await self._handle_input_exception(
-                                e, client_message_id
-                            )
+                        )
+                        if not admitted:
+                            # Defensive: the early admission check above
+                            # currently intercepts every refusal before
+                            # this call, with no await between, so this
+                            # branch is unreachable today. Keep it so the
+                            # echo is never acknowledged if that early
+                            # check ever changes or moves.
+                            await self._send_input_rejected(client_message_id)
                             return
+                        echoed_exchange_id = self._transcript.open_exchange_id
+                        await self._send_input_received(client_message_id)
+                        receipt_sent = True
                     cmds = self._slash_commands()
                     reg = cmds.get(command) if cmds else None
                     if reg is not None and reg.handler is not None:
@@ -656,10 +648,17 @@ class Chat:
                     await self._conclude_handler_exchange(echoed_exchange_id)
                 except Exception as e:
                     if committed:
-                        await self._send_input_received_after_failure(
-                            client_message_id
-                        )
-                    await self._raise_exception(e)
+                        if not receipt_sent:
+                            await self._send_input_received_after_failure(
+                                client_message_id
+                            )
+                        await self._raise_exception(e)
+                    elif echo:
+                        # The held echo was never admitted: release it before
+                        # the error policy runs, whatever the failure was.
+                        await self._handle_input_exception(e, client_message_id)
+                    else:
+                        await self._raise_exception(e)
                 finally:
                     await self._remove_loading_message()
 
@@ -1100,6 +1099,15 @@ class Chat:
                         raise delivery_error
                     raise
             return
+        # Any other failure before the input committed is still an unaccepted
+        # submission: complete the admission protocol, then apply on_error.
+        # Delivery failure must not replace the error being handled.
+        try:
+            await self._send_input_rejected(client_message_id)
+        except Exception as err:
+            warnings.warn(
+                f"Could not reject an unaccepted input: {err}", stacklevel=1
+            )
         await self._raise_exception(e)
 
     async def _raise_exception(
