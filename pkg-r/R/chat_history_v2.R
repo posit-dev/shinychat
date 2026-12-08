@@ -339,11 +339,16 @@ HistoryOwnerV2 <- R6::R6Class(
       leaf <- record@nodes[[record@active_leaf]]
       # An entry this client cannot apply refuses before anything is mutated.
       hist_v2_check_known_state_entries(record, record@active_leaf, "restore")
-      values <- hist_v2_resolve_values(record)
+      # NULL when the values are another language's (display-only
+      # interchange): `on_restore` is skipped and the view restricted.
+      values <- hist_v2_restorable_values(record)
       # Malformed state aborts here, before anything is mutated; only
       # well-formed context the live client cannot rebuild is unavailable.
       unavailable <- private$model_context_cause(record, record@active_leaf)
-      prompt <- hist_v2_resolve_system_prompt(record)
+      prompt <- if (is.null(unavailable)) {
+        hist_v2_resolve_system_prompt(record)
+      }
+      foreign_values <- is.null(values) && !hist_v2_node_not_sent(leaf)
 
       private$phases$replaying <- TRUE
       on.exit(private$phases$replaying <- NULL, add = TRUE)
@@ -375,6 +380,10 @@ HistoryOwnerV2 <- R6::R6Class(
           add = TRUE
         )
       }
+      if (foreign_values) {
+        private$mark_restriction("app_restore_failed")
+        on.exit(hist_v2_warn_foreign_values(), add = TRUE)
+      }
       # A queued restore belongs to the record it replaced. A not-sent
       # selection installs none of its own, so drop it before describing
       # the new selection.
@@ -393,7 +402,7 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         private$put_record(record)
       }
-      if (hist_v2_node_not_sent(leaf)) {
+      if (hist_v2_node_not_sent(leaf) || foreign_values) {
         return(invisible())
       }
       operation <- new.env(parent = emptyenv())
@@ -473,6 +482,7 @@ HistoryOwnerV2 <- R6::R6Class(
       destination <- siblings[[next_position]]
       not_sent <- hist_v2_node_not_sent(record@nodes[[destination]])
       unavailable <- NULL
+      foreign_values <- FALSE
       # Unknown state aborts first, like malformed state below: neither is a
       # refusal, so both reach the generic transition failure.
       hist_v2_check_known_state_entries(record, destination, "rewind")
@@ -484,8 +494,11 @@ HistoryOwnerV2 <- R6::R6Class(
         # well-formed context the live client cannot rebuild leaves the
         # target browsable but display-only for the model.
         unavailable <- private$model_context_cause(record, destination)
-        values <- hist_v2_resolve_values(record, destination)
-        prompt <- private$prompt_to_apply(record, destination)
+        values <- hist_v2_restorable_values(record, destination)
+        foreign_values <- is.null(values)
+        prompt <- if (is.null(unavailable)) {
+          private$prompt_to_apply(record, destination)
+        }
       }
       # Capture the outgoing model before the destination can restrict it.
       if (private$model_attached && private$can_capture_outgoing()) {
@@ -534,19 +547,27 @@ HistoryOwnerV2 <- R6::R6Class(
             } else if (!display_only) {
               private$model_attached <- TRUE
             }
-            # A failed callback does not stop the replay: the selected
-            # destination stays browsable behind its restriction.
-            restore_error <- tryCatch(
-              {
-                shiny::withReactiveDomain(
-                  private$session,
-                  shiny::isolate(private$run_restore_callbacks(values))
-                )
-                NULL
-              },
-              error = identity
-            )
-            callback_failed <- !is.null(restore_error)
+            # Another language's values are never handed to the app; the
+            # destination stays browsable behind the same restriction a
+            # failed callback installs.
+            if (foreign_values) {
+              private$mark_restriction("app_restore_failed")
+              hist_v2_warn_foreign_values()
+            } else {
+              # A failed callback does not stop the replay: the selected
+              # destination stays browsable behind its restriction.
+              restore_error <- tryCatch(
+                {
+                  shiny::withReactiveDomain(
+                    private$session,
+                    shiny::isolate(private$run_restore_callbacks(values))
+                  )
+                  NULL
+                },
+                error = identity
+              )
+              callback_failed <- !is.null(restore_error)
+            }
           }
           # The callback failure is the one to report: it is why the view is
           # restricted, and a display failure here must not hide it.
@@ -563,7 +584,8 @@ HistoryOwnerV2 <- R6::R6Class(
           if (!is.null(replay_error)) {
             stop(replay_error)
           }
-          if (!display_only) {
+          # Recovery needs the app values restored too.
+          if (!display_only && !foreign_values) {
             private$finish_recovery()
           }
         },
@@ -2100,10 +2122,16 @@ HistoryOwnerV2 <- R6::R6Class(
     # unsupported turns version, or turns the live client cannot replay).
     # Malformed state anywhere on the node's path aborts instead.
     model_context_cause = function(record, node_id, replay = TRUE) {
-      hist_v2_resolve_values(record, node_id)
-      private$validate_prompt(hist_v2_resolve_system_prompt(record, node_id))
+      # Foreign values are the app's concern, not the model's; foreign turns
+      # or a foreign prompt make the context unavailable.
+      hist_v2_restorable_values(record, node_id)
       turns <- tryCatch(
-        hist_v2_resolve_turns(record, node_id),
+        {
+          private$validate_prompt(
+            hist_v2_resolve_system_prompt(record, node_id)
+          )
+          hist_v2_resolve_turns(record, node_id)
+        },
         shinychat_error_model_context_unsupported = function(e) e
       )
       if (inherits(turns, "error")) {
@@ -2200,7 +2228,13 @@ HistoryOwnerV2 <- R6::R6Class(
           class = "shinychat_error_model_context_unsupported"
         )
       }
-      values <- hist_v2_resolve_values(record, parent)
+      values <- hist_v2_restorable_values(record, parent)
+      if (is.null(values)) {
+        rlang::abort(
+          "The parent's app values were written by another shinychat language.",
+          class = "shinychat_error_model_context_unsupported"
+        )
+      }
       prompt <- private$prompt_to_apply(record, parent)
       list(values = values, prompt = prompt)
     },
