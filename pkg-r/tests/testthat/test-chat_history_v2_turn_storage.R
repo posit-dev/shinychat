@@ -538,6 +538,107 @@ test_that("later childless input leaves model capture to response completion", {
   })
 })
 
+test_that("terminal capture writes a fresh live prompt over the admitted one", {
+  skip_if_not_installed("ellmer")
+  store <- FileConversationStore$new(withr::local_tempdir())
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+
+  # Admission captures "X" under the parent's "root prompt"; the app puts the
+  # parent's prompt back during the response.
+  client <- NULL
+  owner <- NULL
+  admitted <- NULL
+  client <- deterministic_chat(reply_for = function(prompt, seq) {
+    record <- owner$record
+    admitted <<- hist_v2_resolve_system_prompt(record, record@active_leaf)
+    client$set_system_prompt("root prompt")
+    paste0("echo: ", prompt)
+  })
+  child <- NULL
+  after <- NULL
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <<- resolve_history_owner(session, "chat")
+    expect_identical(client$get_system_prompt(), "root prompt")
+    client$set_system_prompt("X")
+    # Read the terminal write itself, before any later live capture.
+    after <<- ts_exchange(owner, store, partition, session, "another branch")
+    child <<- owner$record@active_leaf
+  })
+  expect_identical(admitted, "X")
+  expect_identical(
+    after$nodes[[child]]$state[["shinychat:system_prompt"]]$data,
+    "root prompt"
+  )
+  expect_identical(ts_prompt(after, child), "root prompt")
+
+  fresh <- deterministic_chat("unused")
+  restore <- hist_v2_set_active_leaf(hist_v2_record_from_list(after), child)
+  store$put(partition, hist_v2_detach_record(restore))
+  with_hist_v2_chat(fresh, store, restore_id = id, {
+    expect_identical(fresh$get_system_prompt(), "root prompt")
+  })
+})
+
+test_that("terminal capture records the live prompt even when it matches the parent", {
+  skip_if_not_installed("ellmer")
+  store <- FileConversationStore$new(withr::local_tempdir())
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(client$get_system_prompt(), "root prompt")
+    after <- ts_exchange(owner, store, partition, session, "no drift")
+    child <- owner$record@active_leaf
+    entry <- after$nodes[[child]]$state[["shinychat:system_prompt"]]
+    expect_identical(entry$mode, "snapshot")
+    expect_identical(entry$data, "root prompt")
+    expect_identical(ts_prompt(after, child), "root prompt")
+  })
+})
+
+test_that("prompt capture replaces the node entry and keeps absence distinct from a clear", {
+  snapshot <- function(record, node_id, prompt) {
+    hist_v2_set_state_entry(
+      record,
+      node_id,
+      new_hist_v2_state_entry("shinychat:system_prompt", 1L, "snapshot", prompt)
+    )
+  }
+  entry_data <- function(record, node_id) {
+    record@nodes[[node_id]]@state[["shinychat:system_prompt"]]@data
+  }
+  child_of <- function(record) {
+    hist_v2_open_exchange(record, parent_id = record@active_leaf)
+  }
+
+  # No ancestor prompt: an absent live prompt drops a stale admission entry.
+  record <- child_of(new_hist_v2_record("t"))
+  expect_false(is.null(record@active_leaf))
+  child <- record@active_leaf
+  record <- snapshot(record, child, "X")
+  captured <- hist_v2_capture_system_prompt(record, child, NULL)
+  expect_null(captured@nodes[[child]]@state[["shinychat:system_prompt"]])
+  expect_null(hist_v2_resolve_system_prompt(captured, child))
+  # An explicit empty string is a recorded clear, not absence.
+  captured <- hist_v2_capture_system_prompt(record, child, "")
+  expect_identical(entry_data(captured, child), "")
+
+  # Ancestor prompt: the live prompt matching it is still written, and an
+  # absent one records a clear so the ancestor's prompt is not inherited.
+  parent <- hist_v2_finish_exchange(record, child, "ok")
+  parent <- snapshot(parent, child, "Y")
+  parent@nodes[[child]]@checkpoint <- "valid"
+  grand <- child_of(parent)
+  leaf <- grand@active_leaf
+  same <- hist_v2_capture_system_prompt(snapshot(grand, leaf, "X"), leaf, "Y")
+  expect_identical(entry_data(same, leaf), "Y")
+  absent <- hist_v2_capture_system_prompt(grand, leaf, NULL)
+  expect_identical(entry_data(absent, leaf), "")
+  expect_identical(hist_v2_resolve_system_prompt(absent, leaf), "")
+})
+
 test_that("descendants restore and continue exactly after branching from a shared parent", {
   skip_if_not_installed("ellmer")
   store <- FileConversationStore$new(withr::local_tempdir())
