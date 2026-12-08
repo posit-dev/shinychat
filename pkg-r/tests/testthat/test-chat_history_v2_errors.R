@@ -26,8 +26,8 @@ PeStore <- R6::R6Class(
 # The fixture owns the fault toggles. `fault` is "none", "start" (the
 # provider rejects before yielding anything) or "mid" (it fails after the
 # first chunk); `shrink` makes a "mid" failure also drop the client's turns,
-# which the terminal capture cannot accept; `hold` parks the stream. The raw
-# exception always carries `marker`.
+# which the terminal capture records as a complete snapshot; `hold` parks
+# the stream. The raw exception always carries `marker`.
 pe_client <- function(fx, terminal_turns = FALSE) {
   deterministic_chat(
     "old",
@@ -788,16 +788,30 @@ test_that("A capture failure leaves the error node invalid and reloads as an int
   fx <- pe_fixture()
   seen <- pe_notifications()
   id <- NULL
-  pe_session(fx, {
-    pe_send(fx, owner, session, "X", 1L)
-    fx$shrink <- TRUE
-    pe_send(fx, owner, session, "B", 2L, fault = "mid")
-    expect_identical(owner$record@nodes$n_0002@status, "error")
-    expect_identical(owner$record@nodes$n_0002@checkpoint, "invalid")
-    expect_false(pe_private(owner)$model_attached)
-    expect_true(pe_meta(spy, 2)$retryable)
-    id <<- owner$record@id
-  })
+  # A shrunk context is not itself a capture failure; one the model capture
+  # cannot read still invalidates the node.
+  read_turns <- get_turns_recorded
+  local_mocked_bindings(
+    get_turns_recorded = function(client) {
+      if (isTRUE(fx$shrink) && length(client$get_turns()) == 0L) {
+        stop("turns unreadable ", fx$marker)
+      }
+      read_turns(client)
+    }
+  )
+  pe_session(
+    fx,
+    {
+      pe_send(fx, owner, session, "X", 1L)
+      fx$shrink <- TRUE
+      pe_send(fx, owner, session, "B", 2L, fault = "mid")
+      expect_identical(owner$record@nodes$n_0002@status, "error")
+      expect_identical(owner$record@nodes$n_0002@checkpoint, "invalid")
+      expect_false(pe_private(owner)$model_attached)
+      expect_true(pe_meta(spy, 2)$retryable)
+      id <<- owner$record@id
+    }
+  )
   raw <- pe_raw(fx)
   expect_identical(raw$nodes$n_0002$checkpoint, "invalid")
   expect_identical(
@@ -806,6 +820,29 @@ test_that("A capture failure leaves the error node invalid and reloads as an int
   )
   expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
   pe_assert_interrupted_reload(fx, id)
+})
+
+test_that("An error exchange whose client dropped its turns records the live context as a snapshot", {
+  fx <- pe_fixture()
+  seen <- pe_notifications()
+  with_hist_v2_chat(fx$client, fx$store, {
+    owner <- resolve_history_owner(session, "chat")
+    pe_send(fx, owner, session, "X", 1L)
+    fx$shrink <- TRUE
+    pe_send(fx, owner, session, "B", 2L, fault = "mid")
+    expect_identical(owner$record@nodes$n_0002@status, "error")
+    expect_identical(owner$record@nodes$n_0002@checkpoint, "valid")
+    raw <- pe_raw(fx)
+    entry <- raw$nodes$n_0002$state[["shinychat:turns"]]
+    expect_identical(entry$mode, "snapshot")
+    expect_length(entry$data, 0L)
+    expect_identical(pe_resolved(fx, "n_0002"), pe_live(fx$client))
+    expect_length(pe_live(fx$client), 0L)
+    expect_identical(
+      raw$nodes$n_0002$error$message,
+      HIST_V2_ERROR_STREAM_TERMINAL
+    )
+  })
 })
 
 for (fault in c("start", "mid")) {

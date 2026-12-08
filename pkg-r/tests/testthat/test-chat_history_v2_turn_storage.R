@@ -276,7 +276,101 @@ test_that("a recorded empty context permits a delta but an entryless parent path
   }
 })
 
-test_that("a shrink below the admitted context is rejected without a new valid checkpoint", {
+# Terminal context that is not an extension of the parent's recorded
+# context is saved as a complete snapshot of the live turns, whatever its
+# size relative to the context admitted for the exchange. Each case rewrites
+# the client's turns after the second exchange was admitted (inside the
+# producer, as an app's compaction or truncation would).
+ts_below_admission_cases <- list(
+  truncated_to_first_turn = function(turns) turns[1],
+  truncated_to_empty = function(turns) list(),
+  compacted = function(turns) {
+    list(ts_turn("assistant", "summary of the conversation"))
+  },
+  rewritten_prefix = function(turns) {
+    turns[[1]] <- ts_turn("user", "one (rewritten)")
+    turns
+  }
+)
+
+test_that("terminal context below the admitted context is snapshotted, saved, restored and continued", {
+  skip_if_not_installed("ellmer")
+  for (name in names(ts_below_admission_cases)) {
+    shrink <- ts_below_admission_cases[[name]]
+    before <- NULL
+    store <- FileConversationStore$new(withr::local_tempdir())
+    client <- deterministic_chat(
+      tail_for = function(seq) {
+        if (seq == 2L) {
+          before <<- client$get_turns()
+          client$set_turns(shrink(before))
+        }
+        "tail"
+      }
+    )
+    conversation_id <- NULL
+    live <- NULL
+    with_hist_v2_chat(client, store, {
+      owner <- resolve_history_owner(session, "chat")
+      ts_exchange(owner, store, partition, session, "one")
+      conversation_id <<- owner$record@id
+      submit_chat_input(session, "two")
+      expect_no_warning(
+        wait_for(session, function() {
+          !identical(
+            only_record(store, partition)$nodes$n_0002$checkpoint,
+            "candidate"
+          )
+        })
+      )
+      live <<- ts_canon(get_turns_recorded(client))
+      expect_identical(
+        live,
+        ts_canon(lapply(shrink(before), ellmer::contents_record)),
+        info = name
+      )
+      rec <- only_record(store, partition)
+      expect_identical(rec$nodes$n_0002$checkpoint, "valid", info = name)
+      expect_identical(ts_entry(rec, "n_0002")$mode, "snapshot", info = name)
+      expect_identical(ts_resolved(rec, "n_0002"), live, info = name)
+      # Display is the emitted fold, not the model turns.
+      expect_identical(
+        vapply(
+          rec$nodes$n_0002$messages,
+          function(message) message$segments[[1]]$content,
+          ""
+        ),
+        "echo: twotail",
+        info = name
+      )
+      # The previous checkpoint is untouched.
+      expect_identical(rec$nodes$n_0001$checkpoint, "valid", info = name)
+      expect_length(ts_resolved(rec, "n_0001"), 2L)
+      expect_true(owner$save())
+    })
+
+    seen <- NULL
+    fresh <- deterministic_chat(reply_for = function(p, seq) {
+      seen <<- ts_canon(get_turns_recorded(fresh))
+      paste0("echo: ", p[[1]])
+    })
+    with_hist_v2_chat(fresh, store, restore_id = conversation_id, {
+      owner <- resolve_history_owner(session, "chat")
+      expect_identical(ts_canon(get_turns_recorded(fresh)), live, info = name)
+      rec <- ts_exchange(owner, store, partition, session, "three")
+      expect_identical(seen, live, info = name)
+      expect_identical(ts_entry(rec, "n_0003")$mode, "delta", info = name)
+      expect_identical(
+        ts_resolved(rec, "n_0003"),
+        ts_canon(get_turns_recorded(fresh)),
+        info = name
+      )
+      expect_length(ts_resolved(rec, "n_0003"), length(live) + 2L)
+    })
+  }
+})
+
+test_that("a shrunk terminal context still invalidates on a real capture failure", {
   skip_if_not_installed("ellmer")
   store <- FileConversationStore$new(withr::local_tempdir())
   client <- deterministic_chat(
@@ -289,23 +383,32 @@ test_that("a shrink below the admitted context is rejected without a new valid c
   )
   with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    rec <- ts_exchange(owner, store, partition, session, "one")
+    captures <- 0L
+    owner$add_save_callback(function(values) {
+      captures <<- captures + 1L
+      # Starting capture, exchange one's settle, then exchange two's.
+      if (captures == 4L) {
+        stop("capture failed")
+      }
+      list(position = captures)
+    })
+    ts_exchange(owner, store, partition, session, "one")
     submit_chat_input(session, "two")
     expect_warning(
       wait_for(session, function() {
-        !identical(
-          only_record(store, partition)$nodes$n_0002$checkpoint,
-          "candidate"
-        )
+        identical(owner$record@nodes$n_0002@checkpoint, "invalid")
       }),
-      "shrank below the admitted context"
+      "Could not capture settled conversation values"
     )
     rec <- only_record(store, partition)
-    expect_identical(rec$nodes$n_0002$checkpoint, "invalid")
-    expect_null(ts_entry(rec, "n_0002"))
-    # The previous valid checkpoint still resolves to its exact turns.
-    expect_length(ts_resolved(rec, "n_0001"), 2L)
     expect_identical(rec$nodes$n_0001$checkpoint, "valid")
+    expect_identical(rec$nodes$n_0002$checkpoint, "invalid")
+    # The shrunk turns are still recorded exactly, as a snapshot.
+    expect_identical(ts_entry(rec, "n_0002")$mode, "snapshot")
+    expect_identical(
+      ts_resolved(rec, "n_0002"),
+      ts_canon(get_turns_recorded(client))
+    )
     expect_false(owner$save())
   })
 })

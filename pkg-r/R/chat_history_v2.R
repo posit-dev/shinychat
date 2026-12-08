@@ -872,7 +872,7 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Publish only a complete terminal frame; content can survive a failed capture.
-    on_response = function(ownership, no_producer = FALSE) {
+    on_response = function(ownership) {
       if (private$in_phase("replaying")) {
         return(invisible())
       }
@@ -893,8 +893,6 @@ HistoryOwnerV2 <- R6::R6Class(
         "ok",
         NULL,
         ownership$client,
-        ownership$admitted_turns,
-        no_producer,
         ownership
       )
     },
@@ -905,7 +903,6 @@ HistoryOwnerV2 <- R6::R6Class(
     # generic message. Without a stream association, use the live client.
     on_response_error = function(
       error = HIST_V2_ERROR_GENERIC,
-      no_producer = FALSE,
       ownership = NULL
     ) {
       node_id <- private$phases$responding
@@ -923,12 +920,6 @@ HistoryOwnerV2 <- R6::R6Class(
         "error",
         error,
         client,
-        if (is.null(ownership)) {
-          private$admitted_parent_turns(client)
-        } else {
-          ownership$admitted_turns
-        },
-        no_producer,
         ownership
       )
     },
@@ -1071,10 +1062,7 @@ HistoryOwnerV2 <- R6::R6Class(
             )
             # The handler failure is reported by notification, not inline.
             private$end_open_stream()
-            self$on_response_error(
-              HIST_V2_ERROR_GENERIC,
-              no_producer = is.null(private$stream_identity)
-            )
+            self$on_response_error(HIST_V2_ERROR_GENERIC)
           } else if (is.null(private$stream_identity)) {
             deferred <- isTRUE(scope$deferred) ||
               inherits(result, "coro_generator_instance") ||
@@ -1088,7 +1076,7 @@ HistoryOwnerV2 <- R6::R6Class(
               if (!is.null(ownership)) {
                 # No producer: the handler already returned.
                 ownership$drained()
-                self$on_response(ownership, no_producer = TRUE)
+                self$on_response(ownership)
               }
             } else if (!is.null(scope$pending_prefix)) {
               # No producer claimed these appends before handler return.
@@ -3140,19 +3128,17 @@ HistoryOwnerV2 <- R6::R6Class(
     # accepted input replays from `input` and is not part of it. Model turns
     # never reconstruct display.
     #
-    # `admitted_turns` and `no_producer` serve only the model capture: a
-    # client whose context shrank below the one admitted for the exchange
-    # cannot record a coherent checkpoint. A replacement client can start
-    # with less context than the saved parent; only a shrink relative to
-    # its own admitted context fails. A slash handler with no producer is
-    # not expected to grow the client.
+    # The model capture records whatever context the client holds. A context
+    # that shrank below the one admitted for the exchange (compaction,
+    # truncation, a replacement client's smaller start) is not a capture
+    # failure: `hist_v2_turns_entry_for()` stores any non-prefix context as
+    # a complete snapshot of the live turns, as Python does. Only a real
+    # capture or serialization failure invalidates the checkpoint.
     conclude_exchange = function(
       node_id,
       status,
       error,
       client,
-      admitted_turns,
-      no_producer,
       ownership,
       turns = get_turns_recorded(client),
       turns_entry = private$model_turns_entry(record, node_id, turns)
@@ -3164,12 +3150,6 @@ HistoryOwnerV2 <- R6::R6Class(
         error,
         messages = private$captured_display(node_id, ownership),
         capture = function(record) {
-          if (!no_producer && length(turns) < admitted_turns) {
-            rlang::abort(
-              "Client turn history shrank below the admitted context.",
-              class = "shinychat_error_invalid_record"
-            )
-          }
           private$capture_model(
             record,
             node_id,
