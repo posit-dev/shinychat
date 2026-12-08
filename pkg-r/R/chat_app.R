@@ -147,9 +147,11 @@
 #'       submission is admitted or a response settles — the error is
 #'       contained: the chat shows an error notification, a warning is logged,
 #'       and the submission or response proceeds, but no app values are
-#'       recorded for the affected position. If a settled response's values
-#'       could not be captured, its position is marked as having no valid
-#'       checkpoint, so the conversation cannot continue from it. An explicit
+#'       recorded for the affected position. If values could not be captured
+#'       when a response settled, or at the first submission from a position
+#'       with no saved model state, that position is marked as having no
+#'       valid checkpoint, and a settled response's position cannot be
+#'       continued from. An explicit
 #'       `save()` does not contain errors: callback errors, like the
 #'       serialization and storage errors, propagate to the caller.
 #'       `on_restore` runs after a stored
@@ -166,9 +168,11 @@
 #'       stays browsable, but new messages, Edit, and Retry are blocked until
 #'       a later restore of a valid position succeeds. During a Retry or
 #'       Edit, the replacement attempt is not sent when the restore callback
-#'       fails. This read-only mode is specific to `on_restore` callback
-#'       failures; problems with the saved model context or the store during
-#'       restore are handled separately and are not caused by `on_restore`.
+#'       fails. This read-only mode is used for `on_restore` callback
+#'       failures, and also when the saved values were written by another
+#'       shinychat language (then `on_restore` is not called); problems with
+#'       the saved model context or the store during restore are handled
+#'       separately and are not caused by `on_restore`.
 #'     * `last_error`: A reactive value holding the condition from the most
 #'       recent response if it failed, and `NULL` otherwise. Both a finished
 #'       and a failed response read as `"idle"` in `status`, so this is what
