@@ -4,6 +4,12 @@
 # synced by `make r-sync-fixtures`) and the full structure-algorithm
 # scenarios ported from pkg-py/tests/test_history_import_matrix.py (the
 # Python test name is cited in each port).
+#
+# Expectation scoping: a case's `expect` holds only what both languages assert
+# (active_leaf, nodes, display). Python-only expectations (parsed v1 turns,
+# turn-snapshot state, lossy-import warnings) live under `expect_py`, which R
+# never reads. R's own expectations for the released bytes are asserted
+# inline below against R's reader.
 
 v1_import_matrix <- jsonlite::fromJSON(
   test_path("fixtures", "history-v1-import-matrix.json"),
@@ -13,6 +19,23 @@ v1_import_matrix <- jsonlite::fromJSON(
 v1_import_case <- function(name) {
   Filter(function(case) identical(case$name, name), v1_import_matrix)[[1]]
 }
+
+test_that("Matrix expectations are scoped: `expect` holds only the shared keys", {
+  expect_length(v1_import_matrix, 4L)
+  for (case in v1_import_matrix) {
+    expect_setequal(
+      names(case$expect),
+      c("active_leaf", "nodes", "display")
+    )
+    expect_true(
+      all(
+        names(case) %in%
+          c("name", "source", "files", "expect", "expect_py", "note")
+      ),
+      info = case$name
+    )
+  }
+})
 
 # A v1 node with one recorded text turn and matching versioned UI --
 # the shape of most import fixtures below.

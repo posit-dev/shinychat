@@ -85,7 +85,7 @@ r-setup:  ## [r] Install R dependencies
 	@cd $(PATH_PKG_R) && Rscript -e "pak::local_install_dev_deps()"
 
 .PHONY: r-check
-r-check: r-check-format r-check-tests r-check-package  ## [r] All R checks
+r-check: r-check-format r-check-fixtures r-check-tests r-check-package  ## [r] All R checks
 
 .PHONY: r-document
 r-document: ## [r] Document package
@@ -119,29 +119,18 @@ r-coverage:  ## [r] Generate R coverage report
 	@echo "📔 Generating R coverage report"
 	@cd $(PATH_PKG_R) && Rscript -e "covr::report(covr::package_coverage(), file = 'coverage-report.html', browse = FALSE)"
 
+.PHONY: r-check-fixtures
+r-check-fixtures: ## [r] Fail if pkg-r fixtures drift from tests/shared (fix: make r-sync-fixtures)
+	@echo ""
+	@echo "🔎 Checking shared history test fixtures against pkg-r"
+	@tests/check-shared-fixtures.sh
+
 .PHONY: r-sync-fixtures
 r-sync-fixtures: ## [r] Sync shared history test fixtures into pkg-r
 	@echo ""
 	@echo "🔄 Syncing shared history test fixtures into pkg-r"
 	@mkdir -p $(PATH_PKG_R)/tests/testthat/fixtures
-	@cp tests/shared/history-checkpoint-validity-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-checkpoint-validity-matrix.json
-	@cp tests/shared/history-behavior-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-behavior-matrix.json
-	@cp tests/shared/history-store-fixture-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-store-fixture-matrix.json
-	@cp tests/shared/history-v1-import-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-v1-import-matrix.json
-	@cp tests/shared/history-display-contract-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-display-contract-matrix.json
-	@cp tests/shared/history-turn-rewrite-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-turn-rewrite-matrix.json
-	@cp tests/shared/history-values-fixture-matrix.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-values-fixture-matrix.json
-	@cp tests/shared/history-interchange-python-origin.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-interchange-python-origin.json
-	@cp tests/shared/history-interchange-r-origin.json \
-		$(PATH_PKG_R)/tests/testthat/fixtures/history-interchange-r-origin.json
+	@cp tests/shared/*.json $(PATH_PKG_R)/tests/testthat/fixtures/
 
 .PHONY: r-update-dist
 r-update-dist: r-sync-fixtures ## [r] Update shinychat web assets
