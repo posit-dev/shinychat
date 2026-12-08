@@ -494,6 +494,61 @@ describe("read-only composer copy for a selected cancelled exchange", () => {
     expect(composerCopy()).not.toContain("stopping")
   })
 
+  const denied: ExchangeFacts = {
+    status: "ok",
+    retryable: true,
+    parent_editable: true,
+    follow_up_denied: true,
+  }
+
+  it("never says not sent for a sent exchange whose follow-up is denied", () => {
+    renderSelectedExchange(denied, { active_can_resubmit: true })
+    expect(composerCopy()).toBe(
+      "This conversation can't be continued from this response because its saved context couldn't be verified. Retry or edit your message, or start a New chat.",
+    )
+    expect(composerCopy()).not.toContain("not sent")
+    expect(screen.queryByText("This message was not sent.")).toBeNull()
+  })
+
+  it("offers Retry and Edit on a denied ok leaf and sends the resubmit", () => {
+    const { transport, elementId } = renderSelectedExchange(denied, {
+      active_can_resubmit: true,
+    })
+    expect(screen.getByRole("button", { name: "Edit message" })).toBeVisible()
+    fireEvent.click(screen.getByRole("button", { name: "Retry message" }))
+    expect(transport.sendMessageResubmit).toHaveBeenCalledWith(
+      elementId,
+      0,
+      "retry",
+      expect.any(String),
+    )
+  })
+
+  it("keeps a denied error leaf recoverable without calling it not sent", () => {
+    renderSelectedExchange(
+      { ...denied, status: "error", error_message: "boom" },
+      { active_can_resubmit: true },
+    )
+    expect(composerCopy()).not.toContain("not sent")
+    expect(screen.getByRole("button", { name: "Retry message" })).toBeVisible()
+  })
+
+  it("offers no recovery when the denied leaf cannot be resubmitted", () => {
+    renderSelectedExchange(
+      { ...denied, retryable: false, parent_editable: false },
+      {},
+    )
+    expect(composerCopy()).toBe(
+      "This conversation can be viewed but not continued from this response because its saved context couldn't be verified. Start a New chat to continue chatting.",
+    )
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull()
+  })
+
+  it("keeps explicit reasons authoritative over denied-leaf copy", () => {
+    renderSelectedExchange(denied, { active_read_only_reason: "interrupted" })
+    expect(composerCopy()).toBe(INTERRUPTED_COPY)
+  })
+
   it("keeps not-sent copy for an error row that failed preparation", () => {
     renderSelectedExchange(
       {

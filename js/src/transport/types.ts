@@ -318,6 +318,7 @@ export type ChatAction =
           /** Parent checkpoint validity; absent on older servers. */
           parent_editable?: boolean
           preparation_failed?: boolean
+          follow_up_denied?: boolean
           error_message?: string
         }
       >
