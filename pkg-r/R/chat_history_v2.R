@@ -2349,7 +2349,6 @@ HistoryOwnerV2 <- R6::R6Class(
         list(list(content = content, content_type = "markdown")),
         attachments = attachments
       )
-      previous <- self$record
       record <- hist_v2_open_exchange(record, input, parent)
       staged <- record@active_leaf
       self$record <- hist_v2_set_active_leaf(record, staged)
@@ -2376,8 +2375,20 @@ HistoryOwnerV2 <- R6::R6Class(
             error = identity
           )
           if (inherits(projected, "error")) {
-            self$record <- previous
-            private$phases$staging$node_id <- NULL
+            # A failed projection send is a delivery failure like any other
+            # preparation failure: the staged attempt stays selected as its
+            # not-sent position and is never rolled back to the original
+            # branch (Python retains it the same way). The projection is the
+            # first fallible step, so this not-sent persist in `fail_staged()`
+            # is the attempt's first durable write.
+            saved <- private$fail_staged(staged, TRUE, FALSE)
+            if (!saved) {
+              rlang::abort(
+                "Could not save the failed edit",
+                class = "shinychat_failed_edit_not_saved",
+                parent = projected
+              )
+            }
             stop(projected)
           }
           durable <- FALSE

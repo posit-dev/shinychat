@@ -250,7 +250,10 @@ test_that("active staged admission consumes its identity before a replay", {
   })
 })
 
-for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
+# The `projection` boundary has its own proof below: a failed projection
+# send now retains the staged attempt as a not-sent position instead of
+# rolling it back.
+for (fault in c("restore", "clear", "invalid prompt", "put")) {
   test_that(paste("edit failure settles at the", fault, "boundary"), {
     fault_store <- R6::R6Class(
       "EditFaultStore",
@@ -280,18 +283,7 @@ for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
       session$setInputs(chat_user_input = "X")
       wait_for(session, function() identical(owner$record@response_count, 1L))
       before <- only_record(store, partition)
-      frame <- hist_v2_detach_record(owner$record)
       attempts <- store$attempts
-      sender <- session$sendCustomMessage
-      session$sendCustomMessage <- function(type, message) {
-        if (
-          fault == "projection" &&
-            identical(message$action$type, "history_edit_projection")
-        ) {
-          stop("projection delivery failed")
-        }
-        sender(type, message)
-      }
       store$fail <- fault == "put"
       calls$restore <- 0L
       owner$add_restore_callback(function(values) {
@@ -331,68 +323,198 @@ for (fault in c("restore", "clear", "invalid prompt", "put", "projection")) {
       expect_identical(sum(types == "history_transition_complete"), 1L)
       expect_false("history_transition_rejected" %in% types)
       expect_false("input_received" %in% types)
-      expect_identical(
-        sum(types == "history_edit_projection"),
-        if (fault == "projection") 0L else 1L
-      )
+      expect_identical(sum(types == "history_edit_projection"), 1L)
       after <- only_record(store, partition)
-      if (fault == "projection") {
-        expect_identical(store$attempts, attempts)
-        expect_identical(hist_v2_detach_record(owner$record), frame)
-        expect_identical(after, before)
+      node <- owner$record@nodes$n_0002
+      expect_identical(owner$record@active_leaf, "n_0002")
+      expect_identical(node@status, "error")
+      expect_identical(node@error@message, "Message not sent.")
+      expect_identical(node@checkpoint, "invalid")
+      expect_true(node@not_sent)
+      expect_true("remove_loading" %in% types)
+      # The client settles before its composer unlocks. The last
+      # `history_update` and `update_exchange_metadata` precede
+      # `remove_loading`, and neither follows it before the transition
+      # completes (Python's `_fail_staged_input` never unlocks first
+      # either).
+      complete <- which(types == "history_transition_complete")
+      unlock <- which(types == "remove_loading")
+      settled <- seq_len(unlock - 1L)
+      expect_true(any(types[settled] == "history_update"))
+      expect_true(any(types[settled] == "update_exchange_metadata"))
+      expect_false(any(
+        types[seq_along(types) > unlock & seq_along(types) < complete] %in%
+          c("history_update", "update_exchange_metadata")
+      ))
+      expect_true(any(vapply(
+        wire_actions(spy),
+        function(action) {
+          identical(action$type, "history_update") &&
+            isTRUE(action$active_read_only)
+        },
+        logical(1)
+      )))
+      expect_error(owner$on_user_input("blocked"), "Cannot continue")
+      # Only a throwing on_restore callback restricts the record (the
+      # `clear` callback raises when it clears the chat mid-restore); the
+      # other faults leave a selection-derived read-only not-sent position.
+      private <- owner$.__enclos_env__$private
+      expect_identical(
+        private$restriction,
+        if (fault %in% c("restore", "clear")) "app_restore_failed"
+      )
+      expect_true(private$selected_not_sent())
+      if (restored) {
+        expect_identical(store$attempts, attempts + 2L)
+        expect_identical(after$active_leaf, "n_0002")
+        expect_identical(after$nodes$n_0002$status, "error")
+        expect_identical(after$nodes$n_0001, before$nodes$n_0001)
       } else {
-        node <- owner$record@nodes$n_0002
-        expect_identical(owner$record@active_leaf, "n_0002")
-        expect_identical(node@status, "error")
-        expect_identical(node@error@message, "Message not sent.")
-        expect_identical(node@checkpoint, "invalid")
-        expect_true(node@not_sent)
-        expect_true("remove_loading" %in% types)
-        # The client settles before its composer unlocks. The last
-        # `history_update` and `update_exchange_metadata` precede
-        # `remove_loading`, and neither follows it before the transition
-        # completes (Python's `_fail_staged_input` never unlocks first
-        # either).
-        complete <- which(types == "history_transition_complete")
-        unlock <- which(types == "remove_loading")
-        settled <- seq_len(unlock - 1L)
-        expect_true(any(types[settled] == "history_update"))
-        expect_true(any(types[settled] == "update_exchange_metadata"))
-        expect_false(any(
-          types[seq_along(types) > unlock & seq_along(types) < complete] %in%
-            c("history_update", "update_exchange_metadata")
-        ))
-        expect_true(any(vapply(
-          wire_actions(spy),
-          function(action) {
-            identical(action$type, "history_update") &&
-              isTRUE(action$active_read_only)
-          },
-          logical(1)
-        )))
-        expect_error(owner$on_user_input("blocked"), "Cannot continue")
-        # Only a throwing on_restore callback restricts the record (the
-        # `clear` callback raises when it clears the chat mid-restore); the
-        # other faults leave a selection-derived read-only not-sent position.
-        private <- owner$.__enclos_env__$private
-        expect_identical(
-          private$restriction,
-          if (fault %in% c("restore", "clear")) "app_restore_failed"
-        )
-        expect_true(private$selected_not_sent())
-        if (restored) {
-          expect_identical(store$attempts, attempts + 2L)
-          expect_identical(after$active_leaf, "n_0002")
-          expect_identical(after$nodes$n_0002$status, "error")
-          expect_identical(after$nodes$n_0001, before$nodes$n_0001)
-        } else {
-          expect_identical(store$attempts, attempts + 1L)
-          expect_identical(after, before)
-        }
+        expect_identical(store$attempts, attempts + 1L)
+        expect_identical(after, before)
       }
     })
   })
 }
+
+# A failed projection send is a delivery failure, not a reason to roll the
+# staged attempt back: the retained not-sent position is durable, selected,
+# read-only, and recovers through Retry (Python's retain-and-recover).
+test_that("a failed projection send retains the staged edit as not-sent", {
+  fault_store <- R6::R6Class(
+    "ProjectionFaultStore",
+    inherit = FileConversationStore,
+    public = list(
+      attempts = 0L,
+      put = function(partition, record) {
+        self$attempts <- self$attempts + 1L
+        super$put(partition, record)
+      }
+    )
+  )
+  store <- fault_store$new(dir = withr::local_tempdir())
+  calls <- new.env(parent = emptyenv())
+  calls$provider <- 0L
+  client <- deterministic_chat("old", reply_for = function(prompt, seq) {
+    calls$provider <- calls$provider + 1L
+    "answer"
+  })
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    owner$on_user_input("X")
+    session$setInputs(chat_user_input = "X")
+    wait_for(session, function() identical(owner$record@response_count, 1L))
+    before <- only_record(store, partition)
+    attempts <- store$attempts
+    sender <- session$sendCustomMessage
+    session$sendCustomMessage <- function(type, message) {
+      if (identical(message$action$type, "history_edit_projection")) {
+        stop("projection delivery failed")
+      }
+      sender(type, message)
+    }
+    spy$messages <- list()
+    expect_warning(
+      session$setInputs(
+        chat_message_edit = list(
+          index = 0L,
+          content = "replacement",
+          requestId = "edit",
+          exchange_id = "n_0001"
+        )
+      ),
+      "Could not edit the saved message"
+    )
+
+    # The staged attempt is retained, never rolled back to the original
+    # branch.
+    node <- owner$record@nodes$n_0002
+    expect_identical(owner$record@active_leaf, "n_0002")
+    expect_identical(node@status, "error")
+    expect_identical(node@error@message, "Message not sent.")
+    expect_identical(node@checkpoint, "invalid")
+    expect_true(node@not_sent)
+    expect_length(node@state, 0L)
+    expect_identical(
+      as.character(unlist(owner$record@nodes$n_0000@children)),
+      c("n_0001", "n_0002")
+    )
+
+    # The retained attempt is durable: one put wrote the not-sent outcome.
+    after <- only_record(store, partition)
+    expect_identical(store$attempts, attempts + 1L)
+    expect_identical(after$active_leaf, "n_0002")
+    expect_identical(after$nodes$n_0002$status, "error")
+    expect_identical(after$nodes$n_0002$checkpoint, "invalid")
+    expect_true(after$nodes$n_0002$not_sent)
+    expect_identical(
+      as.character(unlist(after$nodes$n_0000$children)),
+      c("n_0001", "n_0002")
+    )
+
+    # The attempt never reached the provider and never rewound the model.
+    expect_identical(calls$provider, 1L)
+    expect_identical(chat$last_input(), "X")
+
+    # Composer state: the not-sent position is selected, read-only, and
+    # denies typed follow-up; the failed projection itself never went out.
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_false("history_edit_projection" %in% types)
+    expect_false("input_received" %in% types)
+    expect_true("remove_loading" %in% types)
+    expect_identical(sum(types == "history_transition_complete"), 1L)
+    expect_false("history_transition_rejected" %in% types)
+    update <- Filter(
+      function(action) identical(action$type, "history_update"),
+      wire_actions(spy)
+    )[[1]]
+    expect_true(update$active_read_only)
+    expect_true(update$active_can_resubmit)
+    metadata <- Filter(
+      function(action) identical(action$type, "update_exchange_metadata"),
+      wire_actions(spy)
+    )[[1]]$data[["0"]]
+    expect_identical(metadata$status, "error")
+    expect_true(metadata$preparation_failed)
+    expect_identical(metadata$error_message, "Message not sent.")
+    expect_true(metadata$retryable)
+    private <- owner$.__enclos_env__$private
+    expect_null(private$restriction)
+    expect_true(private$selected_not_sent())
+    expect_error(owner$on_user_input("blocked"), "Cannot continue")
+
+    # Recovery through Retry: a new sibling under the valid parent runs.
+    session$sendCustomMessage <- sender
+    spy$messages <- list()
+    session$setInputs(
+      chat_message_resubmit = list(
+        index = 0L,
+        kind = "retry",
+        requestId = "retry-1"
+      )
+    )
+    wait_for(session, function() identical(owner$record@response_count, 2L))
+    expect_identical(calls$provider, 2L)
+    expect_identical(owner$record@active_leaf, "n_0003")
+    expect_identical(
+      as.character(unlist(owner$record@nodes$n_0000@children)),
+      c("n_0001", "n_0002", "n_0003")
+    )
+    expect_identical(owner$record@nodes$n_0003@status, "ok")
+    expect_identical(owner$record@nodes$n_0003@checkpoint, "valid")
+    expect_identical(
+      owner$record@nodes$n_0003@input@segments[[1]]$content,
+      "replacement"
+    )
+    after <- only_record(store, partition)
+    expect_true(after$nodes$n_0002$not_sent)
+    expect_identical(after$nodes$n_0003$checkpoint, "valid")
+    types <- vapply(wire_actions(spy), function(x) x$type %||% "", "")
+    expect_identical(sum(types == "history_edit_projection"), 1L)
+    expect_identical(sum(types == "history_transition_complete"), 1L)
+    expect_false("history_transition_rejected" %in% types)
+  })
+})
 
 test_that("an unreadable outgoing descendant does not block an edit", {
   store <- FileConversationStore$new(dir = withr::local_tempdir())
