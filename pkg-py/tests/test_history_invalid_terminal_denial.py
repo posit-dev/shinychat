@@ -484,7 +484,7 @@ async def test_recovery_through_valid_parent_then_continues(
     assert harness.record.nodes[denied_id].model_dump() == denied_before
     # The provider saw the parent context plus the input; the denied
     # exchange's reply (and any failure partial) never reached it.
-    assert harness.transport.user_texts(-1 if False else 2) == ["first", sent]
+    assert harness.transport.user_texts(2) == ["first", sent]
     assert harness.client_user_texts() == ["first", sent]
     assert attempt.status == "ok"
     assert harness.recorder.continuation_allowed

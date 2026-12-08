@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * When standalone generic UI (for example, an appended greeting or note) precedes the first typed message, that message's saved starting frame now captures the model context and application values at the moment you submit it, not the older values from before the UI. Retrying or editing the first message and restoring after a disconnect now use the values and model context the app actually had.
 
-* With conversation history enabled, you can no longer type a follow-up from a message whose model context or application values could not be saved, even if the response itself completed. The response keeps its outcome, but the saved position isn't known to include it, so a follow-up could silently leave it out of later model context. The message box explains this, and **Retry** or editing the message continues from the valid message before it. If no valid message precedes it, start a new chat. This matches the R package.
+* With conversation history enabled, you can no longer type a follow-up from a message whose model context or application values could not be saved, even if the response itself completed. The response keeps its outcome, but the saved position isn't known to include it, so a follow-up could silently leave it out of later model context. The message box explains this, and **Retry** or editing the message continues from the valid message before it. If no valid message precedes it, start a new chat. The R package also refuses the follow-up.
 
 * Failed or cancelled responses now show a Retry control immediately, without reopening the conversation. Read-only conversations do not show it. (#444)
 
