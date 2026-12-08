@@ -61,6 +61,7 @@ from ._history_types import (
     StateEntry,
     TurnDict,
     new_conversation_record_v2,
+    node_denies_typed_followup,
     node_is_terminal_incomplete,
 )
 
@@ -232,10 +233,29 @@ class _ExchangeRecorder:
         return node is not None and node_is_terminal_incomplete(node)
 
     @property
+    def selected_invalid_input(self) -> bool:
+        """Whether the selected leaf is an input-bearing invalid terminal.
+
+        Independent of ``status`` and ``not_sent``: an accepted input with an
+        ``invalid`` checkpoint is a displayed exchange the live model is not
+        known to hold, so ordinary typed follow-up is denied (R's rule). An
+        inputless invalid position is not covered. See
+        :func:`node_denies_typed_followup`.
+        """
+        record = self.record
+        if record is None or record.active_leaf is None:
+            return False
+        node = record.nodes.get(record.active_leaf)
+        return node is not None and node_denies_typed_followup(node)
+
+    @property
     def continuation_allowed(self) -> bool:
         """Whether the selected view may admit or capture new work."""
         return not (
-            self._read_only or self._source_isolated or self.selected_not_sent
+            self._read_only
+            or self._source_isolated
+            or self.selected_not_sent
+            or self.selected_invalid_input
         )
 
     @property
@@ -999,6 +1019,10 @@ class _ExchangeRecorder:
                     # Selection may have changed after Chat's admission check.
                     raise RuntimeError(
                         "Cannot admit input at a not-sent position."
+                    )
+                if self.selected_invalid_input:
+                    raise RuntimeError(
+                        "Cannot admit input at an invalid-checkpoint position."
                     )
                 if (
                     self._staged_input is not None

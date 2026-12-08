@@ -146,6 +146,22 @@ def node_is_terminal_incomplete(node: "ExchangeNode") -> bool:
     )
 
 
+def node_denies_typed_followup(node: "ExchangeNode") -> bool:
+    """Whether ordinary typed input may not continue from this position.
+
+    True for any accepted input whose checkpoint is ``invalid``, whatever its
+    ``status`` or ``not_sent`` marker. An ``invalid`` checkpoint means the
+    live model is not known to hold the displayed exchange, so admitting a
+    child would silently drop it from later model context. R refuses the
+    same follow-up. An inputless invalid position has no displayed input to
+    lose and stays continuable after live validation.
+
+    This is a superset of :func:`node_is_terminal_incomplete`, which keeps
+    its distinct "never sent / cancelled" meaning for browsing and Retry.
+    """
+    return node.input is not None and node.checkpoint_state == "invalid"
+
+
 def new_conversation_record(
     *, title: str, id: str | None = None
 ) -> ConversationRecordV1:

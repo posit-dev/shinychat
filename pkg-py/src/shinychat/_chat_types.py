@@ -494,6 +494,11 @@ class ExchangeMetadata(TypedDict):
     # rather than in the provider: the row offers Retry/Edit while ordinary
     # continuation stays blocked by the read-only state.
     preparation_failed: NotRequired[bool]
+    # True on the selected leaf whose accepted input has an invalid checkpoint
+    # but was sent (an ``ok`` or provider ``error`` exchange): typed
+    # follow-up is denied and the row offers Retry/Edit through its valid
+    # parent. Never set on a ``preparation_failed`` row.
+    follow_up_denied: NotRequired[bool]
 
 
 class UpdateExchangeMetadataAction(TypedDict):

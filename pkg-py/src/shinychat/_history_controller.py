@@ -61,6 +61,7 @@ from ._history_types import (
     TurnDict,
     check_schema_version,
     new_conversation_id,
+    node_denies_typed_followup,
     node_is_terminal_incomplete,
     project_history_error_message,
 )
@@ -471,6 +472,13 @@ class HistoryController:
         """
         recorder = self._exchange_recorder
         if not await recorder.response_settled():
+            if recorder.selected_invalid_input:
+                # The response ended at an untrusted checkpoint (for example,
+                # its model capture failed). Nothing was settled, but the
+                # browser must still learn that follow-up is denied here and
+                # that Retry/Edit through the valid parent is available.
+                await self._send_exchange_metadata()
+                await self.send_history_update()
             return
         record = recorder.record
         assert record is not None
@@ -1066,7 +1074,12 @@ class HistoryController:
                 f"Exchange {exchange_id!r} has no parent prefix to resubmit.",
             )
         if kind == "retry":
-            if target.status not in _RETRYABLE_STATUSES:
+            if target.status not in _RETRYABLE_STATUSES and not (
+                # Retry is the recovery from the selected denied terminal,
+                # even when its response was ``ok``.
+                record.active_leaf == exchange_id
+                and node_denies_typed_followup(target)
+            ):
                 raise _ResubmitRejected(
                     "target",
                     "Only interrupted or failed exchanges can be retried.",
@@ -1146,7 +1159,7 @@ class HistoryController:
                 or (
                     kind in ("retry", "edit")
                     and record.active_leaf == exchange_id
-                    and recorder.selected_not_sent
+                    and recorder.selected_invalid_input
                 )
             )
         )
@@ -1600,25 +1613,39 @@ class HistoryController:
                 else None
             )
             terminal = node_is_terminal_incomplete(node)
+            # The selected input-bearing invalid terminal that is not already
+            # a known terminal incomplete position (an ``ok`` or provider
+            # ``error`` exchange whose checkpoint is untrusted). Retry is
+            # offered whatever its status because Retry is the recovery.
+            denied_leaf = (
+                not terminal
+                and node_id == recorder.record.active_leaf
+                and node_denies_typed_followup(node)
+            )
             metadata: ExchangeMetadata = {
                 "status": node.status,
                 "parent_editable": parent is not None and parent.is_checkpoint,
                 "retryable": (
-                    node.status in _RETRYABLE_STATUSES
+                    (node.status in _RETRYABLE_STATUSES or denied_leaf)
                     and parent is not None
                     and parent.is_checkpoint
                     and (
                         recorder.continuation_allowed
-                        # A known terminal incomplete row offers Retry/Edit
-                        # while its restriction is one an explicit resubmit
-                        # can revalidate; ordinary continuation stays
-                        # blocked by the read-only state.
-                        or (terminal and self._can_resubmit_active())
+                        # A known terminal incomplete row, or the selected
+                        # denied leaf, offers Retry/Edit while its
+                        # restriction is one an explicit resubmit can
+                        # revalidate; ordinary continuation stays blocked.
+                        or (
+                            (terminal or denied_leaf)
+                            and self._can_resubmit_active()
+                        )
                     )
                 ),
             }
             if terminal:
                 metadata["preparation_failed"] = True
+            if denied_leaf:
+                metadata["follow_up_denied"] = True
             if node.status == "error":
                 metadata["error_message"] = project_history_error_message(
                     node.error.message if node.error is not None else None
@@ -1836,7 +1863,8 @@ class HistoryController:
         """Whether an explicit Retry/Edit may revalidate the selected position.
 
         True only when the selected leaf is a known terminal incomplete
-        submission whose valid parent can still be restored: no source
+        submission, or any other input-bearing invalid terminal whose typed
+        follow-up is denied, and its valid parent can still be restored: no source
         isolation, no live producer, and no interrupted restriction. A
         recoverable app/model restriction may be revalidated by restoring
         the selected not-sent position's parent.
@@ -1852,7 +1880,7 @@ class HistoryController:
         if record is None or record.active_leaf is None:
             return False
         leaf = record.nodes.get(record.active_leaf)
-        if leaf is None or not node_is_terminal_incomplete(leaf):
+        if leaf is None or not node_denies_typed_followup(leaf):
             return False
         if self.chat._transcript.active_stream_id is not None:
             return False
