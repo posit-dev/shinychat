@@ -315,6 +315,53 @@ test_that("InMemoryConversationStore: put does not create cache for cold scope",
   expect_null(store$.__enclos_env__$private$meta_cache[[key]])
 })
 
+test_that("InMemoryConversationStore: put v1 over a stored v2 record is refused", {
+  store <- InMemoryConversationStore$new()
+  partition <- part()
+  v2 <- hist_v2_detach_record(new_hist_v2_record("v2", id = "conv-downgrade"))
+  store$put(partition, v2)
+  metas <- store$list(partition) # warm the meta cache
+
+  v1 <- store_test_record()
+  v1$id <- "conv-downgrade"
+  expect_error(
+    store$put(partition, v1),
+    "Cannot overwrite a conversation with a different schema version\\."
+  )
+
+  # The refusal must not touch the stored record or the metadata cache.
+  expect_identical(store$get(partition, v2$id), v2)
+  expect_identical(store$list(partition), metas)
+  expect_length(metas, 1L)
+})
+
+test_that("InMemoryConversationStore: same-version overwrite and the v2-over-v1 upgrade stay allowed", {
+  store <- InMemoryConversationStore$new()
+  partition <- part()
+
+  # v1 over v1 and v2 over v2: same-version overwrite remains allowed.
+  v1 <- store_v1_record("first", id = "conv-same")
+  store$put(partition, v1)
+  v1b <- store_v1_record("second", id = "conv-same")
+  store$put(partition, v1b)
+  expect_identical(store$get(partition, "conv-same"), v1b)
+
+  v2 <- hist_v2_detach_record(new_hist_v2_record("First", id = "conv-v2-same"))
+  store$put(partition, v2)
+  v2b <- v2
+  v2b$title <- "Second"
+  store$put(partition, v2b)
+  expect_identical(store$get(partition, "conv-v2-same"), v2b)
+
+  # The one allowed mismatch: a v2 record may overwrite the v1 record it
+  # was upgraded from on read (the lazy-conversion upgrade).
+  v1old <- store_v1_record("v1", id = "conv-upgrade")
+  store$put(partition, v1old)
+  v2up <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = "conv-upgrade"))
+  expect_no_error(store$put(partition, v2up))
+  expect_identical(store$get(partition, "conv-upgrade"), v2up)
+})
+
 test_that("InMemoryConversationStore: delete updates warm cache", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
