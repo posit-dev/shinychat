@@ -496,9 +496,13 @@ HistoryOwnerV2 <- R6::R6Class(
       display_only <- not_sent || !is.null(unavailable) || private$isolated
       private$phases$replaying <- TRUE
       on.exit(private$phases$replaying <- NULL)
-      # Whether the live model or app state has been touched, so that a
-      # failure restricts the view.
-      touched <- FALSE
+      # What a failure has to undo. `changed` is set before the live model,
+      # saved selection, or on-screen position can differ from the outgoing
+      # one; `callback_failed` is set only when an `on_restore` callback
+      # threw. Failures are classified by these, never by the step that
+      # happened to be running: only a callback failure restricts the view.
+      changed <- FALSE
+      callback_failed <- FALSE
       tryCatch(
         {
           if (display_only) {
@@ -508,12 +512,12 @@ HistoryOwnerV2 <- R6::R6Class(
               private$put_record(record)
             }
             self$record <- record
+            changed <- TRUE
             if (!is.null(unavailable)) {
               private$mark_restriction("model_unavailable")
-              touched <- TRUE
             }
           } else {
-            touched <- TRUE
+            changed <- TRUE
             private$apply_model(record, destination, prompt)
             private$put_record(record)
             self$record <- record
@@ -530,7 +534,6 @@ HistoryOwnerV2 <- R6::R6Class(
             } else if (!display_only) {
               private$model_attached <- TRUE
             }
-            touched <- TRUE
             # A failed callback does not stop the replay: the selected
             # destination stays browsable behind its restriction.
             restore_error <- tryCatch(
@@ -543,6 +546,7 @@ HistoryOwnerV2 <- R6::R6Class(
               },
               error = identity
             )
+            callback_failed <- !is.null(restore_error)
           }
           # The callback failure is the one to report: it is why the view is
           # restricted, and a display failure here must not hide it.
@@ -564,12 +568,24 @@ HistoryOwnerV2 <- R6::R6Class(
           }
         },
         error = function(e) {
-          # A display-only visit that applied nothing cannot restrict.
-          if (touched) {
+          if (callback_failed) {
+            # The destination was selected and saved; the app's own state is
+            # what failed, so it stays browsable behind its restriction.
             private$mark_restriction("app_restore_failed")
+            private$send_metadata()
+            private$send_navigation_update()
+          } else if (changed) {
+            # A model, store, or display failure leaves the view and the live
+            # model split between the outgoing and destination positions.
+            # Clear to an empty draft, as Python's failed-restore cleanup
+            # does, instead of publishing either half. The saved record stays
+            # as the last successful write left it.
+            private$abandon_failed_navigation()
+          } else {
+            # Nothing was applied: the outgoing position is still the only one.
+            private$send_metadata()
+            private$send_navigation_update()
           }
-          private$send_metadata()
-          private$send_navigation_update()
           stop(e)
         }
       )
@@ -1735,6 +1751,23 @@ HistoryOwnerV2 <- R6::R6Class(
       private$put_record(captured$record, captured$snapshot)
       self$record <- captured$record
       invisible(TRUE)
+    },
+
+    # Discard a navigation that failed after it began to change the live
+    # model, the saved selection, or the screen, without saving: a save would
+    # publish the position being abandoned. Best-effort, so the failure that
+    # got us here stays the one reported.
+    abandon_failed_navigation = function() {
+      tryCatch(
+        private$reset_chat(failed_restore = TRUE),
+        error = function(e) {
+          rlang::warn(
+            "Could not clear the chat after a failed navigation",
+            parent = e
+          )
+        }
+      )
+      invisible()
     },
 
     reset_chat = function(failed_restore = FALSE, greeting = FALSE) {
