@@ -18,6 +18,7 @@
     * Messages, and history actions such as switching, renaming, deleting, and new chat, now wait until the stored conversation has loaded, so the message box stays locked briefly at page start.
     * `chat$clear()` always errors when history is on, even on an empty chat; use `chat$new_chat()`.
     * With `history_options(restore_mode = "bookmark")`, switching conversations now happens in place and updates `?_state_id_=` without reloading the page.
+    * With `history_options(restore_mode = "bookmark")`, a successful `chat$history$save()` also takes a new server bookmark and updates `?_state_id_=`, so a reload restores the saved position and values.
     * `on_save` callbacks run when a response settles, on an explicit `chat$history$save()`, when a submission is admitted, and to capture the starting state of a new conversation. Switching conversations or starting a new chat no longer triggers `on_save` for the conversation you leave. The returned list must be named and JSON-serializable. `on_restore` callbacks run in every restore mode, but not when you load or browse a position that was never sent to the model.
     * Before a Retry or Edit, `on_restore` callbacks receive the app values saved just before the original exchange.
     * If a conversation can't continue from a position in the tree because its model context can't be restored or `on_restore` failed, users can still browse the saved messages. They can send again after restoring a compatible position. An interrupted conversation can still be browsed, but users can't send new messages in it.
