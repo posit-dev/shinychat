@@ -63,9 +63,6 @@ server <- function(input, output, session) {
     fault(input$fault)
     # The projection fault makes the history owner's own projection send
     # fail on the wire, without touching the restore callback. Patch the
-    # real session object (a module-style proxy would refuse assignment).
-    # The projection fault makes the history owner's own projection send
-    # fail on the wire, without touching the restore callback. Patch the
     # real session object (a module-style proxy would refuse assignment)
     # and unlock the locked method binding first.
     if (identical(input$fault, "projection")) {
