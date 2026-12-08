@@ -622,7 +622,7 @@ class HistoryController:
         """Persist the active conversation if it has ever been saved."""
         return await self._exchange_recorder.save_current()
 
-    def _restore_app_state(self, values: dict[str, Any]) -> bool:
+    def _restore_app_state(self, values: dict[str, Any] | None) -> bool:
         """Dispatch ``on_restore`` for a position recreation or change.
 
         The single dispatch point for load, switch, browse, and the
@@ -632,7 +632,20 @@ class HistoryController:
         displayed but view-only (``app_restore_failed``), warns the
         developer with the raw cause, and returns ``False``. Cancellation
         and other fatal exceptions propagate to the caller's full cleanup.
+
+        ``values`` is ``None`` when the position's values were written by
+        another shinychat language (display-only interchange): no callback
+        runs, and the conversation is view-only the same way.
         """
+        if values is None:
+            warnings.warn(
+                "Chat history did not restore the app state: the saved "
+                "values were written by another shinychat language. The "
+                "conversation is shown read-only.",
+                stacklevel=3,
+            )
+            self._exchange_recorder.mark_read_only("app_restore_failed")
+            return False
         try:
             with _restore_step("restoring the app state"):
                 for cb in self._restore_callbacks:
@@ -1321,7 +1334,7 @@ class HistoryController:
         *,
         transcript_prefix: tuple["TranscriptEntry", ...],
         transaction: object,
-        target_values: dict[str, Any],
+        target_values: dict[str, Any] | None,
         outgoing_leaf: str | None,
     ) -> bool:
         """Fallible edit-time preparation for one staged submission.
@@ -1453,7 +1466,7 @@ class HistoryController:
         *,
         save_step: str,
         send: Callable[[], Awaitable[None]],
-        target_values: dict[str, Any],
+        target_values: dict[str, Any] | None,
         terminal_leaf: bool = False,
         revalidate_model: bool = False,
         unavailable_model: bool = False,

@@ -557,6 +557,24 @@ hist_v2_check_known_state_entries <- function(
   invisible(NULL)
 }
 
+# The kinds Python's history writes under the same entry names (Python
+# stores chatlas turns as JSON objects). Schema 2 promises display-only
+# interchange: an entry of a known name whose kind is Python's is *foreign*.
+# It is preserved untouched and never applied. Foreign turns or prompt make
+# the model context unavailable (`model_unavailable`); foreign values skip
+# `on_restore` (`app_restore_failed`). Any other unexpected kind stays
+# malformed.
+HIST_V2_FOREIGN_STATE_KINDS <- list(
+  "shinychat:turns" = c("chatlas", "turns"),
+  "shinychat:system_prompt" = "system_prompt",
+  "shinychat:values" = "values"
+)
+
+hist_v2_is_foreign_entry <- function(name, entry) {
+  rlang::is_string(entry@kind) &&
+    entry@kind %in% HIST_V2_FOREIGN_STATE_KINDS[[name]]
+}
+
 # Recoverable restrictions on continuation, independent of source isolation.
 HIST_V2_RESTRICTION_REASONS <- c("model_unavailable", "app_restore_failed")
 
@@ -569,10 +587,13 @@ hist_v2_resolve_turns <- function(record, node_id = NULL) {
     record@nodes[[id]]@state[["shinychat:turns"]]
   })
   entries <- Filter(Negate(is.null), entries)
+  foreign <- map_lgl(entries, function(entry) {
+    hist_v2_is_foreign_entry("shinychat:turns", entry)
+  })
   # A malformed entry anywhere on the path fails before an unsupported
   # version is reported, so only well-formed unsupported context is
-  # classified as unavailable.
-  for (entry in entries) {
+  # classified as unavailable. Foreign turns are never inspected.
+  for (entry in entries[!foreign]) {
     if (
       !identical(entry@kind, "shinychat:turns") ||
         !entry@mode %in% c("snapshot", "delta") ||
@@ -580,6 +601,12 @@ hist_v2_resolve_turns <- function(record, node_id = NULL) {
     ) {
       rlang::abort("Invalid shinychat:turns entry.")
     }
+  }
+  if (any(foreign)) {
+    rlang::abort(
+      "Recorded model turns were written by another shinychat language.",
+      class = "shinychat_error_model_context_unsupported"
+    )
   }
   for (entry in entries) {
     if (!identical(entry@version, HIST_V2_TURNS_VERSION)) {
@@ -614,6 +641,12 @@ hist_v2_resolve_system_prompt <- function(record, node_id = NULL) {
     entry <- record@nodes[[id]]@state[["shinychat:system_prompt"]]
     if (is.null(entry)) {
       next
+    }
+    if (hist_v2_is_foreign_entry("shinychat:system_prompt", entry)) {
+      rlang::abort(
+        "The recorded system prompt was written by another shinychat language.",
+        class = "shinychat_error_model_context_unsupported"
+      )
     }
     if (
       !identical(entry@kind, "shinychat:system_prompt") ||
@@ -1231,11 +1264,19 @@ hist_v2_parse_record <- function(data) {
   record
 }
 
+# The nearest recorded values entry wins. When it is another language's
+# (foreign) entry, the values are not this app's to restore: abort with
+# `shinychat_error_foreign_values` (see hist_v2_restorable_values()).
 hist_v2_resolve_values <- function(record, node_id = record@active_leaf) {
   values <- stats::setNames(list(), character())
+  foreign <- FALSE
   for (id in hist_v2_path_node_ids(record, node_id)) {
     entry <- record@nodes[[id]]@state[["shinychat:values"]]
     if (is.null(entry)) {
+      next
+    }
+    foreign <- hist_v2_is_foreign_entry("shinychat:values", entry)
+    if (foreign) {
       next
     }
     data <- entry@data
@@ -1250,7 +1291,27 @@ hist_v2_resolve_values <- function(record, node_id = record@active_leaf) {
     }
     values <- data
   }
+  if (foreign) {
+    rlang::abort(
+      "The recorded app values were written by another shinychat language.",
+      class = "shinychat_error_foreign_values"
+    )
+  }
   hist_v2_json_roundtrip(values)
+}
+
+hist_v2_warn_foreign_values <- function() {
+  rlang::warn(
+    "Chat history did not restore the app state: the saved values were written by another shinychat language. The conversation is shown read-only."
+  )
+}
+
+# The values to hand `on_restore`, or NULL when they are foreign.
+hist_v2_restorable_values <- function(record, node_id = record@active_leaf) {
+  tryCatch(
+    hist_v2_resolve_values(record, node_id),
+    shinychat_error_foreign_values = function(e) NULL
+  )
 }
 
 hist_v2_canonical_values <- function(values) {
