@@ -105,10 +105,10 @@ The Python schema-2 reader preserves unknown fields on records, nodes, state ent
 | Namespace | Capture and resolution |
 |---|---|
 | `shinychat:turns` | Exact-prefix deltas against the branch parent's effective saved context; full snapshots when no baseline is usable or the prefix comparison fails. Existing snapshot entries and compatible legacy deltas remain readable |
-| `shinychat:system_prompt` | Sparse whole-value snapshots, resolved separately from turns |
+| `shinychat:system_prompt` | Whole-value snapshots of the live prompt, written on every model capture and resolved separately from turns |
 | `shinychat:values` | Sparse whole-object snapshots, resolved for app restoration |
 
-Sparse means inheritance, not object patching. Missing entries inherit the nearest effective ancestor. An empty values object clears an older object; no values entry resolves to `{}`. A null prompt inherits, an empty string records a clear, and no effective prompt leaves the live prompt unchanged. Adapters implement the clear using their client's semantics.
+Sparse means inheritance, not object patching. Missing entries inherit the nearest effective ancestor. An empty values object clears an older object; no values entry resolves to `{}`. A null prompt inherits, an empty string records a clear, and no effective prompt leaves the live prompt unchanged. Adapters implement the clear using their client's semantics. Capture never compares the live prompt with the parent's: every model capture replaces the target's own prompt entry with a fresh snapshot, so an entry written at admission cannot outlive a terminal capture. R records nothing only when the live prompt is absent and no ancestor prompt exists (it also drops a stale entry then); an absent live prompt under an ancestor prompt records a clear.
 
 A node's recorded state entries are final once it has children. Keep a capture on its target if the target has no children. If it has children, capture on the new child of that target when the operation creates one; otherwise skip the state write. Missing entries still resolve through the recorded ancestor path. A new capture cannot change what an older branch inherits, so the write path no longer pins state onto existing children. Legacy records with pinned children still resolve those entries as ordinary snapshots or deltas, with no migration or schema bump.
 

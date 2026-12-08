@@ -628,6 +628,35 @@ hist_v2_resolve_system_prompt <- function(record, node_id = NULL) {
   prompt
 }
 
+# Capture the live prompt on a childless node, like Python's capture hook:
+# every model capture writes a fresh whole-value snapshot, so an entry from
+# admission cannot survive a terminal capture just because the live prompt
+# matches the parent's. A live `NULL` is absence: with no effective ancestor
+# prompt the node records nothing (clearing any stale entry), and otherwise it
+# records "" so the absence is not replaced by the ancestor's prompt.
+hist_v2_capture_system_prompt <- function(record, node_id, prompt) {
+  node <- record@nodes[[node_id]]
+  inherited <- if (!is.null(node@parent_id)) {
+    hist_v2_resolve_system_prompt(record, node@parent_id)
+  }
+  if (is.null(prompt) && is.null(inherited)) {
+    node@state[["shinychat:system_prompt"]] <- NULL
+    record@nodes[[node_id]] <- node
+    record@updated_at <- utcnow_iso()
+    return(record)
+  }
+  hist_v2_set_state_entry(
+    record,
+    node_id,
+    new_hist_v2_state_entry(
+      kind = "shinychat:system_prompt",
+      version = 1L,
+      mode = "snapshot",
+      data = prompt %||% ""
+    )
+  )
+}
+
 # --- Serialization ---------------------------------------------------------
 
 # The stored lists follow Python's schema version 2

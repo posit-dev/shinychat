@@ -2804,8 +2804,7 @@ HistoryOwnerV2 <- R6::R6Class(
         record,
         node_id,
         turns = turns,
-        turns_entry = hist_v2_turns_entry_for(NULL, turns),
-        prompt_source = node_id
+        turns_entry = hist_v2_turns_entry_for(NULL, turns)
       )
     },
 
@@ -2830,8 +2829,7 @@ HistoryOwnerV2 <- R6::R6Class(
       private$capture_model(
         record,
         node_id,
-        turns = if (!turns_unchanged) turns,
-        prompt_source = node_id
+        turns = if (!turns_unchanged) turns
       )
     },
 
@@ -2849,8 +2847,7 @@ HistoryOwnerV2 <- R6::R6Class(
       node_id,
       client = private$client,
       turns = get_turns_recorded(client),
-      turns_entry = private$model_turns_entry(record, node_id, turns),
-      prompt_source = record@nodes[[node_id]]@parent_id %||% node_id
+      turns_entry = private$model_turns_entry(record, node_id, turns)
     ) {
       hist_v2_check_capture_target(record, node_id)
       if (!is.null(turns)) {
@@ -2859,20 +2856,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
       prompt <- client$get_system_prompt()
       private$validate_prompt(prompt)
-      inherited <- hist_v2_resolve_system_prompt(record, prompt_source)
-      if (identical(prompt, inherited)) {
-        return(record)
-      }
-      hist_v2_set_state_entry(
-        record,
-        node_id,
-        new_hist_v2_state_entry(
-          kind = "shinychat:system_prompt",
-          version = 1L,
-          mode = "snapshot",
-          data = prompt %||% ""
-        )
-      )
+      hist_v2_capture_system_prompt(record, node_id, prompt)
     },
 
     capture_values = function(record, node_id) {
