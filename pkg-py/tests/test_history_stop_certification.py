@@ -158,10 +158,10 @@ class _Harness:
         assert record is not None
         return record
 
-    async def submit(self, text: str) -> None:
+    async def submit(self, text: str, attachments: list[Any] | None = None):
         self._seq += 1
         cast(Any, self.session.input[self.chat.user_input_id]).set(
-            {"text": text, "attachments": [], "seq": self._seq}
+            {"text": text, "attachments": attachments or [], "seq": self._seq}
         )
         await reactive.flush()
 
@@ -343,6 +343,37 @@ async def test_ordinary_partial_stop_stays_a_continuable_checkpoint(
 
 
 @pytest.mark.anyio
+async def test_attachment_only_partial_stop_stays_a_continuable_checkpoint(
+    harness: _Harness,
+) -> None:
+    from shinychat._attachments import Attachment
+
+    first_chunk_sent = asyncio.Event()
+    release = asyncio.Event()
+    harness.transport.script = [
+        _partial_then_blocked(first_chunk_sent, release),
+        _complete("follow-up reply"),
+    ]
+    # chatlas records blank text as a placeholder, not as the empty input.
+    await harness.submit(
+        "",
+        [Attachment.from_data(b"notes", mime="text/plain", name="notes.txt")],
+    )
+    await asyncio.wait_for(first_chunk_sent.wait(), timeout=5)
+    await harness.stop()
+    release.set()
+    await harness.settled()
+
+    node = _stopped_node(harness)
+    assert node.input is not None and node.input.content == ""
+    assert (node.status, node.checkpoint_state) == ("cancelled", "valid")
+
+    await harness.submit("follow-up")
+    await harness.settled()
+    assert len(harness.transport.requests) == 2
+
+
+@pytest.mark.anyio
 async def test_ordinary_partial_stop_continues_after_reload(
     harness: _Harness,
 ) -> None:
@@ -395,6 +426,16 @@ async def test_ordinary_partial_stop_continues_after_reload(
         (
             [
                 {"role": "user", "content": "question"},
+                {"role": "assistant", "content": "partial"},
+            ],
+            True,
+        ),
+        (
+            [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "question"}],
+                },
                 {"role": "assistant", "content": "partial"},
             ],
             True,

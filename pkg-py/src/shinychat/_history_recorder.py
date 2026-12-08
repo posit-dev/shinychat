@@ -89,17 +89,34 @@ def _warn_values_capture_failed(node_id: str, error: BaseException) -> None:
 
 
 def _turn_text(turn: TurnDict) -> str:
-    """The text a serialized turn carries, joined across its text contents."""
+    """The text a serialized turn carries, joined across its text parts.
+
+    Reads chatlas ``contents`` (``content_type: "text"``), a plain string
+    ``content``, and a ``content`` list of ``{"type": "text"}`` parts. A
+    client whose turns spell text another way never matches, which leaves a
+    Stop at that client uncertified rather than guessed.
+    """
+
+    def text_parts(parts: list[Any], kind_key: str) -> str:
+        return "\n".join(
+            str(part.get("text", ""))
+            for part in parts
+            if isinstance(part, dict) and part.get(kind_key) == "text"
+        )
+
     contents = turn.get("contents")
     if isinstance(contents, list):
-        return "\n".join(
-            str(content.get("text", ""))
-            for content in contents
-            if isinstance(content, dict)
-            and content.get("content_type") == "text"
-        )
+        return text_parts(contents, "content_type")
     content = turn.get("content")
-    return content if isinstance(content, str) else ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return text_parts(content, "type")
+    return ""
+
+
+def _is_blank(text: str) -> bool:
+    return text == "" or text.isspace()
 
 
 def _has_children(record: ConversationRecordV2, node_id: str) -> bool:
@@ -444,7 +461,12 @@ class _ExchangeRecorder:
         sent, last = turns[admitted], turns[-1]
         if sent.get("role") != "user" or last.get("role") != "assistant":
             return False
-        return _turn_text(sent) == node.input.content
+        sent_text, accepted = _turn_text(sent), node.input.content
+        if _is_blank(accepted):
+            # An attachment-only input: chatlas records blank text as a
+            # placeholder, so only the blankness itself can be correlated.
+            return _is_blank(sent_text) or sent_text == "[empty string]"
+        return sent_text == accepted
 
     async def capture_state_locked(
         self,
