@@ -87,6 +87,15 @@ async def test_terminal_candidate_requires_reliable_app_settlement(
     assert record is not None
     previous_root = record.nodes[record.root_id].model_dump_json()
     await _chunk(transcript, _assistant_message(_text("local answer")))
+    if status == "cancelled":
+        # A certified Stop: the client holds the input and a partial reply.
+        writer.adapter.set_turns_json(
+            [
+                *writer.adapter.get_turns_json(),
+                {"role": "user", "content": "question"},
+                {"role": "assistant", "content": "local answer"},
+            ]
+        )
     calls.clear()
     failing = True
     await _end_stream(transcript, status=None if status == "ok" else status)
