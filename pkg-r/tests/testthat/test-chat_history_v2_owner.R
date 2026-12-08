@@ -1224,6 +1224,91 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
   })
 })
 
+for (failure in c("prompt", "turns")) {
+  test_that(
+    paste(
+      "a failed required model capture rejects a fresh first input:",
+      failure
+    ),
+    {
+      store <- LoggingStore$new()
+      provider_calls <- 0L
+      client <- deterministic_chat(
+        system_prompt = "seed prompt",
+        before_stream = function(contents) {
+          provider_calls <<- provider_calls + 1L
+        }
+      )
+      with_hist_v2_chat(client, store, {
+        saves <- 0L
+        chat$history$on_save(function(values) {
+          saves <<- saves + 1L
+          list(seen = TRUE)
+        })
+        owner <- resolve_history_owner(session, "chat")
+        if (identical(failure, "prompt")) {
+          unlockBinding("get_system_prompt", client)
+          client$get_system_prompt <- function() stop("prompt unavailable")
+        } else {
+          unlockBinding("get_turns", client)
+          client$get_turns <- function(include_system_prompt = FALSE) {
+            stop("turns unavailable")
+          }
+        }
+        spy$messages <- list()
+
+        expect_warning(
+          submit_chat_input(session, "first", client_message_id = "first"),
+          "Could not send message"
+        )
+        later::run_now(0.05)
+        session$flushReact()
+
+        # Only the correlated rejection reached the browser: no acceptance,
+        # navigation announcement, or response start.
+        expect_identical(
+          wire_actions(spy),
+          list(list(type = "input_rejected", id = "first"))
+        )
+        expect_null(owner$record)
+        expect_length(store$puts, 0L)
+        expect_length(store$list(partition), 0L)
+        expect_identical(saves, 0L)
+        expect_identical(provider_calls, 0L)
+        expect_identical(shiny::isolate(chat$status()), "idle")
+      })
+    }
+  )
+}
+
+test_that("a failed required model capture rejects a first input at a childless existing start", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    sync(chat_append("chat", "welcome", role = "user", session = session))
+    before <- owner$record
+    writes <- length(store$puts)
+    saves <- 0L
+    owner$add_save_callback(function(values) {
+      saves <<- saves + 1L
+      values
+    })
+    unlockBinding("get_system_prompt", client)
+    client$get_system_prompt <- function() 42L
+    committed <- FALSE
+
+    expect_error(
+      owner$on_user_input("first", function() committed <<- TRUE),
+      "Invalid model system prompt"
+    )
+    expect_false(committed)
+    expect_identical(saves, 0L)
+    expect_identical(owner$record, before)
+    expect_length(store$puts, writes)
+  })
+})
+
 test_that("a failed root recapture preserves the saved pair and a later recapture replaces it", {
   for (fail in c(TRUE, FALSE)) {
     store <- FileConversationStore$new(withr::local_tempdir())

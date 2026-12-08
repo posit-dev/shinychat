@@ -693,18 +693,16 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       capture_id <- record@active_leaf
       if (capture_start) {
-        # At an interior start, the model frame is required, while app
-        # capture is best-effort. If on_save fails, discard the whole frame.
-        starting_model <- if (capture_on_child) {
-          captured <- private$capture_starting_model(record, capture_id)
-          hist_v2_check_serializable(captured)
-          captured
-        }
+        # The starting model frame is required, at an interior start and a
+        # childless one alike: if it cannot be read or serialized, neither
+        # owner accepts the input, and nothing has been committed. Automatic
+        # app capture is best-effort. If on_save fails, discard the whole
+        # frame and admit anyway.
+        starting_model <- private$capture_starting_model(record, capture_id)
+        hist_v2_check_serializable(starting_model)
         frame <- tryCatch(
           {
-            captured <- starting_model %||%
-              private$capture_starting_model(record, capture_id)
-            captured <- private$capture_values(captured, capture_id)
+            captured <- private$capture_values(starting_model, capture_id)
             hist_v2_check_serializable(captured)
             captured
           },
