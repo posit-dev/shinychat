@@ -554,3 +554,335 @@ async def test_destroying_the_last_handler_hands_conclusion_to_the_previous_one(
         control=control,
         pending_nodes_before=nodes_before,
     )
+
+
+# A handler that has finished must never leave its exchange pending, whether
+# it raised after appending its reply or its conclusion-time capture failed
+# (shinychat#rg2j). R concludes a failed slash handler as an error
+# (`on_response_error`); a capture failure invalidates the checkpoint without
+# relabeling an `ok` response.
+
+
+def _nodes_before(harness: _Harness) -> list[str]:
+    record = harness.controller._exchange_recorder.record
+    return list(record.nodes) if record is not None else []
+
+
+def _record_errors(harness: _Harness) -> list[BaseException]:
+    """Collect the errors the app's error policy is asked to report."""
+    harness.chat.on_error = "unhandled"
+    errors: list[BaseException] = []
+    original = harness.chat._raise_exception
+
+    async def recording(e: BaseException) -> None:
+        errors.append(e)
+        # The effect machinery logs the re-raised error; keep that.
+        await original(e)
+
+    harness.chat._raise_exception = recording  # type: ignore[method-assign]
+    return errors
+
+
+def _record_actions(harness: _Harness) -> list[dict[str, Any]]:
+    actions: list[dict[str, Any]] = []
+    original_send = harness.chat._send_action
+
+    async def recording_send(action: Any, *args: Any, **kwargs: Any) -> Any:
+        actions.append(cast(dict[str, Any], action))
+        return await original_send(action, *args, **kwargs)
+
+    harness.chat._send_action = recording_send  # type: ignore[method-assign]
+    return actions
+
+
+async def _stored_leaf(harness: _Harness) -> Any:
+    record = harness.record
+    stored = await harness.store.get(harness.controller.partition, record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    return stored.nodes[record.active_leaf or ""]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_handler_that_raises_after_appending_settles_its_exchange(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+
+    if entry_point == "on_user_submit":
+
+        @harness.chat.on_user_submit
+        async def _(text: str) -> None:
+            await harness.chat.append_message("reply before failure")
+            raise RuntimeError("logging failed")
+
+        input_text = "raise question"
+        await harness.submit(input_text)
+        assert [str(e) for e in errors] == ["logging failed"]
+    else:
+
+        @harness.chat.slash_command("boom", "Boom")
+        async def boom(text: str) -> None:
+            await harness.chat.append_message("reply before failure")
+            raise RuntimeError("logging failed")
+
+        input_text = "/boom hi"
+        await harness.submit_slash("boom", "hi")
+        assert [str(e) for e in errors] == ["logging failed"]
+    await harness.settled()
+
+    record = harness.record
+    exchange_id = record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = record.nodes[exchange_id]
+    assert node.input is not None and node.input.content == input_text
+    # A handler error is an exchange error outcome that keeps the reply.
+    assert node.status == "error"
+    assert node.error is not None
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "reply before failure"
+    ]
+    assert node.checkpoint_state in ("valid", "candidate")
+    assert record.active_leaf == exchange_id
+    # One response settlement: the usual completion side effects, once.
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1
+
+    # The reply survives a reload of the stored record.
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "error"
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        "reply before failure"
+    ]
+
+
+@pytest.mark.anyio
+async def test_failing_last_handler_settles_the_exchange_an_earlier_handler_answered(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        await harness.chat.append_message("first reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        raise RuntimeError("last failed")
+
+    await harness.submit("two handlers, last fails")
+    assert [str(e) for e in errors] == ["last failed"]
+    await harness.settled()
+
+    exchange_id = harness.record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = harness.record.nodes[exchange_id]
+    assert node.status == "error"
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "first reply"
+    ]
+
+
+@pytest.mark.anyio
+async def test_failing_earlier_handler_leaves_the_exchange_to_the_last_handler(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    observed: list[str] = []
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        raise RuntimeError("first failed")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        node = harness.record.nodes[harness.record.active_leaf or ""]
+        observed.append(node.status)
+        await harness.chat.append_message("last reply")
+
+    await harness.submit("first fails")
+    assert [str(e) for e in errors] == ["first failed"]
+    await harness.settled()
+
+    # The failing earlier handler did not settle the exchange out from
+    # under the handler still to answer; the last one concluded it, and
+    # the earlier failure makes that an error outcome.
+    assert observed == ["pending"]
+    exchange_id = harness.record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = harness.record.nodes[exchange_id]
+    assert node.status == "error"
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "last reply"
+    ]
+
+
+@pytest.mark.anyio
+async def test_handler_that_raises_with_a_stream_registered_leaves_it_to_the_stream(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+    at_raise: list[str] = []
+
+    @harness.chat.on_user_submit
+    async def _(text: str) -> None:
+        async def reply():
+            yield "streamed reply"
+
+        await harness.chat.append_message_stream(reply())
+        node = harness.record.nodes[harness.record.active_leaf or ""]
+        at_raise.append(node.status)
+        raise RuntimeError("after stream registered")
+
+    await harness.submit("stream then raise")
+    assert [str(e) for e in errors] == ["after stream registered"]
+    # The stream, not the failing handler, settles the exchange.
+    assert at_raise == ["pending"]
+    await harness.settled()
+
+    exchange_id = harness.record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = harness.record.nodes[exchange_id]
+    assert (node.status, node.checkpoint_state) == ("ok", "valid")
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_conclusion_capture_failure_settles_and_denies_follow_up(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+    actions = _record_actions(harness)
+    adapter = harness.controller.adapter
+    original_turns_json = adapter.get_turns_json
+    capture_broken = False
+
+    def turns_json(*args: Any, **kwargs: Any) -> Any:
+        if capture_broken:
+            raise ValueError("turns cannot serialize")
+        return original_turns_json(*args, **kwargs)
+
+    adapter.get_turns_json = turns_json  # type: ignore[method-assign]
+
+    async def reply() -> None:
+        nonlocal capture_broken
+        await harness.chat.append_message("reply")
+        # Admission already validated the model state; only the capture at
+        # handler return fails.
+        capture_broken = True
+
+    if entry_point == "on_user_submit":
+        harness.chat.on_user_submit(reply)
+        submit = harness.submit("capture fails")
+    else:
+        harness.chat.slash_command("cap", "Cap", reply)
+        submit = harness.submit_slash("cap")
+    await submit
+    assert [str(e) for e in errors] == ["turns cannot serialize"]
+    capture_broken = False
+    await harness.settled()
+
+    record = harness.record
+    exchange_id = record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = record.nodes[exchange_id]
+    # Truthful: the response was ok; only its checkpoint is untrusted.
+    assert (node.status, node.checkpoint_state) == ("ok", "invalid")
+    assert [m.as_stored_message().content for m in node.messages] == ["reply"]
+    # The settlement ran once and told the browser follow-up is denied here.
+    update = [a for a in actions if a["type"] == "history_update"][-1]
+    assert update["active_read_only"] is True
+    assert update["active_can_resubmit"] is True
+    metadata = [a for a in actions if a["type"] == "update_exchange_metadata"]
+    rows = list(metadata[-1]["data"].values())
+    assert [row.get("follow_up_denied") for row in rows] == [True]
+    assert not harness.controller._exchange_recorder.continuation_allowed
+    assert harness.counters()["bookmarks"] - before["bookmarks"] == 1
+
+
+@pytest.mark.anyio
+async def test_earlier_handler_failure_settles_when_the_last_handler_is_silent(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        raise RuntimeError("first failed")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        return None
+
+    await harness.submit("first fails, last silent")
+    await harness.settled()
+
+    assert [str(e) for e in errors] == ["first failed"]
+    exchange_id = harness.record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = harness.record.nodes[exchange_id]
+    assert node.status == "error"
+    assert node.messages == []
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_handler_that_raises_before_appending_settles_as_error(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+
+    if entry_point == "on_user_submit":
+
+        @harness.chat.on_user_submit
+        async def _(text: str) -> None:
+            raise RuntimeError("failed early")
+
+        await harness.submit("fails first")
+    else:
+
+        @harness.chat.slash_command("early", "Early")
+        async def early(text: str) -> None:
+            raise RuntimeError("failed early")
+
+        await harness.submit_slash("early")
+    await harness.settled()
+
+    assert [str(e) for e in errors] == ["failed early"]
+    record = harness.record
+    exchange_id = record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = record.nodes[exchange_id]
+    assert node.input is not None
+    assert node.status == "error"
+    assert node.error is not None
+    assert node.messages == []
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1

@@ -51,6 +51,7 @@ from ._history_plan import (
 from ._history_store import ConversationPartition, ConversationStore
 from ._history_title import fallback_title_from_text
 from ._history_types import (
+    HISTORY_ERROR_GENERIC,
     HISTORY_ERROR_NOT_SENT,
     SYSTEM_PROMPT_STATE_KEY,
     TURNS_STATE_KEY,
@@ -820,7 +821,9 @@ class _ExchangeRecorder:
         node = record.nodes.get(exchange_id)
         return node is not None and node.status == "pending"
 
-    async def conclude_without_producer(self, exchange_id: str | None) -> bool:
+    async def conclude_without_producer(
+        self, exchange_id: str | None, *, failed: bool = False
+    ) -> bool:
         """Settle a handler's pending exchange that no producer will answer.
 
         Python's counterpart of R's ``dispatch_slash()`` conclusion: the handler
@@ -833,6 +836,16 @@ class _ExchangeRecorder:
         An exchange that retained no message stays pending: a handler that
         answers later, outside its own run, keeps the exchange as that
         reply's home, as it did before handler-return conclusion existed.
+
+        ``failed`` concludes the exchange of a handler that raised, as R's
+        ``on_response_error`` does: an ``error`` outcome with the generic safe
+        message and whatever complete appends the handler retained, even
+        none, because a handler that failed will not answer later.
+
+        A capture failure still finishes the exchange (``ok``, or ``error``
+        for a failed handler) and marks its checkpoint ``invalid`` before
+        re-raising, so the outcome stays truthful and the caller can publish
+        the denial through the usual response settlement.
         """
         async with self.lock:
             if (
@@ -851,18 +864,20 @@ class _ExchangeRecorder:
                 # A producer registered against this exchange, even one
                 # whose transcript stream just closed, settles it itself.
                 or exchange_id in self._stream_exchanges.values()
-                or not node.messages
+                or (not failed and not node.messages)
             ):
                 return False
+            status: Literal["ok", "error"] = "error" if failed else "ok"
+            error = HISTORY_ERROR_GENERIC if failed else None
             try:
                 await self.capture_state_locked(
                     exchange_id, "node_close", model_only=True
                 )
             except BaseException:
-                self.record.finish_exchange(exchange_id, "ok", None)
+                self.record.finish_exchange(exchange_id, status, error)
                 node.checkpoint = "invalid"
                 raise
-            self.record.finish_exchange(exchange_id, "ok", None)
+            self.record.finish_exchange(exchange_id, status, error)
             self._admitted_turns.pop(exchange_id, None)
             node.checkpoint = (
                 "candidate" if self._requires_app_capture() else "valid"
