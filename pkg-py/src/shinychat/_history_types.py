@@ -802,13 +802,23 @@ class ConversationRecordV2(PersistedModel):
         return exchange_id
 
     def append_message(
-        self, exchange_id: str, message: CapturedMessage
+        self,
+        exchange_id: str,
+        message: CapturedMessage,
+        *,
+        settles: bool = True,
     ) -> None:
+        """Append a complete message in commit order.
+
+        A complete assistant message settles its node unless ``settles`` is
+        false, which retains it as display inside a pending exchange that
+        a later response will settle.
+        """
         node = self.nodes.get(exchange_id)
         if node is None:
             raise ValueError(f"Unknown exchange id {exchange_id!r}")
         node.messages.append(message)
-        if message.role == "assistant":
+        if message.role == "assistant" and settles:
             node.checkpoint = "candidate"
             node.status = "ok"
             node.error = None

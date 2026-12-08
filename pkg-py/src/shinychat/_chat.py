@@ -1362,7 +1362,14 @@ class Chat:
                 send=send,
                 transaction=transaction,
             )
-            if committed and settle and stored.role == "assistant":
+            if (
+                committed
+                and settle
+                and stored.role == "assistant"
+                # A pre-reply append is retained in its pending exchange; the
+                # real response schedules the one settlement.
+                and not self.history._append_awaits_response(exchange_id)
+            ):
                 self._schedule_response_settlement()
         finally:
             if release:

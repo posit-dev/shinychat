@@ -787,6 +787,19 @@ class _ExchangeRecorder:
         await self.persist_record_locked()
         return True
 
+    def exchange_is_pending(self, exchange_id: str | None) -> bool:
+        """Whether an exchange is still waiting for its real response.
+
+        A complete assistant append that finds its exchange pending is
+        retained display, not a response completion, so the chat must not
+        schedule response settlement for it.
+        """
+        record = self.record
+        if record is None or exchange_id is None:
+            return False
+        node = record.nodes.get(exchange_id)
+        return node is not None and node.status == "pending"
+
     async def response_settled(self) -> bool:
         """Persist settlement and report whether a write occurred, not reliability."""
         async with self.lock:
@@ -1140,6 +1153,27 @@ class _ExchangeRecorder:
             if stream_id is None:
                 target_node = self.record.nodes[target]
                 is_assistant = entry.message.role == "assistant"
+                if (
+                    is_assistant
+                    and target_node.status == "pending"
+                    and target_node.input is not None
+                    and not _has_children(self.record, target)
+                ):
+                    # Programmatic UI before the real reply (a notice or a
+                    # slash handler's output) belongs to the pending
+                    # exchange, in commit order, like R's append_ui(). The
+                    # response stream stays the only settler, so this runs
+                    # no terminal capture and leaves the node pending and
+                    # unresolved. Persistence drops a pending node's
+                    # messages, so the save below only retries a pending
+                    # marker and no partial UI becomes durable. A pending
+                    # exchange that already has children is a late
+                    # response, handled below.
+                    self.record.append_message(
+                        target, captured, settles=False
+                    )
+                    await self.persist_record_locked()
+                    return
                 has_children = is_assistant and _has_children(
                     self.record, target
                 )
