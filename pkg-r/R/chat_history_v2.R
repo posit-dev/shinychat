@@ -544,14 +544,20 @@ HistoryOwnerV2 <- R6::R6Class(
               error = identity
             )
           }
-          if (is.null(restore_error)) {
-            # The model and app values were restored, so a failure to publish
-            # the display is not an app-restore failure.
-            touched <- FALSE
-          }
-          private$replay_display(record)
+          # The callback failure is the one to report: it is why the view is
+          # restricted, and a display failure here must not hide it.
+          replay_error <- tryCatch(
+            {
+              private$replay_display(record)
+              NULL
+            },
+            error = identity
+          )
           if (!is.null(restore_error)) {
             stop(restore_error)
+          }
+          if (!is.null(replay_error)) {
+            stop(replay_error)
           }
           if (!display_only) {
             private$finish_recovery()

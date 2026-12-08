@@ -1296,17 +1296,18 @@ test_that("a failing on_restore runs before replay and leaves the destination br
   })
 })
 
-test_that("a failed publication after a successful on_restore is not an app-restore failure", {
+test_that("a display failure after a failed on_restore reports the callback failure", {
   fx <- rc_fixture()
   id <- rc_write_tree(fx, select = "B")
   rc_session(fx, {
     rc_restore(owner, session, id)
     private <- rc_private(owner)
+    fx$mode <- "throw"
     unlockBinding("replay_display", private)
     private$replay_display <- function(record) stop("publish broke")
-    expect_error(owner$navigate(2L, "next", "to-c"), "publish broke")
-    expect_identical(fx$values, list(label = "c"))
-    expect_null(private$restriction)
+    expect_error(owner$navigate(2L, "next", "to-c"), "callback broken")
+    expect_identical(private$restriction, "app_restore_failed")
+    expect_error(owner$on_user_input("blocked"), "Cannot continue")
   })
 })
 
