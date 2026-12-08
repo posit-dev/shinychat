@@ -66,6 +66,27 @@ class _Harness:
         )
         await reactive.flush()
 
+    async def submit_slash(self, command: str, text: str = "") -> None:
+        self._seq += 1
+        cast(Any, self.session.input[self.chat._slash_command_id]).set(
+            {
+                "command": command,
+                "userText": text,
+                "echo": True,
+                "seq": self._seq,
+            }
+        )
+        await reactive.flush()
+
+    def counters(self) -> dict[str, int]:
+        record = self.controller._exchange_recorder.record
+        return {
+            "saves": len(self.saves),
+            "bookmarks": self.bookmarks,
+            "response_count": record.response_count if record else 0,
+            "terminal_puts": self.terminal_puts(0),
+        }
+
     async def settled(self) -> None:
         async def wait() -> None:
             while True:
@@ -115,6 +136,7 @@ async def harness(request: pytest.FixtureRequest):
     session = _RealHistorySession()
     session.input[ResolvedId(f"{CHAT_ID}_user_input")] = reactive.Value()
     session.input[ResolvedId(f"{CHAT_ID}_cancel")] = reactive.Value()
+    session.input[ResolvedId(f"{CHAT_ID}_slash_command")] = reactive.Value()
     transport = _Transport()
     http_client = httpx.AsyncClient(
         transport=httpx.MockTransport(transport.handler)
@@ -280,3 +302,222 @@ async def test_pre_reply_assistant_append_shares_the_pending_exchange(
         for m in stored.nodes[exchange_id].messages
     ] == ["notice", "real answer"]
     assert stored.response_count == 3
+
+
+# --- Handler-return conclusion (shinychat#hm13) -----------------------------
+#
+# A handler whose reply is only complete appends has no producer to settle
+# its exchange. R's dispatch_slash() concludes it when the handler returns;
+# Python does the same, unless a stream is active or just registered.
+
+
+def _destroy_handlers(harness: _Harness) -> None:
+    """Drop every on_user_submit handler, including the client's own."""
+    for effect in list(harness.chat._effects):
+        if effect._fn.__name__ == "handle_user_input":
+            effect.destroy()
+
+
+async def _streamed_control(harness: _Harness) -> dict[str, int]:
+    """Counters one ordinary streamed completion adds, as the yardstick."""
+
+    @harness.chat.on_user_submit
+    async def _(text: str) -> None:
+        async def reply():
+            yield "control reply"
+
+        await harness.chat.append_message_stream(reply())
+
+    before = harness.counters()
+    await harness.submit("control question")
+    await harness.settled()
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1
+    return {key: after[key] - before[key] for key in after}
+
+
+def _assert_one_settled_exchange(
+    harness: _Harness,
+    *,
+    input_text: str,
+    contents: list[str],
+    before: dict[str, int],
+    control: dict[str, int],
+    pending_nodes_before: list[str],
+) -> None:
+    record = harness.record
+    (exchange_id,) = [
+        node_id
+        for node_id in record.nodes
+        if node_id not in pending_nodes_before
+    ]
+    node = record.nodes[exchange_id]
+    assert node.input is not None and node.input.content == input_text
+    assert [m.as_stored_message().content for m in node.messages] == contents
+    assert (node.status, node.checkpoint_state) == ("ok", "valid")
+    assert record.active_leaf == exchange_id
+    after = harness.counters()
+    # Exactly one completion's side effects, like a streamed reply.
+    assert {key: after[key] - before[key] for key in after} == control
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_append_only_handler_concludes_when_it_returns(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    control = await _streamed_control(harness)
+    nodes_before = list(harness.record.nodes)
+    before = harness.counters()
+
+    if entry_point == "on_user_submit":
+        # Replace the control handler: only the last registered handler
+        # concludes, and both would append here.
+        for effect in list(harness.chat._effects):
+            if effect._fn.__name__ == "handle_user_input":
+                effect.destroy()
+
+        @harness.chat.on_user_submit
+        async def _(text: str) -> None:
+            await harness.chat.append_message("append-only reply")
+
+        await harness.submit("append question")
+        input_text = "append question"
+    else:
+
+        @harness.chat.slash_command("echo", "Echo")
+        async def echo(text: str) -> None:
+            await harness.chat.append_message(f"echoed {text}")
+
+        await harness.submit_slash("echo", "hi")
+        input_text = "/echo hi"
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text=input_text,
+        contents=[
+            "append-only reply"
+            if entry_point == "on_user_submit"
+            else "echoed hi"
+        ],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+    record = harness.record
+    stored = await harness.store.get(harness.controller.partition, record.id)
+    assert isinstance(stored, ConversationRecordV2)
+    stored_node = stored.nodes[record.active_leaf or ""]
+    assert stored_node.status == "ok"
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        m.as_stored_message().content
+        for m in record.nodes[record.active_leaf or ""].messages
+    ]
+    assert stored.response_count == record.response_count
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("append_first", [False, True])
+async def test_stream_registered_at_handler_return_suppresses_conclusion(
+    harness: _Harness, append_first: bool
+) -> None:
+    _destroy_handlers(harness)
+    control = await _streamed_control(harness)
+    nodes_before = list(harness.record.nodes)
+    before = harness.counters()
+    _destroy_handlers(harness)
+    at_return: list[str] = []
+
+    @harness.chat.on_user_submit
+    async def _(text: str) -> None:
+        if append_first:
+            await harness.chat.append_message("notice")
+
+        async def reply():
+            yield "streamed reply"
+
+        # The stream is registered against the exchange here, but its task
+        # has not run when the handler returns.
+        await harness.chat.append_message_stream(reply())
+        node = harness.record.nodes[harness.record.active_leaf or ""]
+        at_return.append(node.status)
+
+    await harness.submit("stream question")
+    # Right after the handler: still pending until the stream finishes.
+    assert at_return == ["pending"]
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text="stream question",
+        contents=(["notice"] if append_first else []) + ["streamed reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+
+
+@pytest.mark.anyio
+async def test_earlier_handler_does_not_conclude_for_a_later_streaming_handler(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    control = await _streamed_control(harness)
+    nodes_before = list(harness.record.nodes)
+    before = harness.counters()
+    _destroy_handlers(harness)
+
+    @harness.chat.on_user_submit
+    async def notice(text: str) -> None:
+        await harness.chat.append_message("notice")
+
+    @harness.chat.on_user_submit
+    async def answer(text: str) -> None:
+        async def reply():
+            yield "streamed reply"
+
+        await harness.chat.append_message_stream(reply())
+
+    await harness.submit("two handlers")
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text="two handlers",
+        contents=["notice", "streamed reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+
+
+@pytest.mark.anyio
+async def test_handler_without_output_leaves_exchange_for_a_later_reply(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+
+    @harness.chat.on_user_submit
+    async def _(text: str) -> None:
+        return None
+
+    await harness.submit("answered later")
+    await harness.settled()
+    node = harness.record.nodes[harness.record.active_leaf or ""]
+    assert node.status == "pending"
+    assert harness.record.response_count == 0
+
+    # A reply from outside the handler still lands in the same exchange.
+    async def reply():
+        yield "late reply"
+
+    await harness.chat.append_message_stream(reply())
+    await harness.settled()
+    node = harness.record.nodes[harness.record.active_leaf or ""]
+    assert node.status == "ok"
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "late reply"
+    ]
