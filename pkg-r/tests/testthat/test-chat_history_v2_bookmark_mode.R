@@ -1009,3 +1009,220 @@ test_that("A settle persist failure is contained", {
     }
   )
 })
+
+# --- Explicit save mints a bookmark --------------------------------------
+
+test_that("An explicit save bookmarks the saved position and reload restores it", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  fx$dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir = fx$dir)
+  setting <- "one"
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      chat$history$on_save(function(values) list(setting = setting))
+      bm_send(owner, session, "X", 1L)
+      id <- owner$record@id
+      expect_identical(session$bm$minted, "minted01")
+
+      # The explicit save captures the new app value and mints the next
+      # bookmark at the same position.
+      setting <- "two"
+      expect_true(owner$save())
+      expect_identical(session$bm$minted, c("minted01", "minted02"))
+      expect_identical(
+        bm_minted_urls(spy),
+        list("?_state_id_=minted01", "?_state_id_=minted02")
+      )
+      expect_identical(
+        bm_navigates(spy)[[2]]$active_id,
+        id
+      )
+      expect_false(isTRUE(bm_navigates(spy)[[2]]$reload))
+      expect_identical(owner$record@bookmark_state_id, "minted02")
+      saved <- bm_parsed(fx, id)
+      expect_identical(saved@bookmark_state_id, "minted02")
+      expect_false(bm_has_state_dir(app_dir, "minted01"))
+      expect_true(bm_has_state_dir(app_dir, "minted02"))
+      expect_length(session$bm$registered, 0L)
+      fx$pointer <- owner$bookmark_pointer()
+    }
+  )
+
+  # A fresh page opened from the new bookmark resolves the saved
+  # conversation and node with the explicitly saved app values.
+  restored <- NULL
+  boot <- bm_session(
+    values = list(chat_history_exchange_pointer = fx$pointer)
+  )
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = boot,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      chat$history$on_restore(function(values) restored <<- values)
+      session$flushReact()
+      expect_identical(owner$record@id, fx$pointer$conversation_id)
+      expect_identical(owner$record@active_leaf, fx$pointer$node_id)
+      expect_identical(restored, list(setting = "two"))
+    }
+  )
+})
+
+test_that("An explicit save at a position with children bookmarks that position", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  fx$dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir = fx$dir)
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_send(owner, session, "X", 1L)
+      bm_send(owner, session, "B", 2L)
+      id <- owner$record@id
+      # Select the first exchange, which now has a child.
+      owner$record@active_leaf <- "n_0001"
+      expect_true(owner$save())
+      expect_identical(session$bm$minted, c("minted01", "minted02", "minted03"))
+      expect_identical(
+        bm_minted_urls(spy)[[3]],
+        "?_state_id_=minted03"
+      )
+      expect_identical(bm_parsed(fx, id)@bookmark_state_id, "minted03")
+      expect_identical(bm_parsed(fx, id)@active_leaf, "n_0001")
+    }
+  )
+})
+
+test_that("A save that returns FALSE or fails mints nothing", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  store <- LoggingStore$new()
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      # No history yet: nothing to save, nothing to bookmark.
+      expect_false(owner$save())
+      expect_identical(session$bm$n, 0L)
+      expect_identical(session$bm$registrations, 0L)
+      expect_length(bm_navigates(spy), 0L)
+
+      bm_send(owner, session, "X", 1L)
+      id <- owner$record@id
+      urls <- length(bm_minted_urls(spy))
+
+      # A write failure propagates and mints nothing; the record keeps its
+      # settled bookmark.
+      store$fail_put <- id
+      expect_error(owner$save())
+      store$fail_put <- character()
+      expect_identical(session$bm$n, 1L)
+      expect_length(bm_minted_urls(spy), urls)
+      expect_identical(owner$record@bookmark_state_id, "minted01")
+      expect_true(bm_has_state_dir(app_dir, "minted01"))
+
+      # A pending response is not a saveable position.
+      fx$hold <- TRUE
+      owner$on_user_input("B")
+      session$setInputs(chat_user_input = "B")
+      session$flushReact()
+      expect_false(owner$save())
+      expect_identical(session$bm$n, 1L)
+      expect_length(bm_minted_urls(spy), urls)
+      fx$release("")
+    }
+  )
+})
+
+test_that("An interrupted viewer's explicit save mints nothing", {
+  fx <- bm_produce("stopped")
+  session <- bm_session(values = bm_pointer_values(fx), mint = TRUE)
+  with_hist_v2_chat(
+    fx$client,
+    fx$store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      session$flushReact()
+      owner <- resolve_history_owner(session, "chat")
+      expect_false(owner$save())
+      expect_identical(session$bm$n, 0L)
+      expect_length(bm_minted_urls(spy), 0L)
+    }
+  )
+})
+
+test_that("An explicit save outside bookmark mode mints nothing", {
+  session <- shiny::MockShinySession$new()
+  session$bm <- bm_fake_bookmark(session, NULL, TRUE)
+  fx <- new.env(parent = emptyenv())
+  fx$hold <- FALSE
+  with_hist_v2_chat(
+    bm_client(fx),
+    InMemoryConversationStore$new(),
+    restore_mode = "none",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_send(owner, session, "X", 1L)
+      expect_true(owner$save())
+      expect_identical(session$bm$n, 0L)
+      expect_identical(session$bm$registrations, 0L)
+      expect_length(bm_minted_urls(spy), 0L)
+    }
+  )
+})
+
+test_that("An explicit save contains a bookmark settle failure", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  store <- LoggingStore$new()
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_send(owner, session, "X", 1L)
+      id <- owner$record@id
+      urls <- length(bm_minted_urls(spy))
+      # The save's own write succeeds; only the settle's fails.
+      session$bm$before <- function(state_id) store$fail_put <- id
+      expect_warning(
+        saved <- owner$save(),
+        "Could not save the conversation bookmark"
+      )
+      store$fail_put <- character()
+
+      expect_true(saved)
+      expect_false(bm_has_state_dir(app_dir, "minted02"))
+      expect_true(bm_has_state_dir(app_dir, "minted01"))
+      expect_length(bm_minted_urls(spy), urls)
+      expect_identical(owner$record@bookmark_state_id, "minted01")
+      expect_identical(
+        store$get(partition, id)$bookmark_state_id,
+        "minted01"
+      )
+    }
+  )
+})

@@ -123,8 +123,10 @@ state. Returns \code{"idle"} when no response is in progress, or
 \code{"streaming"} while a response is actively being received.
 \item \code{history}: A namespace for managing conversation-history callbacks and
 persistence. \code{saved <- chat_module$history$save()} saves only the
-existing active conversation and returns whether it was saved. Storage
-and bookmark errors propagate to the caller.
+existing active conversation and returns whether it was saved. In
+\code{restore_mode = "bookmark"}, a successful save also takes a new server
+bookmark and updates the address bar. Storage errors propagate to the
+caller; a failed bookmark warns instead.
 \code{history$on_save(fn)} and \code{history$on_restore(fn)} register
 \verb{function(values)} callbacks. \code{on_save} runs when a response settles,
 on an explicit \code{save()}, and when a submission is admitted before the

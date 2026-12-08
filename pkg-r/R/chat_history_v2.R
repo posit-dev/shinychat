@@ -224,6 +224,10 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       private$put_record(record)
       self$record <- record
+      # Only a successful write reaches here, so a `FALSE` save or a
+      # storage error never mints. The bookmark is the same one a settled
+      # response takes; its failures warn rather than fail the save.
+      private$mint_bookmark()
       invisible(TRUE)
     },
 
