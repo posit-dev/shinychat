@@ -79,7 +79,7 @@ async def complete_reply(
     ``transcript`` when the test built it without them.
     """
     from shinychat._chat_transcript import TranscriptEntry
-    from shinychat._history_types import StoredMessage
+    from shinychat._chat_types import StoredMessage
 
     if transcript._on_stream_started is None:
         transcript._on_stream_started = recorder.stream_started
