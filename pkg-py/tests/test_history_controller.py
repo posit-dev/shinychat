@@ -3052,7 +3052,13 @@ async def test_v2_real_stream_failure_preserves_capture_matrix(
         assert node.error.message == HISTORY_ERROR_GENERIC
     else:
         assert node.error is None
-    assert node.state["shinychat:turns"].data == adapter.turns
+    if failure_kind == "cancelled" and not sent_chunk:
+        # The client holds the accepted input but no assistant outcome, so
+        # the Stop is not certified: display-only, with no model capture.
+        assert node.checkpoint == "invalid"
+        assert "shinychat:turns" not in node.state
+    else:
+        assert node.state["shinychat:turns"].data == adapter.turns
     assert chat._transcript.active_stream_id is None
 
 
@@ -8041,7 +8047,14 @@ async def test_v2_recorder_captures_terminal_turns_verbatim(status: str):
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "one")
     )
-    adapter.turns.append({"role": "assistant", "content": "partial"})
+    # A Stop is certified only with the accepted input and an assistant
+    # outcome in the client; a provider error captures whatever is there.
+    own_turns: list[dict[str, Any]] = [
+        {"role": "assistant", "content": "partial"}
+    ]
+    if status == "cancelled":
+        own_turns.insert(0, {"role": "user", "content": "one"})
+    adapter.turns.extend(own_turns)
     await transcript.start_stream(
         stream_id="stream",
         entry=TranscriptEntry(message=_stored_message("assistant", "")),
@@ -8058,9 +8071,9 @@ async def test_v2_recorder_captures_terminal_turns_verbatim(status: str):
 
     state = recorder.record.nodes[exchange_id].state["shinychat:turns"]  # type: ignore[union-attr]
     # The starting checkpoint is an exact prefix, so the terminal
-    # capture stores only this exchange's own turn.
+    # capture stores only this exchange's own turns.
     assert state.mode == "delta"
-    assert state.data == [{"role": "assistant", "content": "partial"}]
+    assert state.data == own_turns
 
 
 @pytest.mark.anyio
@@ -8500,6 +8513,15 @@ async def test_v2_recorder_preserves_terminal_exchange_and_opens_child_for_new_s
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "question")
     )
+    if status == "cancelled":
+        # A certified Stop: the client holds the input and a partial reply.
+        controller.adapter.set_turns_json(
+            [
+                *controller.adapter.get_turns_json(),
+                {"role": "user", "content": "question"},
+                {"role": "assistant", "content": "partial"},
+            ]
+        )
     await transcript.start_stream(
         stream_id="first",
         entry=TranscriptEntry(message=_stored_message("assistant", "")),
@@ -9714,6 +9736,15 @@ async def test_v2_response_settlement_publishes_authoritative_retry_metadata(
     exchange_id = await transcript.record_accepted_input_and_notify(
         _stored_message("user", "retry this")
     )
+    if status == "cancelled":
+        # A certified Stop: the client holds the input and a partial reply.
+        controller.adapter.set_turns_json(
+            [
+                *controller.adapter.get_turns_json(),
+                {"role": "user", "content": "retry this"},
+                {"role": "assistant", "content": content},
+            ]
+        )
     await transcript.start_stream(
         stream_id="response",
         entry=TranscriptEntry(message=_stored_message("assistant", "")),
