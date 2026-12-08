@@ -6,7 +6,10 @@
 # #421: when the client rewrites its own turn list between exchanges
 # (`set_turns()` compaction), switching away and back must restore the
 # rewritten turns plus the post-rewrite response -- never the stale
-# pre-rewrite turn log the v1 engine persisted.
+# pre-rewrite turn log the v1 engine persisted. The second case rewrites the
+# context below the one admitted for the exchange (a shrink during the
+# response): terminal capture must still store a complete snapshot rather
+# than refuse the checkpoint.
 #
 # The case runs through the production owner end to end: a real
 # FileConversationStore (records go through on-disk files), a
@@ -99,9 +102,27 @@ run_turn_rewrite_case <- function(case) {
     function(step) step$content,
     character(1)
   )
-  client <- deterministic_chat(reply_for = function(prompt, seq) {
-    responses[[seq]]
-  })
+  response_turns <- lapply(
+    Filter(function(step) identical(step$op, "response"), case$steps),
+    function(step) step$turns
+  )
+  # A `response` step whose `turns` hold fewer turns than the client has
+  # when its stream finishes is a below-admission shrink: the client
+  # rewrites its own context (compaction, truncation) inside the exchange,
+  # after admission and before terminal capture. Python's harness sets the
+  # step's turns directly before settling; this is the same fact, produced
+  # by the client mid-exchange. Any other mismatch is left for the step
+  # check below to reject.
+  client <- deterministic_chat(
+    reply_for = function(prompt, seq) responses[[seq]],
+    tail_for = function(seq) {
+      target <- response_turns[[seq]]
+      if (length(target) < length(client$get_turns())) {
+        client$set_turns(lapply(target, rewrite_turn))
+      }
+      ""
+    }
+  )
   store <- FileConversationStore$new(withr::local_tempdir())
   conversation_id <- NULL
   response_count <- 0L
@@ -178,7 +199,10 @@ test_that("turn rewrite matrix shape", {
   # the same pin keeps the vendored copy from drifting.
   expect_setequal(
     vapply(rewrite_matrix, function(case) case$name, character(1)),
-    "set_turns_compaction_survives_switch_round_trip"
+    c(
+      "set_turns_compaction_survives_switch_round_trip",
+      "below_admission_shrink_survives_switch_round_trip"
+    )
   )
   known_ops <- c(
     "input",
