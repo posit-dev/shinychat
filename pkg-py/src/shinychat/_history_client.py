@@ -3,7 +3,11 @@ from __future__ import annotations
 import warnings
 from typing import Any, Protocol, cast, runtime_checkable
 
-from ._chat_bookmark import is_chatlas_chat_client, serialize_chatlas_turn
+from ._chat_bookmark import (
+    CONTENT_CLASS_KEY,
+    is_chatlas_chat_client,
+    serialize_chatlas_turn,
+)
 from ._chat_client import ChatClient
 from ._chat_normalize import normalize_message
 from ._chat_types import ChatMessage, Role
@@ -163,13 +167,19 @@ def as_turns_adapter(client: Any) -> TurnsAdapter:
 
 
 def turn_fallback_markdown(turn: TurnDict) -> str:
-    """Lossy turn -> markdown used when a node has no `ui` render cache."""
+    """Lossy turn -> markdown used when a node has no `ui` render cache.
+
+    Only plain `ContentText` counts. Text from a `ContentText` subclass is
+    usually model-facing text that the app adds, so it is left out.
+    """
     contents = turn.get("contents")
     if isinstance(contents, list):
         return "".join(
             c.get("text", "")
             for c in contents
-            if isinstance(c, dict) and c.get("content_type") == "text"
+            if isinstance(c, dict)
+            and c.get("content_type") == "text"
+            and CONTENT_CLASS_KEY not in c
         )
     return str(turn.get("content", ""))
 

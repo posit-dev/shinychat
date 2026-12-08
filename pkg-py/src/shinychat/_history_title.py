@@ -63,6 +63,14 @@ def fallback_title_from_text(text: str) -> str:
     return _truncate_fallback(text)
 
 
+def title_excerpt(turns: list[TurnDict]) -> str:
+    """The conversation text that the model titles."""
+    return "\n\n".join(
+        f"{t.get('role', '?')}: {turn_fallback_markdown(t)[:500]}"
+        for t in turns[:2]
+    )
+
+
 async def chatlas_one_shot_title(
     client: Any, turns: list[TurnDict]
 ) -> str | None:
@@ -72,10 +80,7 @@ async def chatlas_one_shot_title(
     if not turns:
         return None
 
-    excerpt = "\n\n".join(
-        f"{t.get('role', '?')}: {turn_fallback_markdown(t)[:500]}"
-        for t in turns[:2]
-    )
+    excerpt = title_excerpt(turns)
     titler = copy.deepcopy(raw)
     titler.set_turns([])
     titler.set_tools([])

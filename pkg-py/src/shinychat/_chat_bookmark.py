@@ -29,8 +29,20 @@ def is_chatlas_chat_client(client: Any) -> TypeGuard["Chat"]:
     return isinstance(client, chatlas.Chat)
 
 
+# Key added to a serialized `ContentText` subclass, naming its class. Pydantic
+# dumps a subclass as plain text, and chatlas ignores the key on validation.
+CONTENT_CLASS_KEY = "content_class"
+
+
 def serialize_chatlas_turn(turn: Turn[Any]) -> dict[str, Any]:
-    return turn.model_dump(mode="json", fallback=serialize_htmltools)
+    from chatlas.types import ContentText
+
+    dumped = turn.model_dump(mode="json", fallback=serialize_htmltools)
+    for content, item in zip(turn.contents, dumped.get("contents", [])):
+        cls = type(content)
+        if isinstance(content, ContentText) and cls is not ContentText:
+            item[CONTENT_CLASS_KEY] = f"{cls.__module__}.{cls.__qualname__}"
+    return dumped
 
 
 @runtime_checkable

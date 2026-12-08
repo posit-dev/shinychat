@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 import pytest
@@ -115,6 +116,53 @@ def test_turn_fallback_markdown_chatlas_shape():
     }
 
     assert turn_fallback_markdown(turn) == "Hello world"
+
+
+def _user_turn_with_app_note() -> Any:
+    chatlas = pytest.importorskip("chatlas")
+    from chatlas.types import ContentText
+
+    class AppNote(ContentText):
+        """Model-facing text that an app adds to a user turn."""
+
+    return chatlas.UserTurn(
+        [
+            ContentText(text="Largest moon?"),
+            AppNote(text="<app-note>Answer in one sentence.</app-note>"),
+        ]
+    )
+
+
+def test_turn_fallback_markdown_skips_content_text_subclass_after_restore():
+    """Text that an app adds as a `ContentText` subclass must stay out of
+    history titles, also after the turns are stored as JSON and restored."""
+    chatlas = pytest.importorskip("chatlas")
+    client = chatlas.ChatOpenAI(api_key="fake")
+    client.set_turns([_user_turn_with_app_note()])
+
+    stored = json.loads(json.dumps(as_turns_adapter(client).get_turns_json()))
+    assert turn_fallback_markdown(stored[0]) == "Largest moon?"
+
+    restored = chatlas.ChatOpenAI(api_key="fake")
+    as_turns_adapter(restored).set_turns_json(stored)
+    assert [c.text for c in restored.get_turns()[0].contents] == [
+        "Largest moon?",
+        "<app-note>Answer in one sentence.</app-note>",
+    ]
+
+
+def test_turn_fallback_markdown_keeps_text_without_class_record():
+    """Turns stored before content classes were recorded keep all text."""
+    chatlas = pytest.importorskip("chatlas")
+    client = chatlas.ChatOpenAI(api_key="fake")
+    client.set_turns([_user_turn_with_app_note()])
+    stored = as_turns_adapter(client).get_turns_json()[0]
+    for content in cast(list[dict[str, Any]], stored.get("contents", [])):
+        content.pop("content_class", None)
+
+    assert turn_fallback_markdown(stored) == (
+        "Largest moon?<app-note>Answer in one sentence.</app-note>"
+    )
 
 
 def test_turn_fallback_markdown_plain_shape():
