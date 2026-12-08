@@ -787,6 +787,69 @@ class _ExchangeRecorder:
         await self.persist_record_locked()
         return True
 
+    def exchange_is_pending(self, exchange_id: str | None) -> bool:
+        """Whether an exchange is still waiting for its real response.
+
+        A complete assistant append that finds its exchange pending is
+        retained display, not a response completion, so the chat must not
+        schedule response settlement for it.
+        """
+        record = self.record
+        if record is None or exchange_id is None:
+            return False
+        node = record.nodes.get(exchange_id)
+        return node is not None and node.status == "pending"
+
+    async def conclude_without_producer(self, exchange_id: str | None) -> bool:
+        """Settle a handler's pending exchange that no producer will answer.
+
+        Python's counterpart of R's ``dispatch_slash()`` conclusion: the handler
+        returned, nothing is streaming into the exchange, and the retained
+        complete appends (in commit order) are the whole reply. Model state
+        is captured as the pre-reply append used to, the node becomes a
+        ``candidate``/``valid`` checkpoint, and the caller schedules the usual
+        response settlement. Returns whether the exchange was concluded.
+
+        An exchange that retained no message stays pending: a handler that
+        answers later, outside its own run, keeps the exchange as that
+        reply's home, as it did before handler-return conclusion existed.
+        """
+        async with self.lock:
+            if (
+                self.record is None
+                or exchange_id is None
+                or self._host.partition is None
+                or not self.continuation_allowed
+            ):
+                return False
+            node = self.record.nodes.get(exchange_id)
+            if (
+                node is None
+                or node.status != "pending"
+                or node.input is None
+                or _has_children(self.record, exchange_id)
+                # A producer registered against this exchange, even one
+                # whose transcript stream just closed, settles it itself.
+                or exchange_id in self._stream_exchanges.values()
+                or not node.messages
+            ):
+                return False
+            try:
+                await self.capture_state_locked(
+                    exchange_id, "node_close", model_only=True
+                )
+            except BaseException:
+                self.record.finish_exchange(exchange_id, "ok", None)
+                node.checkpoint = "invalid"
+                raise
+            self.record.finish_exchange(exchange_id, "ok", None)
+            self._admitted_turns.pop(exchange_id, None)
+            node.checkpoint = (
+                "candidate" if self._requires_app_capture() else "valid"
+            )
+            await self.persist_record_locked()
+            return True
+
     async def response_settled(self) -> bool:
         """Persist settlement and report whether a write occurred, not reliability."""
         async with self.lock:
@@ -1140,6 +1203,25 @@ class _ExchangeRecorder:
             if stream_id is None:
                 target_node = self.record.nodes[target]
                 is_assistant = entry.message.role == "assistant"
+                if (
+                    is_assistant
+                    and target_node.status == "pending"
+                    and target_node.input is not None
+                    and not _has_children(self.record, target)
+                ):
+                    # Programmatic UI before the real reply (a notice or a
+                    # slash handler's output) belongs to the pending
+                    # exchange, in commit order, like R's append_ui(). The
+                    # response stream stays the only settler, so this runs
+                    # no terminal capture and leaves the node pending and
+                    # unresolved. Persistence drops a pending node's
+                    # messages, so the save below only retries a pending
+                    # marker and no partial UI becomes durable. A pending
+                    # exchange that already has children is a late
+                    # response, handled below.
+                    self.record.append_message(target, captured, settles=False)
+                    await self.persist_record_locked()
+                    return
                 has_children = is_assistant and _has_children(
                     self.record, target
                 )

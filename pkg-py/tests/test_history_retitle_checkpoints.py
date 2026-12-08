@@ -9,7 +9,7 @@ from shinychat._history_types import (
     VALUES_STATE_KEY,
     StateEntry,
 )
-from test_history_checkpoint_models import _complete_append
+from test_history_checkpoint_models import _complete_reply
 from test_history_controller import (
     _make_controller,
     _stored_message,
@@ -83,7 +83,7 @@ async def test_delayed_title_preserves_settled_checkpoints(
             ]
         )
         controller.adapter.set_turns_json(list(sdk))
-        await _complete_append(
+        await _complete_reply(
             controller, transcript, exchange_id, "answer " + text
         )
         await controller.on_response()

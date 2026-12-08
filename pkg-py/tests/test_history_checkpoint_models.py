@@ -540,8 +540,22 @@ async def _complete_append(
     )
 
 
+async def _complete_reply(
+    writer: Any, transcript: Any, exchange_id: str, text: str
+) -> None:
+    """Finish the pending exchange with a streamed reply, its only settler."""
+    from _history_test_helpers import complete_reply
+
+    await complete_reply(
+        transcript,
+        writer._exchange_recorder,
+        exchange_id,
+        _stored_message("assistant", text),
+    )
+
+
 @pytest.mark.anyio
-async def test_complete_assistant_append_restores_full_model_and_settles(
+async def test_streamed_reply_restores_full_model_and_settles(
     backend: _Backend,
 ) -> None:
     from test_history_stream_persistence import _open_input
@@ -553,7 +567,7 @@ async def test_complete_assistant_append_restores_full_model_and_settles(
         {"role": "assistant", "content": "complete"},
     ]
     writer.adapter.set_turns_json(expected)
-    await _complete_append(writer, transcript, exchange_id, "complete")
+    await _complete_reply(writer, transcript, exchange_id, "complete")
     recorder = writer._exchange_recorder
     assert await recorder.response_settled()
     record = _live(recorder)
@@ -588,7 +602,7 @@ async def test_independent_response_preserves_previous_checkpoint_and_isolates_r
         {"role": "assistant", "content": "first"},
     ]
     writer.adapter.set_turns_json(first_model)
-    await _complete_append(writer, transcript, exchange_id, "first")
+    await _complete_reply(writer, transcript, exchange_id, "first")
     recorder = writer._exchange_recorder
     record = _live(recorder)
     first = record.nodes[exchange_id].model_dump(
@@ -651,7 +665,7 @@ async def test_independent_response_preserves_previous_checkpoint_and_isolates_r
     ("failure", "error"),
     [("capture", _ModelCaptureError), ("store", ValueError)],
 )
-async def test_complete_append_failure_keeps_live_display_and_safe_saved_checkpoint(
+async def test_streamed_reply_failure_keeps_live_display_and_safe_saved_checkpoint(
     backend: _Backend,
     failure: str,
     error: type[Exception],
@@ -678,7 +692,7 @@ async def test_complete_append_failure_keeps_live_display_and_safe_saved_checkpo
     else:
         backend.control.failures.append(ValueError("store failed"))
     with pytest.raises(error, match=f"{failure} failed"):
-        await _complete_append(writer, transcript, exchange_id, "live")
+        await _complete_reply(writer, transcript, exchange_id, "live")
     assert [
         m.as_stored_message().content
         for m in record.nodes[exchange_id].messages
@@ -714,7 +728,7 @@ async def _settled_exchange(
 
     writer, _ = _make_controller(store=backend.store)
     transcript, exchange_id = await _open_input(writer)
-    await _complete_append(writer, transcript, exchange_id, "first")
+    await _complete_reply(writer, transcript, exchange_id, "first")
     recorder = writer._exchange_recorder
     record = _live(recorder)
     assert record.nodes[exchange_id].status == "ok"

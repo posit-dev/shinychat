@@ -400,6 +400,26 @@ class ChatHistory:
         controller = self._controller
         return controller is None or self._initial_history_initialized
 
+    def _append_awaits_response(self, exchange_id: str | None) -> bool:
+        """Whether a just-committed assistant append left its exchange pending.
+
+        Such an append is programmatic UI ahead of the real response, which
+        remains the only settler of the exchange.
+        """
+        controller = self._controller
+        return controller is not None and (
+            controller._exchange_recorder.exchange_is_pending(exchange_id)
+        )
+
+    async def _conclude_handler_exchange(self, exchange_id: str | None) -> bool:
+        """Settle a handler's exchange that returned with no producer."""
+        controller = self._controller
+        if controller is None:
+            return False
+        return await controller._exchange_recorder.conclude_without_producer(
+            exchange_id
+        )
+
     def _history_submission_admitted(self) -> bool:
         controller = self._controller
         return self._history_action_admitted() and (

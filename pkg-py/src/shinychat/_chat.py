@@ -482,6 +482,7 @@ class Chat:
                 tuple[int, StoredMessage] | None
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
+            self._user_submit_effects: list[Effect_] = []
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -604,6 +605,7 @@ class Chat:
                         if echo:
                             await self._send_input_rejected(client_message_id)
                         return
+                    echoed_exchange_id: str | None = None
                     if echo:
                         full_text = f"/{command} {user_text}".rstrip()
                         msg = ChatMessage(content=full_text, role="user")
@@ -628,6 +630,9 @@ class Chat:
                                     client_message_id
                                 )
                                 return
+                            echoed_exchange_id = (
+                                self._transcript.open_exchange_id
+                            )
                             await self._send_input_received(client_message_id)
                         except _ModelCaptureError as e:
                             await self._handle_input_exception(
@@ -645,6 +650,10 @@ class Chat:
                             await _utils.wrap_async(
                                 cast(UserSubmitFunction0, reg.handler)
                             )()
+                    # R's dispatch_slash() concludes here too: a slash handler
+                    # that returned with only complete appends has nothing
+                    # left to wait for.
+                    await self._conclude_handler_exchange(echoed_exchange_id)
                 except Exception as e:
                     if committed:
                         await self._send_input_received_after_failure(
@@ -847,6 +856,7 @@ class Chat:
                     if submission is None:
                         return
                     _, stored = submission
+                    exchange_id = self._transcript.open_exchange_id
                     user_input = UserInput(
                         text=str(stored.content),
                         attachments=stored.attachments,
@@ -865,10 +875,21 @@ class Chat:
                     else:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
+                    # Handlers run in registration order, so only the last
+                    # live one knows no other handler will still produce a
+                    # reply.
+                    live = [
+                        effect
+                        for effect in self._user_submit_effects
+                        if not effect._destroyed
+                    ]
+                    if live and live[-1] is handle_user_input:
+                        await self._conclude_handler_exchange(exchange_id)
                 except Exception as e:
                     await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
+            self._user_submit_effects.append(handle_user_input)
 
             return handle_user_input
 
@@ -1362,7 +1383,14 @@ class Chat:
                 send=send,
                 transaction=transaction,
             )
-            if committed and settle and stored.role == "assistant":
+            if (
+                committed
+                and settle
+                and stored.role == "assistant"
+                # A pre-reply append is retained in its pending exchange; the
+                # real response schedules the one settlement.
+                and not self.history._append_awaits_response(exchange_id)
+            ):
                 self._schedule_response_settlement()
         finally:
             if release:
@@ -2264,6 +2292,20 @@ class Chat:
 
         self._pending_response_settlements.append(consumers)
         self._schedule_response_settlement_wakeup()
+
+    async def _conclude_handler_exchange(self, exchange_id: str | None) -> None:
+        """Conclude a handler's exchange when it returned with no producer.
+
+        A stream opened by ``append_message_stream()`` is reserved in the
+        transcript synchronously, before the handler can return, so an active
+        stream means the real response will settle the exchange. Otherwise
+        the retained complete appends are the reply: settle the exchange now
+        and run the one response settlement it owes.
+        """
+        if exchange_id is None or self._transcript.active_stream_id is not None:
+            return
+        if await self.history._conclude_handler_exchange(exchange_id):
+            self._schedule_response_settlement()
 
     def _schedule_response_settlement_wakeup(self) -> None:
         if self._cancel_response_settlement_wakeup is not None:

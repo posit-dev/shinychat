@@ -16,7 +16,11 @@ from shinychat._history_types import (
     StateEntry,
     new_conversation_record_v2,
 )
-from test_history_checkpoint_models import _complete_append, _prompt_adapter
+from test_history_checkpoint_models import (
+    _complete_append,
+    _complete_reply,
+    _prompt_adapter,
+)
 from test_history_controller import (
     _FakeChat,
     _make_controller,
@@ -727,7 +731,7 @@ async def test_independent_admission_invalidates_prior_candidate_without_app_cap
         from test_history_stream_persistence import _open_input
 
         transcript, node_id = await _open_input(writer)
-        await _complete_append(
+        await _complete_reply(
             writer, transcript, node_id, "first observed answer"
         )
     record = recorder.record
