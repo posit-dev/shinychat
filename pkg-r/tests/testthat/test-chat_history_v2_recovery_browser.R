@@ -294,23 +294,15 @@ test_that("browser Stop settles a cancelled exchange that reloads with Retry", {
 })
 
 test_that("browser sibling browsing replaces chat content a restore callback appends", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
-  withr::local_envvar(
-    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    SHINYCHAT_TEST_RESTORE_MODE = "url",
-    SHINYCHAT_TEST_RESTORE_NOTE = "1",
-    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
-      "helper-deterministic-chat.R"
-    ))
-  )
-  list2env(rcb_helpers(history_dir), environment())
-  app_dir <- test_path("apps/history-v2-recovery")
+  recovery_browser_setup()
+  withr::local_envvar(SHINYCHAT_TEST_RESTORE_NOTE = "1")
 
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(ready)
-  app$run_js(
+  app <- history_pz_open(app_dir)
+  ready(app)
+  # Wire interception is reserved for unbound inputs; this captures the
+  # chat message actions the browser receives.
+  paparazzi::pz_evaluate(
+    app,
     "
     window.actions = [];
     $(document).on('shiny:message', event => {
@@ -323,23 +315,23 @@ test_that("browser sibling browsing replaces chat content a restore callback app
   submit(app, "second")
   edit_last(app, "replacement")
   # The edit's own restore is not under test; count browsing from here.
-  baseline <- as.integer(counter(app, "restore_calls"))
+  baseline <- as.integer(
+    paparazzi::pz_get_shiny_value(app, output = "restore_calls")
+  )
 
   # Browsing runs on_restore once; the note it appends is replaced by the
   # replay, so it does not trail the destination's history.
-  app$run_js("window.actions.length = 0")
+  paparazzi::pz_evaluate(app, "window.actions.length = 0")
   sibling_key(app, "Previous")
   settled(app, "echo: second")
-  app$wait_for_js(sprintf(
-    "document.querySelector('#restore_calls').textContent === '%d'",
-    baseline + 1L
-  ))
-  app$wait_for_idle()
-  expect_false(app$get_js(sprintf(
-    "%s.includes('restore note')",
-    log_text
-  )))
-  expect_true(app$get_js(
+  expect_counter(app, "restore_calls", as.character(baseline + 1L))
+  paparazzi::pz_expect_js(
+    app,
+    "el => !el.textContent.includes('restore note')",
+    target = "#chat [role=log]"
+  )
+  expect_true(paparazzi::pz_evaluate(
+    app,
     "(() => {
       const notes = actions.flatMap((a, i) => JSON.stringify(a).includes('restore note') ? [i] : []);
       const clears = actions.flatMap((a, i) => a.type === 'clear' ? [i] : []);
@@ -348,16 +340,13 @@ test_that("browser sibling browsing replaces chat content a restore callback app
   ))
 
   # Forward browsing behaves the same way.
-  app$run_js("window.actions.length = 0")
+  paparazzi::pz_evaluate(app, "window.actions.length = 0")
   sibling_key(app, "Next")
   settled(app, "echo: replacement")
-  app$wait_for_js(sprintf(
-    "document.querySelector('#restore_calls').textContent === '%d'",
-    baseline + 2L
-  ))
-  app$wait_for_idle()
-  expect_false(app$get_js(sprintf(
-    "%s.includes('restore note')",
-    log_text
-  )))
+  expect_counter(app, "restore_calls", as.character(baseline + 2L))
+  paparazzi::pz_expect_js(
+    app,
+    "el => !el.textContent.includes('restore note')",
+    target = "#chat [role=log]"
+  )
 })

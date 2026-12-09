@@ -519,11 +519,9 @@ test_that("browser Retry recovers after two failed siblings", {
 # attempt is kept as a not-sent position, not rolled back) and in a fresh
 # browser, whose reload displays it and whose Retry recovers it.
 test_that("browser Retry recovers a failed projection send after reload", {
-  skip_if_shinytest2_unavailable()
   fa_browser_setup()
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  app$wait_for_js(ready)
+  app <- history_pz_open(app_dir)
+  ready(app)
   submit(app, "first")
   submit(app, "second")
   healthy <- parsed()
@@ -534,14 +532,16 @@ test_that("browser Retry recovers a failed projection send after reload", {
   # row, so the transcript keeps the original branch; the failed request
   # still settles the client (composer read-only, recovery through the
   # valid parent) and the editor keeps the user's draft for a re-save.
-  app$wait_for_js(read_only)
-  app$wait_for_idle()
-  expect_identical(counter(app, "provider_calls"), "2")
-  expect_identical(counter(app, "restore_calls"), "0")
+  expect_read_only(app)
+  expect_counter(app, "provider_calls", "2")
+  expect_counter(app, "restore_calls", "0")
   expect_identical(occurrences(app, "echo: replacement"), 0L)
-  expect_true(app$get_js(
-    "document.querySelector('.shiny-chat-edit-box') !== null && document.querySelector('.shiny-chat-edit-box [role=textbox]').textContent === 'replacement'"
-  ))
+  paparazzi::pz_expect_exists(app, ".shiny-chat-edit-box")
+  paparazzi::pz_expect_js(
+    app,
+    "el => el.textContent === 'replacement'",
+    target = ".shiny-chat-edit-box [role=textbox]"
+  )
 
   # The staged attempt is retained on disk, not rolled back to the branch.
   failed <- parsed()
@@ -554,30 +554,29 @@ test_that("browser Retry recovers a failed projection send after reload", {
   expect_identical(node$input$segments[[1]]$content, "replacement")
   expect_identical(failed$nodes$n_0001$children, list("n_0002", "n_0003"))
   expect_identical(failed$nodes$n_0002, healthy$nodes$n_0002)
-  app$stop()
+  paparazzi::pz_close(app)
   on_disk <- bytes()
 
   # A fresh browser reloads the retained not-sent selection.
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
-  open_conversation(fresh, healthy$id)
+  fresh <- history_pz_open(app_dir)
+  fresh <- open_conversation(fresh, healthy$id)
   not_sent_shown(fresh)
   expect_identical(occurrences(fresh, "replacement"), 1L)
-  expect_identical(counter(fresh, "restore_calls"), "0")
-  expect_identical(counter(fresh, "provider_calls"), "0")
-  fresh$wait_for_js(read_only)
-  expect_true(has_retry(fresh))
+  expect_counter(fresh, "restore_calls", "0")
+  expect_counter(fresh, "provider_calls", "0")
+  expect_read_only(fresh)
+  expect_retry(fresh)
   expect_identical(bytes(), on_disk)
 
   # Retry recovers: a valid sibling streams from the stored input.
   click_retry(fresh)
   settled(fresh, "echo: replacement")
-  expect_identical(counter(fresh, "provider_calls"), "1")
-  expect_identical(counter(fresh, "restore_calls"), "1")
+  expect_counter(fresh, "provider_calls", "1")
+  expect_counter(fresh, "restore_calls", "1")
   expect_identical(notices(fresh), 0L)
-  fresh$wait_for_js(editable)
-  expect_true(app_text_has_sibling(fresh, "3 / 3"))
-  fresh$stop()
+  expect_editable(fresh)
+  expect_sibling(fresh, "3 / 3")
+  paparazzi::pz_close(fresh)
   final <- parsed()
   expect_identical(final$active_leaf, "n_0004")
   expect_identical(
