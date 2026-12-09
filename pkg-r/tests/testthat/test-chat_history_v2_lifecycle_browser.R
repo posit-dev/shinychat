@@ -242,6 +242,12 @@ for (restore_mode in c("browser", "url")) {
       page |>
         paparazzi::pz_act_click('button[aria-label="Confirm delete"]') |>
         history_pz_expect_log("echo: continue", not = TRUE)
+      # The transcript clears before the navigation update that drops the
+      # conversation id, so wait for the browser to let go of it.
+      paparazzi::pz_wait_for_js(
+        page,
+        "new URLSearchParams(window.location.search).get('shinychat_conversation_id') === null && localStorage.getItem('shinychat-current:chat') === null"
+      )
       expect_null(active_id())
     }
   )
