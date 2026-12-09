@@ -575,9 +575,25 @@ class HistoryController:
         active conversation (a fresh chat). The greeting wiring
         relies on this to defer greeting generation instead of racing the
         client's independent ``{id}_greeting_requested`` request.
+
+        Settlement always follows a transition that has already completed
+        (an initial decision, a reset, a delete), so a failing hook (for
+        example an LLM greeting) must not make that transition fail or skip
+        its remaining steps. As in R, an ordinary ``Exception`` from the hook
+        becomes a warning carrying the original failure and the transition
+        continues. Cancellation and other ``BaseException`` failures
+        propagate.
         """
-        if self.on_settled is not None:
-            await self.on_settled(restored)
+        hook = self.on_settled
+        if hook is None:
+            return
+        try:
+            await hook(restored)
+        except Exception as error:
+            warnings.warn(
+                f"Could not run the history settled hook: {error!r}",
+                stacklevel=2,
+            )
 
     async def _evict_one(self, conv_id: str) -> None:
         assert self.partition is not None
@@ -1040,7 +1056,9 @@ class HistoryController:
         cancellation, and fatal errors still propagate. ``greeting`` is
         forwarded to the chat's internal screen-only message clear; when
         ``True``, the greeting is cleared and the configured greeting is
-        resolved again after the new-chat transition settles.
+        resolved again after the new-chat transition settles. A failing
+        greeting (settled hook) only warns: the new chat stays valid, without
+        a greeting, and the history update still goes out.
         """
         async with self._destructive_mutation():
             async with self._exchange_mutation():
@@ -1570,7 +1588,8 @@ class HistoryController:
         Deleting the active conversation is a fresh chat, the same as
         :meth:`new_chat` without the save: the client turns, rendered
         messages, and active ID are reset, and the ``on_settled`` hook fires
-        with ``restored=False`` so the configured greeting resolves again.
+        with ``restored=False`` so the configured greeting resolves again. A
+        failing hook only warns; the delete still succeeds.
         Deleting any other conversation only removes it from the store and
         leaves the active chat untouched.
         """
@@ -1607,16 +1626,10 @@ class HistoryController:
                     # the reset. Deleting another conversation leaves the
                     # active chat untouched.
                     # The delete is already complete, so a failing hook
-                    # (e.g. an LLM greeting) must not report it as failed or
-                    # skip the history update; R warns the same way.
-                    try:
-                        await self.notify_settled(False)
-                    except Exception as error:
-                        warnings.warn(
-                            "Could not run the history settled hook after "
-                            f"deleting the active conversation: {error}",
-                            stacklevel=2,
-                        )
+                    # (e.g. an LLM greeting) only warns, inside
+                    # `notify_settled()`, and the history update still goes
+                    # out below.
+                    await self.notify_settled(False)
                 await self.send_history_update()
 
     async def _send_sibling_metadata(self) -> None:

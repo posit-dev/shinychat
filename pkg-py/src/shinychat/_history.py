@@ -933,10 +933,10 @@ class ChatHistory:
                         target, node_id=node_id
                     )
                 except BaseException as error:
-                    try:
-                        await controller.notify_settled(False)
-                    except BaseException:
-                        pass
+                    # The one settlement for a failed restore. A failing hook
+                    # only warns (inside `notify_settled()`); a cancellation
+                    # or other fatal failure from it propagates.
+                    await controller.notify_settled(False)
                     if not isinstance(error, Exception):
                         # Cancellation and other fatal failures keep their
                         # identity and propagate.
