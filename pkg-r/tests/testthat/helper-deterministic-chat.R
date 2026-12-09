@@ -1,5 +1,10 @@
 # A deterministic ellmer client for native-path tests.
 #
+# paste() and paste0() cannot coerce S7 ellmer contents (slash commands,
+# attachments) on R < 4.4: they die with "'S4SXP': should not happen". The
+# deterministic echo and token estimate therefore read the text bits off the
+# built user turn with ellmer::contents_text(), never pasting raw contents.
+#
 # This is a real `ellmer::Chat` (R6 subclass, so `check_ellmer_chat()`
 # accepts it) whose transport is stubbed at the client boundary:
 # `stream_async()` builds the user turn with ellmer's own input parsing and
@@ -24,7 +29,7 @@ DeterministicChat <- R6::R6Class(
   public = list(
     initialize = function(
       system_prompt = NULL,
-      reply_for = function(prompt, seq) paste0("echo: ", prompt),
+      reply_for = NULL,
       tail_for = NULL,
       terminal_turns = FALSE,
       before_stream = NULL
@@ -64,13 +69,19 @@ DeterministicChat <- R6::R6Class(
       turn <- ellmer:::user_turn(!!!contents)
       private$reply_seq <- private$reply_seq + 1L
       seq <- private$reply_seq
-      reply <- private$reply_for(contents, seq)
+      # The default reply echoes the turn's text bits; custom replies receive
+      # the raw contents (callers index prompt[[1]] and content fields).
+      reply <- if (is.null(private$reply_for)) {
+        paste0("echo: ", ellmer::contents_text(turn))
+      } else {
+        private$reply_for(contents, seq)
+      }
 
       coro::generator(function() {
         assistant <- ellmer::Turn(
           "assistant",
           list(ellmer::ContentText(reply)),
-          tokens = c(nchar(paste(contents, collapse = "")), nchar(reply), 0)
+          tokens = c(nchar(ellmer::contents_text(turn)), nchar(reply), 0)
         )
         if (!private$terminal_turns) {
           self$add_turn(turn, assistant, log_tokens = FALSE)
@@ -89,7 +100,7 @@ DeterministicChat <- R6::R6Class(
 
 deterministic_chat <- function(
   system_prompt = NULL,
-  reply_for = function(prompt, seq) paste0("echo: ", prompt),
+  reply_for = NULL,
   tail_for = NULL,
   terminal_turns = FALSE,
   before_stream = NULL
