@@ -454,6 +454,71 @@ test_that("The greeting follows the settled hook, once per empty chat", {
   )
 })
 
+test_that("Deleting the active conversation is a fresh chat that greets again; an inactive delete does not", {
+  skip_if_not_installed("ellmer")
+
+  greeted <- 0L
+  greeting <- function() {
+    greeted <<- greeted + 1L
+    "## Hello"
+  }
+  store <- InMemoryConversationStore$new()
+  client <- deterministic_chat()
+  with_public_chat(
+    function(session) {
+      chat_server(
+        "chat",
+        client,
+        greeting = greeting,
+        history = quiet_history_options(store = store),
+        session = session
+      )
+    },
+    {
+      owner <- resolve_history_owner(session, "chat")
+      session$flushReact()
+      later::run_now(0.02)
+      expect_identical(greeted, 1L)
+
+      submit_chat_input(session, "first question")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      first_id <- chat$history$conversation_id()
+
+      chat$new_chat()
+      session$flushReact()
+      later::run_now(0.02)
+      expect_identical(greeted, 2L)
+
+      submit_chat_input(session, "second question")
+      wait_for(session, function() identical(owner$record@response_count, 1L))
+      second_id <- chat$history$conversation_id()
+      expect_false(identical(first_id, second_id))
+      turns <- length(client$get_turns())
+
+      # Deleting an inactive conversation leaves the active chat alone.
+      session$setInputs(
+        chat_history_delete = list(requestId = "d1", id = first_id)
+      )
+      session$flushReact()
+      later::run_now(0.02)
+      expect_identical(chat$history$conversation_id(), second_id)
+      expect_length(client$get_turns(), turns)
+      expect_identical(greeted, 2L)
+
+      # Deleting the active conversation is a fresh chat: it resets and
+      # greets again, exactly as New chat does.
+      session$setInputs(
+        chat_history_delete = list(requestId = "d2", id = second_id)
+      )
+      session$flushReact()
+      later::run_now(0.02)
+      expect_null(chat$history$conversation_id())
+      expect_length(client$get_turns(), 0L)
+      expect_identical(greeted, 3L)
+    }
+  )
+})
+
 test_that("clear() always errors with history on; new_chat() waits for the decision", {
   skip_if_not_installed("ellmer")
 
