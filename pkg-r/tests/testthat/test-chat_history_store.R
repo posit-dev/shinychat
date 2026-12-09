@@ -357,7 +357,10 @@ test_that("InMemoryConversationStore: same-version overwrite and the v2-over-v1 
   # was upgraded from on read (the lazy-conversion upgrade).
   v1old <- store_v1_record("v1", id = "conv-upgrade")
   store$put(partition, v1old)
-  v2up <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = "conv-upgrade"))
+  v2up <- hist_v2_detach_record(new_hist_v2_record(
+    "Upgraded",
+    id = "conv-upgrade"
+  ))
   expect_no_error(store$put(partition, v2up))
   expect_identical(store$get(partition, "conv-upgrade"), v2up)
 })
