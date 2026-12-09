@@ -1396,6 +1396,17 @@ hist_v2_node_not_sent <- function(node) {
       (identical(node@status, "error") && isTRUE(node@not_sent)))
 }
 
+# Any accepted input whose checkpoint is `invalid` denies ordinary typed
+# follow-up (Python's `node_denies_typed_followup`), whatever its status or
+# `not_sent` marker. The live model is not known to hold the displayed
+# exchange, so admitting a child could silently drop it from later model
+# context. An inputless invalid position has no displayed input to lose and
+# stays continuable. A superset of `hist_v2_node_not_sent()`, which keeps its
+# own "never sent / cancelled" meaning.
+hist_v2_node_denies_typed_followup <- function(node) {
+  !is.null(node@input) && identical(node@checkpoint, "invalid")
+}
+
 hist_v2_checkpoint_leaf <- function(record, id, children_by_id = NULL) {
   if (is.null(children_by_id)) {
     children_by_id <- hist_v2_children_by_id(record)
