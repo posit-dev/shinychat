@@ -385,7 +385,10 @@ test_that("model_unavailable lets the selected denied leaf Retry or Edit through
       # An ordinary row stays read-only; only the selected denied leaf
       # recovers.
       before <- dl_snapshot(fx, owner)
-      expect_identical(dl_reason(owner$resubmit(0L, "retry", "r0")), "read_only")
+      expect_identical(
+        dl_reason(owner$resubmit(0L, "retry", "r0")),
+        "read_only"
+      )
       expect_identical(dl_reason(owner$edit(0L, "x", "e0")), "read_only")
       expect_identical(dl_snapshot(fx, owner), before)
 

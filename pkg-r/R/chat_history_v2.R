@@ -2068,6 +2068,12 @@ HistoryOwnerV2 <- R6::R6Class(
     isolated = FALSE,
     restriction = NULL,
 
+    selected_not_sent = function() {
+      record <- self$record
+      !is.null(record) &&
+        hist_v2_node_not_sent(record@nodes[[record@active_leaf]])
+    },
+
     # The selected input-bearing invalid leaf, whatever its status: typed
     # follow-up is denied and Retry/Edit through its valid parent is the
     # recovery. Includes (but is wider than) the selected not-sent position.
@@ -2223,8 +2229,9 @@ HistoryOwnerV2 <- R6::R6Class(
             (identical(kind, "retry") &&
               rlang::is_string(target) &&
               record@nodes[[target]]@status %in% c("error", "cancelled") &&
-              !identical(target, record@active_leaf) &&
-              !hist_v2_node_not_sent(record@nodes[[target]]))
+              !hist_v2_node_not_sent(record@nodes[[target]]) &&
+              !(identical(target, record@active_leaf) &&
+                hist_v2_node_denies_typed_followup(record@nodes[[target]])))
         ) {
           hist_v2_reject_transition("read_only")
         }

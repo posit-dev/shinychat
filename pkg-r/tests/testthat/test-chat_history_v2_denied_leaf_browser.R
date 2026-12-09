@@ -120,7 +120,9 @@ dlb_check_denied_ui <- function(app) {
   expect_no_match(copy, "model context", fixed = TRUE)
   app$wait_for_js(sprintf("%s !== null", dlb_retry))
   expect_identical(
-    app$get_js("document.querySelectorAll('.shiny-chat-message-not-sent').length"),
+    app$get_js(
+      "document.querySelectorAll('.shiny-chat-message-not-sent').length"
+    ),
     0L
   )
 }
