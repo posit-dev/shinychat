@@ -10604,6 +10604,202 @@ async def test_delete_active_settled_hook_failure_does_not_fail_the_delete():
     assert all(c["id"] != active_id for c in updates[-1]["conversations"])
 
 
+class _FatalHookFailure(BaseException):
+    """A non-Exception failure, like cancellation, that must propagate."""
+
+
+@pytest.mark.anyio
+async def test_notify_settled_warns_with_original_failure_and_continues():
+    controller, _store = _make_controller()
+    calls: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    controller.on_settled = on_settled
+
+    with pytest.warns(UserWarning) as caught:
+        await controller.notify_settled(False)
+
+    assert calls == [False]
+    assert len(caught) == 1
+    message = str(caught[0].message)
+    assert "Could not run the history settled hook" in message
+    assert "greeting failed" in message
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure", [asyncio.CancelledError, _FatalHookFailure, KeyboardInterrupt]
+)
+async def test_notify_settled_does_not_swallow_base_exceptions(
+    failure: type[BaseException],
+):
+    controller, _store = _make_controller()
+
+    async def on_settled(restored: bool) -> None:
+        raise failure()
+
+    controller.on_settled = on_settled
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(failure):
+            await controller.notify_settled(False)
+
+
+@pytest.mark.anyio
+async def test_new_chat_settled_hook_failure_does_not_fail_the_reset():
+    controller, store, chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "leaving")
+    )
+    assert recorder.record is not None
+    calls: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    controller.on_settled = on_settled
+    cleared = chat.cleared
+    updates_before = len(
+        [a for a in chat.actions if a["type"] == "history_update"]
+    )
+
+    with pytest.warns(UserWarning, match="greeting failed"):
+        await controller.new_chat()
+
+    assert calls == [False]
+    assert recorder.record is None
+    assert controller._active_id_now() is None
+    assert chat.cleared == cleared + 1
+    # The history update after the reset still goes out.
+    updates = [a for a in chat.actions if a["type"] == "history_update"]
+    assert len(updates) == updates_before + 1
+    assert updates[-1]["active_id"] is None
+    assert store.deleted == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("operation", ["new_chat", "delete"])
+@pytest.mark.parametrize("failure", [asyncio.CancelledError, _FatalHookFailure])
+async def test_settled_hook_base_exception_propagates_from_transitions(
+    operation: str, failure: type[BaseException]
+):
+    controller, _store, _chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "leaving")
+    )
+    assert recorder.record is not None
+    active_id = recorder.record.id
+
+    async def on_settled(restored: bool) -> None:
+        raise failure()
+
+    controller.on_settled = on_settled
+
+    with pytest.raises(failure):
+        if operation == "new_chat":
+            await controller.new_chat()
+        else:
+            await controller.delete(active_id)
+
+
+@pytest.mark.anyio
+async def test_new_chat_reset_failure_propagates_without_settling():
+    controller, _store, chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "leaving")
+    )
+    calls: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        calls.append(restored)
+
+    async def fail_active_id(_conv_id: str | None) -> None:
+        raise OSError("reset failed")
+
+    controller.on_settled = on_settled
+    controller.on_active_id_change = fail_active_id
+    updates_before = len(
+        [a for a in chat.actions if a["type"] == "history_update"]
+    )
+
+    with pytest.raises(OSError, match="reset failed"):
+        await controller.new_chat()
+
+    assert calls == []
+    updates = [a for a in chat.actions if a["type"] == "history_update"]
+    assert len(updates) == updates_before
+
+
+@pytest.mark.anyio
+async def test_new_chat_storage_failure_propagates_without_settling():
+    controller, store, _chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(
+        on_accepted_input=recorder.accepted_input,
+        on_stream_started=recorder.stream_started,
+        on_stream_updated=recorder.stream_updated,
+        on_stream_finished=recorder.stream_finished,
+    )
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "leaving")
+    )
+    await _finish_pending_exchange(transcript, recorder)
+    calls: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        calls.append(restored)
+
+    async def fail_put(_partition: Any, _record: Any) -> None:
+        raise OSError("disk full")
+
+    controller.on_settled = on_settled
+    store.put = fail_put  # type: ignore[method-assign]
+
+    with pytest.raises(OSError, match="disk full"):
+        await controller.new_chat()
+
+    assert calls == []
+
+
+@pytest.mark.anyio
+async def test_delete_active_storage_failure_propagates_without_settling():
+    controller, store, _chat = _make_nav_controller()
+    recorder = controller._exchange_recorder
+    transcript = ChatTranscript(on_accepted_input=recorder.accepted_input)
+    await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "doomed")
+    )
+    assert recorder.record is not None
+    active_id = recorder.record.id
+    calls: list[bool] = []
+
+    async def on_settled(restored: bool) -> None:
+        calls.append(restored)
+
+    async def fail_delete(_partition: Any, _conv_id: str) -> None:
+        raise OSError("delete failed")
+
+    controller.on_settled = on_settled
+    store.delete = fail_delete  # type: ignore[method-assign]
+
+    with pytest.raises(OSError, match="delete failed"):
+        await controller.delete(active_id)
+
+    assert calls == []
+    assert recorder.record is not None
+
+
 @pytest.mark.anyio
 async def test_delete_inactive_does_not_run_settled_lifecycle():
     controller, store, chat = _make_nav_controller()
