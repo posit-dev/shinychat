@@ -56,7 +56,7 @@ Until conversation history finishes its initial decision (restoring a saved conv
 - `append_message_stream()`, and the root `message_stream_context()`, raise `RuntimeError` before they consume the message iterable. The caller still owns that iterable and should close or skip it.
 - The composer holds submissions until history initializes.
 
-Use `Chat(greeting=...)` for welcome text. A greeting can be a string, or a callable that returns content. `chat_greeting()` accepts streamed content. A restored conversation does not show its greeting; a fresh chat shows it after the decision.
+Use `Chat(greeting=...)` for welcome text. A greeting can be a string, or a callable that returns content. `chat_greeting()` accepts streamed content. A restored conversation does not show its greeting; a fresh chat shows it after the decision. Starting a new chat and deleting the active conversation both start a fresh chat, so each shows the greeting again. Deleting a different conversation does not.
 
 ```python
 from shinychat import Chat

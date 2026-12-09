@@ -197,7 +197,9 @@ changed:
 
 Starting a new chat, renaming a conversation, and persisting the selected
 position pointer, when that persistence doesn't recreate or change the position,
-run neither hook.
+run neither hook. Deleting the active conversation is a fresh chat, the same as
+starting a new chat: it runs neither hook and resolves the greeting again.
+Deleting any other conversation leaves the active chat alone.
 
 `on_save` does not capture the outgoing app state when you browse to another
 position, switch conversations, or start a new chat.

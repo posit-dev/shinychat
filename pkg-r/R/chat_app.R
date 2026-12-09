@@ -461,9 +461,10 @@ chat_mod_ui <- function(
 #' and again after `clear(greeting = TRUE)`. With conversation history
 #' enabled, the greeting instead waits for the history decision: it shows
 #' once when the chat starts empty (not when a stored conversation is
-#' restored) and again after `new_chat()`, and the client's request does
-#' nothing. The function should return a
-#' [chat_greeting()] (typically wrapping a stream). Static values (strings,
+#' restored) and again after `new_chat()` or after deleting the active
+#' conversation (a fresh chat), and the client's request does nothing.
+#' Deleting a different conversation does not show it again. The function
+#' should return a [chat_greeting()] (typically wrapping a stream). Static values (strings,
 #' [chat_greeting()] objects) are set once at init and do not regenerate.
 #'
 #' The function signature determines what is passed. Currently the only

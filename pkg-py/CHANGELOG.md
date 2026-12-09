@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * `Chat.clear_messages()` now raises `ValueError` when conversation history is enabled. Use `await chat.client.new_chat()` to start a new conversation instead. With `history=False` or no client, `clear_messages()` still clears the displayed messages. (#445)
 
+* With conversation history enabled, deleting the active conversation is now a fresh chat, the same as **New chat**: the configured greeting resolves again, as it already did in R. Deleting a different conversation still leaves the active chat alone.
+
 ### Bug fixes
 
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
