@@ -22,6 +22,7 @@
     * `on_save` callbacks run when a response settles, on an explicit `chat$history$save()`, when a submission is admitted, and to capture the starting state of a new conversation. Switching conversations or starting a new chat no longer triggers `on_save` for the conversation you leave. The returned list must be named and JSON-serializable. `on_restore` callbacks run in every restore mode, but not when you load or browse a position that was never sent to the model.
     * Before a Retry or Edit, `on_restore` callbacks receive the app values saved just before the original exchange.
     * If a conversation can't continue from a position in the tree because its model context can't be restored or `on_restore` failed, users can still browse the saved messages. They can send again after restoring a compatible position. An interrupted conversation can still be browsed, but users can't send new messages in it.
+    * If a response finishes but its saved state can't be captured (for example, an `on_save` callback fails), users can't type a follow-up from that exchange, because the model may not hold it. The chat says its saved context couldn't be verified, and Retry or Edit restarts from the exchange before it.
     * Saved app values are never migrated or repaired. Handle missing or renamed keys in `on_restore` (for example, `values$key %||% default`).
     * See Breaking changes above for the new `history = TRUE` default of `chat_ui()` and `page_chat()` and the `chat_server()` requirement of `chat_enable_history()`.
 

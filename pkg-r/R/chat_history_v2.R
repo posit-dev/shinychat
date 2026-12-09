@@ -662,8 +662,9 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Retry the selected terminal incomplete node (not sent, or cancelled by
-    # Stop) or any failed row on the active path: a new sibling built from
-    # its stored input. Only `kind = "retry"` is accepted; regenerate (no
+    # Stop), the selected input-bearing invalid leaf whatever its status (a
+    # denied leaf), or any failed row on the active path: a new sibling built
+    # from its stored input. Only `kind = "retry"` is accepted; regenerate (no
     # client sends it) stays refused.
     resubmit = function(index, kind, request_id) {
       record <- self$record
@@ -1336,6 +1337,21 @@ HistoryOwnerV2 <- R6::R6Class(
     # snapshot: `list(record_id, node_id, messages)`, replaced by the next
     # admission and cleared when the exchange concludes.
     pending_ui = NULL,
+
+    # A selected denied leaf offers Retry only once the response task is
+    # idle, but its terminal write or settlement can publish while that task
+    # still counts as busy (so the browser saw no Retry). Describe the
+    # selection again when the task goes idle.
+    republish_denied_when_idle = function() {
+      if (
+        private$selected_invalid_input() &&
+          !is.null(private$response_busy) &&
+          shiny::isolate(private$response_busy())
+      ) {
+        private$publish_when_idle <- TRUE
+      }
+      invisible()
+    },
 
     # Active owner phases; the empty set is idle. Several can coexist:
     # replay can queue a values restore, an edit can admit a response before
@@ -2059,10 +2075,19 @@ HistoryOwnerV2 <- R6::R6Class(
         hist_v2_node_not_sent(record@nodes[[record@active_leaf]])
     },
 
+    # The selected input-bearing invalid leaf, whatever its status: typed
+    # follow-up is denied and Retry/Edit through its valid parent is the
+    # recovery. Includes (but is wider than) the selected not-sent position.
+    selected_invalid_input = function() {
+      record <- self$record
+      !is.null(record) &&
+        hist_v2_node_denies_typed_followup(record@nodes[[record@active_leaf]])
+    },
+
     live_model_trustworthy = function() {
       !private$isolated &&
         is.null(private$restriction) &&
-        !private$selected_not_sent()
+        !private$selected_invalid_input()
     },
 
     # First reason wins: a later failure never replaces the reason a
@@ -2099,11 +2124,12 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Unlike browsing, Retry/Edit can recover from `model_unavailable`
-    # only when it targets the selected not-sent node.
+    # only when it targets the selected denied leaf (a not-sent position or
+    # any other input-bearing invalid leaf).
     restriction_allows_resubmit = function(target) {
       !identical(private$restriction, "model_unavailable") ||
         (rlang::is_string(target) &&
-          private$selected_not_sent() &&
+          private$selected_invalid_input() &&
           identical(target, self$record@active_leaf))
     },
 
@@ -2192,7 +2218,7 @@ HistoryOwnerV2 <- R6::R6Class(
         hist_v2_reject_transition("read_only")
       }
       # `app_restore_failed` is resolved by restoring the valid parent;
-      # `model_unavailable` only for the selected not-sent node. Anything
+      # `model_unavailable` only for the selected denied leaf. Anything
       # else stays read-only.
       if (!is.null(private$restriction)) {
         target <- tryCatch(
@@ -2204,7 +2230,9 @@ HistoryOwnerV2 <- R6::R6Class(
             (identical(kind, "retry") &&
               rlang::is_string(target) &&
               record@nodes[[target]]@status %in% c("error", "cancelled") &&
-              !hist_v2_node_not_sent(record@nodes[[target]]))
+              !hist_v2_node_not_sent(record@nodes[[target]]) &&
+              !(identical(target, record@active_leaf) &&
+                hist_v2_node_denies_typed_followup(record@nodes[[target]])))
         ) {
           hist_v2_reject_transition("read_only")
         }
@@ -2255,13 +2283,14 @@ HistoryOwnerV2 <- R6::R6Class(
       list(values = values, prompt = prompt)
     },
 
-    # Only the selected not-sent row preflights its parent before offering
+    # Only the selected denied leaf (a not-sent row or any other
+    # input-bearing invalid leaf) preflights its parent before offering
     # Retry/Edit (the wire's `active_can_resubmit`). Unlike the request gate,
     # this can offer Retry during replay so restore and navigate can publish
     # the new selection before replay exits.
     can_resubmit = function() {
       if (
-        !private$selected_not_sent() ||
+        !private$selected_invalid_input() ||
           private$isolated ||
           is.null(private$response_starter) ||
           !private$idle(except = c("initializing", "replaying")) ||
@@ -2290,8 +2319,15 @@ HistoryOwnerV2 <- R6::R6Class(
     # The shape of a Retry target; the gate already ruled on restrictions.
     retry_target = function(record, target) {
       node <- record@nodes[[target]]
-      if (hist_v2_node_not_sent(node)) {
-        return(identical(target, record@active_leaf))
+      # Retry is the recovery from the selected denied leaf, even when its
+      # response was `ok`; a not-sent position is retryable only there.
+      if (hist_v2_node_denies_typed_followup(node)) {
+        if (identical(target, record@active_leaf)) {
+          return(TRUE)
+        }
+        if (hist_v2_node_not_sent(node)) {
+          return(FALSE)
+        }
       }
       node@status %in% c("error", "cancelled") && !is.null(node@input)
     },
@@ -2567,6 +2603,7 @@ HistoryOwnerV2 <- R6::R6Class(
         private$retitle(record)
       }
       private$send_navigation_update()
+      private$republish_denied_when_idle()
       if (valid && identical(node@status, "ok")) {
         private$mint_bookmark()
       }
@@ -2777,11 +2814,17 @@ HistoryOwnerV2 <- R6::R6Class(
               parent <- record@nodes[[node@parent_id]]
               parent_editable <- identical(parent@checkpoint, "valid")
               not_sent <- hist_v2_node_not_sent(node)
+              # The selected input-bearing invalid leaf that is not already
+              # a known terminal incomplete position (an `ok` or provider
+              # `error` exchange whose checkpoint is untrusted).
+              denied_leaf <- !not_sent &&
+                identical(id, record@active_leaf) &&
+                hist_v2_node_denies_typed_followup(node)
               failed <- identical(node@status, "error")
               entry <- list(
                 status = node@status,
                 parent_editable = parent_editable,
-                retryable = if (not_sent) {
+                retryable = if (not_sent || denied_leaf) {
                   identical(id, record@active_leaf) && private$can_resubmit()
                 } else {
                   # The click checks producer state and preflights the parent.
@@ -2803,6 +2846,9 @@ HistoryOwnerV2 <- R6::R6Class(
               )
               if (not_sent) {
                 entry$preparation_failed <- TRUE
+              }
+              if (denied_leaf) {
+                entry$follow_up_denied <- TRUE
               }
               data[[index]] <- entry
             }
@@ -3336,6 +3382,7 @@ HistoryOwnerV2 <- R6::R6Class(
         private$retitle(record)
       }
       private$send_navigation_update(paste("Could not announce the", position))
+      private$republish_denied_when_idle()
       if (valid && (inputless || reply_ok)) {
         private$mint_bookmark()
       }
