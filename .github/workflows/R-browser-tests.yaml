@@ -44,6 +44,8 @@ jobs:
       # and sets CHROMOTE_CHROME to a Chrome for Testing build it downloads
       # and caches (see
       # https://rstudio.github.io/chromote/dev/articles/github-actions.md).
+      # latest-stable (the default chrome-version) is a deliberate choice:
+      # browser tests should track new Chrome releases rather than pin.
       - uses: rstudio/chromote/setup-chromote@actions/v1
 
       - name: Run browser tests
