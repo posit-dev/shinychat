@@ -46,7 +46,7 @@ for (st in states) {
   pz_screenshot(
     page,
     file.path(out_dir, paste0(st$state, ".png")),
-    frame = ".shiny-chat-messages-content"
+    frame = pz_frame(".shiny-chat-messages-content", target_box = "content")
   )
 }
 
