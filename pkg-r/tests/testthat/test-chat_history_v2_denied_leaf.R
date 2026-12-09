@@ -529,3 +529,61 @@ test_that("a terminal incomplete row keeps preparation_failed and is not marked 
     }
   })
 })
+
+# An `error` leaf whose stream-end model capture failed is invalid but not
+# not-sent. The restriction gate exempts only that selected denied leaf; a
+# valid `error` row stays read-only under the same restriction.
+dl_error_leaf <- function(fx, owner, session, spy, capture_fails) {
+  dl_send(fx, owner, session, "X", 1L)
+  fx$shrink <- capture_fails
+  dl_send(fx, owner, session, "B", 2L, fault = "mid")
+  fx$shrink <- FALSE
+  if (capture_fails) {
+    dl_wait_for_offer(session, spy)
+  }
+}
+
+test_that("a selected error + invalid leaf retries under a restriction; a valid error row does not", {
+  fx <- NULL
+  read_turns <- get_turns_recorded
+  local_mocked_bindings(
+    get_turns_recorded = function(client) {
+      if (isTRUE(fx$shrink) && length(client$get_turns()) == 0L) {
+        stop("turns unreadable")
+      }
+      read_turns(client)
+    }
+  )
+  for (capture_fails in c(TRUE, FALSE)) {
+    fx <- dl_fixture()
+    seen <- dl_notifications()
+    for (reason in c("app_restore_failed", "model_unavailable")) {
+      with_hist_v2_chat(fx$client, fx$store, {
+        owner <- resolve_history_owner(session, "chat")
+        dl_error_leaf(fx, owner, session, spy, capture_fails)
+        private <- dl_private(owner)
+        node <- owner$record@nodes$n_0002
+        expect_identical(node@status, "error")
+        expect_identical(identical(node@checkpoint, "invalid"), capture_fails)
+        expect_false(hist_v2_node_not_sent(node))
+        private$mark_restriction(reason)
+        before <- dl_snapshot(fx, owner)
+        if (capture_fails) {
+          dl_resubmit(session, "retry")
+          wait_for(session, function() {
+            identical(owner$record@response_count, 3L)
+          })
+          expect_identical(owner$record@nodes$n_0003@parent_id, "n_0001")
+          expect_identical(owner$record@nodes$n_0003@checkpoint, "valid")
+          expect_null(private$restriction)
+        } else {
+          expect_identical(
+            dl_reason(owner$resubmit(2L, "retry", "r")),
+            "read_only"
+          )
+          expect_identical(dl_snapshot(fx, owner), before)
+        }
+      })
+    }
+  }
+})
