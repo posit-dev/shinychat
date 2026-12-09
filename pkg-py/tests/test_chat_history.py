@@ -3772,9 +3772,7 @@ async def test_v2_delete_active_conversation_reinitializes_greeting(
         assert controller is not None
         recorder = controller._exchange_recorder
         assert recorder is not None
-        partition = ConversationPartition(
-            chat_id=chat.id, scope="test"
-        )
+        partition = ConversationPartition(chat_id=chat.id, scope="test")
         chat.history.setup_greeting("## Hi")
         assert chat.get_greeting() is None
 
