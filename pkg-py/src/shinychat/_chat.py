@@ -346,7 +346,10 @@ class Chat:
         enabled, the greeting resolves once the fresh-or-restore decision is
         made: when a chat starts fresh, after New chat, and after deleting the
         active conversation (which is a fresh chat). It does not resolve
-        after a restore or after deleting a different conversation.
+        after a restore or after deleting a different conversation. If a
+        callable greeting raises, shinychat emits a ``UserWarning`` and
+        continues: the chat (or New chat, or delete) still completes, without
+        a greeting.
     messages
         Deprecated. When non-empty startup messages are provided, they can't be
         recorded by the conversation-history feature, so ``messages`` requires

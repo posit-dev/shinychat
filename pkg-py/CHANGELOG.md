@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * With conversation history enabled, deleting the active conversation is now a fresh chat, the same as **New chat**: the configured greeting resolves again, as it already did in R. Deleting a different conversation still leaves the active chat alone.
 
+* With conversation history enabled, a failing callable greeting no longer fails the chat. At startup, after **New chat** (`chat.client.new_chat()`), and after deleting the active conversation, shinychat now warns with the original error and continues without a greeting, as the R package does. Cancellation and storage failures still propagate.
+
 ### Bug fixes
 
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
