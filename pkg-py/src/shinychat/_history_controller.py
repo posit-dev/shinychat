@@ -1606,7 +1606,17 @@ class HistoryController:
                     # New chat: the hook (and so the greeting) fires after
                     # the reset. Deleting another conversation leaves the
                     # active chat untouched.
-                    await self.notify_settled(False)
+                    # The delete is already complete, so a failing hook
+                    # (e.g. an LLM greeting) must not report it as failed or
+                    # skip the history update; R warns the same way.
+                    try:
+                        await self.notify_settled(False)
+                    except Exception as error:
+                        warnings.warn(
+                            "Could not run the history settled hook after "
+                            f"deleting the active conversation: {error}",
+                            stacklevel=2,
+                        )
                 await self.send_history_update()
 
     async def _send_sibling_metadata(self) -> None:
