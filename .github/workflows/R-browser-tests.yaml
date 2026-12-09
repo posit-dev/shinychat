@@ -40,6 +40,12 @@ jobs:
           needs: browser-tests
           working-directory: pkg-r
 
+      # chromote ships with paparazzi, so this reuses the installed chromote
+      # and sets CHROMOTE_CHROME to a Chrome for Testing build it downloads
+      # and caches (see
+      # https://rstudio.github.io/chromote/dev/articles/github-actions.md).
+      - uses: rstudio/chromote/setup-chromote@actions/v1
+
       - name: Run browser tests
         working-directory: pkg-r
         shell: Rscript {0}
