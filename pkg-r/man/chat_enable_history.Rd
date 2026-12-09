@@ -29,9 +29,21 @@ conversation. The first submission captures starting values once, on the
 starting position if it has no children, or on the new exchange otherwise.
 Callbacks receive a list and run in registration order. To save values,
 return a named, JSON-serializable list: no functions, environments, \code{NaN},
-or infinite numbers. At a position that already has children, an explicit
-save still runs the callbacks but does not validate or store their return
-values or capture new model state. Callback errors still propagate.}
+or infinite numbers. A callback that returns \code{NULL} is warned about and
+treated as returning the values unchanged. At a position that already has
+children, an explicit save still runs the callbacks but does not validate
+or store their return values or capture new model state.
+What happens to a callback error depends on what triggered the capture.
+During automatic capture — when a submission is admitted or a response
+settles — the error is contained: the chat shows an error notification,
+a warning is logged, and the submission or response proceeds, but no app
+values are recorded for the affected position. If values could not be
+captured when a response settled, or at the first submission from a
+position with no saved model state, that position is marked as having
+no valid checkpoint, and a settled response's position cannot be
+continued from. An explicit
+\code{chat$history$save()} does not contain errors: callback errors, like the
+serialization and storage errors, propagate to the caller of \code{save()}.}
 
 \item{on_restore}{An optional \verb{function(values)} called when a conversation
 is loaded — after it becomes active, on page-load restore and on in-session
@@ -45,7 +57,17 @@ appropriate \code{updateXxx()} functions here. Receives the \code{values} list
 captured by \code{on_save}. Multiple callbacks may be registered; they are
 called in registration order. Saved values are never migrated, so
 callbacks must handle missing or renamed keys (for example,
-\code{values$key \%||\% default}).}
+\code{values$key \%||\% default}).
+An \code{on_restore} callback that errors puts the conversation into
+read-only mode (\code{app_restore_failed}): the restored conversation stays
+browsable, but new messages, Edit, and Retry are blocked until a later
+restore of a valid position succeeds. During a Retry or Edit, the
+replacement attempt is not sent when the restore callback fails. This
+read-only mode is used for \code{on_restore} callback failures, and also
+when the saved values were written by another shinychat language (then
+\code{on_restore} is not called); problems with the saved model context or
+the store during restore are handled separately and are not caused by
+\code{on_restore}.}
 
 \item{options}{A \code{\link[=history_options]{history_options()}} object controlling storage, identity,
 titling, and restore behaviour.}

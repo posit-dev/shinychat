@@ -3,8 +3,9 @@
 R's Stop settles the open exchange as ``cancelled`` with an explicit
 ``invalid`` checkpoint: the accepted input plus the display it actually
 emitted (pending UI and a partial reply), no ``not_sent`` marker, no error
-entry and no model or app state. Python's own live Stop is unchanged and
-still captures a ``cancelled`` checkpoint. These tests load that R-shaped
+entry and no model or app state. Python's own live Stop captures a
+``cancelled`` checkpoint when the client recorded the accepted input and an
+assistant turn, and otherwise leaves this same terminal. These tests load that R-shaped
 record in Python: it is a known terminal incomplete position, not an
 unresolved producer, so it is browsable, reachable by sibling navigation,
 renders its input and partial display without a failure footer, refuses

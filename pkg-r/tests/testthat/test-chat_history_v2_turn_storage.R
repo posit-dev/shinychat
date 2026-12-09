@@ -276,7 +276,101 @@ test_that("a recorded empty context permits a delta but an entryless parent path
   }
 })
 
-test_that("a shrink below the admitted context is rejected without a new valid checkpoint", {
+# Terminal context that is not an extension of the parent's recorded
+# context is saved as a complete snapshot of the live turns, whatever its
+# size relative to the context admitted for the exchange. Each case rewrites
+# the client's turns after the second exchange was admitted (inside the
+# producer, as an app's compaction or truncation would).
+ts_below_admission_cases <- list(
+  truncated_to_first_turn = function(turns) turns[1],
+  truncated_to_empty = function(turns) list(),
+  compacted = function(turns) {
+    list(ts_turn("assistant", "summary of the conversation"))
+  },
+  rewritten_prefix = function(turns) {
+    turns[[1]] <- ts_turn("user", "one (rewritten)")
+    turns
+  }
+)
+
+test_that("terminal context below the admitted context is snapshotted, saved, restored and continued", {
+  skip_if_not_installed("ellmer")
+  for (name in names(ts_below_admission_cases)) {
+    shrink <- ts_below_admission_cases[[name]]
+    before <- NULL
+    store <- FileConversationStore$new(withr::local_tempdir())
+    client <- deterministic_chat(
+      tail_for = function(seq) {
+        if (seq == 2L) {
+          before <<- client$get_turns()
+          client$set_turns(shrink(before))
+        }
+        "tail"
+      }
+    )
+    conversation_id <- NULL
+    live <- NULL
+    with_hist_v2_chat(client, store, {
+      owner <- resolve_history_owner(session, "chat")
+      ts_exchange(owner, store, partition, session, "one")
+      conversation_id <<- owner$record@id
+      submit_chat_input(session, "two")
+      expect_no_warning(
+        wait_for(session, function() {
+          !identical(
+            only_record(store, partition)$nodes$n_0002$checkpoint,
+            "candidate"
+          )
+        })
+      )
+      live <<- ts_canon(get_turns_recorded(client))
+      expect_identical(
+        live,
+        ts_canon(lapply(shrink(before), ellmer::contents_record)),
+        info = name
+      )
+      rec <- only_record(store, partition)
+      expect_identical(rec$nodes$n_0002$checkpoint, "valid", info = name)
+      expect_identical(ts_entry(rec, "n_0002")$mode, "snapshot", info = name)
+      expect_identical(ts_resolved(rec, "n_0002"), live, info = name)
+      # Display is the emitted fold, not the model turns.
+      expect_identical(
+        vapply(
+          rec$nodes$n_0002$messages,
+          function(message) message$segments[[1]]$content,
+          ""
+        ),
+        "echo: twotail",
+        info = name
+      )
+      # The previous checkpoint is untouched.
+      expect_identical(rec$nodes$n_0001$checkpoint, "valid", info = name)
+      expect_length(ts_resolved(rec, "n_0001"), 2L)
+      expect_true(owner$save())
+    })
+
+    seen <- NULL
+    fresh <- deterministic_chat(reply_for = function(p, seq) {
+      seen <<- ts_canon(get_turns_recorded(fresh))
+      paste0("echo: ", p[[1]])
+    })
+    with_hist_v2_chat(fresh, store, restore_id = conversation_id, {
+      owner <- resolve_history_owner(session, "chat")
+      expect_identical(ts_canon(get_turns_recorded(fresh)), live, info = name)
+      rec <- ts_exchange(owner, store, partition, session, "three")
+      expect_identical(seen, live, info = name)
+      expect_identical(ts_entry(rec, "n_0003")$mode, "delta", info = name)
+      expect_identical(
+        ts_resolved(rec, "n_0003"),
+        ts_canon(get_turns_recorded(fresh)),
+        info = name
+      )
+      expect_length(ts_resolved(rec, "n_0003"), length(live) + 2L)
+    })
+  }
+})
+
+test_that("a shrunk terminal context still invalidates on a real capture failure", {
   skip_if_not_installed("ellmer")
   store <- FileConversationStore$new(withr::local_tempdir())
   client <- deterministic_chat(
@@ -289,23 +383,32 @@ test_that("a shrink below the admitted context is rejected without a new valid c
   )
   with_hist_v2_chat(client, store, {
     owner <- resolve_history_owner(session, "chat")
-    rec <- ts_exchange(owner, store, partition, session, "one")
+    captures <- 0L
+    owner$add_save_callback(function(values) {
+      captures <<- captures + 1L
+      # Starting capture, exchange one's settle, then exchange two's.
+      if (captures == 4L) {
+        stop("capture failed")
+      }
+      list(position = captures)
+    })
+    ts_exchange(owner, store, partition, session, "one")
     submit_chat_input(session, "two")
     expect_warning(
       wait_for(session, function() {
-        !identical(
-          only_record(store, partition)$nodes$n_0002$checkpoint,
-          "candidate"
-        )
+        identical(owner$record@nodes$n_0002@checkpoint, "invalid")
       }),
-      "shrank below the admitted context"
+      "Could not capture settled conversation values"
     )
     rec <- only_record(store, partition)
-    expect_identical(rec$nodes$n_0002$checkpoint, "invalid")
-    expect_null(ts_entry(rec, "n_0002"))
-    # The previous valid checkpoint still resolves to its exact turns.
-    expect_length(ts_resolved(rec, "n_0001"), 2L)
     expect_identical(rec$nodes$n_0001$checkpoint, "valid")
+    expect_identical(rec$nodes$n_0002$checkpoint, "invalid")
+    # The shrunk turns are still recorded exactly, as a snapshot.
+    expect_identical(ts_entry(rec, "n_0002")$mode, "snapshot")
+    expect_identical(
+      ts_resolved(rec, "n_0002"),
+      ts_canon(get_turns_recorded(client))
+    )
     expect_false(owner$save())
   })
 })
@@ -536,6 +639,107 @@ test_that("later childless input leaves model capture to response completion", {
     expect_identical(after$nodes$n_0001$state, before$nodes$n_0001$state)
     expect_length(after$nodes$n_0002$state, 0L)
   })
+})
+
+test_that("terminal capture writes a fresh live prompt over the admitted one", {
+  skip_if_not_installed("ellmer")
+  store <- FileConversationStore$new(withr::local_tempdir())
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+
+  # Admission captures "X" under the parent's "root prompt"; the app puts the
+  # parent's prompt back during the response.
+  client <- NULL
+  owner <- NULL
+  admitted <- NULL
+  client <- deterministic_chat(reply_for = function(prompt, seq) {
+    record <- owner$record
+    admitted <<- hist_v2_resolve_system_prompt(record, record@active_leaf)
+    client$set_system_prompt("root prompt")
+    paste0("echo: ", prompt)
+  })
+  child <- NULL
+  after <- NULL
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <<- resolve_history_owner(session, "chat")
+    expect_identical(client$get_system_prompt(), "root prompt")
+    client$set_system_prompt("X")
+    # Read the terminal write itself, before any later live capture.
+    after <<- ts_exchange(owner, store, partition, session, "another branch")
+    child <<- owner$record@active_leaf
+  })
+  expect_identical(admitted, "X")
+  expect_identical(
+    after$nodes[[child]]$state[["shinychat:system_prompt"]]$data,
+    "root prompt"
+  )
+  expect_identical(ts_prompt(after, child), "root prompt")
+
+  fresh <- deterministic_chat("unused")
+  restore <- hist_v2_set_active_leaf(hist_v2_record_from_list(after), child)
+  store$put(partition, hist_v2_detach_record(restore))
+  with_hist_v2_chat(fresh, store, restore_id = id, {
+    expect_identical(fresh$get_system_prompt(), "root prompt")
+  })
+})
+
+test_that("terminal capture records the live prompt even when it matches the parent", {
+  skip_if_not_installed("ellmer")
+  store <- FileConversationStore$new(withr::local_tempdir())
+  partition <- conversation_partition("chat", "u1")
+  id <- ts_shared_parent(store, partition)
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, restore_id = id, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(client$get_system_prompt(), "root prompt")
+    after <- ts_exchange(owner, store, partition, session, "no drift")
+    child <- owner$record@active_leaf
+    entry <- after$nodes[[child]]$state[["shinychat:system_prompt"]]
+    expect_identical(entry$mode, "snapshot")
+    expect_identical(entry$data, "root prompt")
+    expect_identical(ts_prompt(after, child), "root prompt")
+  })
+})
+
+test_that("prompt capture replaces the node entry and keeps absence distinct from a clear", {
+  snapshot <- function(record, node_id, prompt) {
+    hist_v2_set_state_entry(
+      record,
+      node_id,
+      new_hist_v2_state_entry("shinychat:system_prompt", 1L, "snapshot", prompt)
+    )
+  }
+  entry_data <- function(record, node_id) {
+    record@nodes[[node_id]]@state[["shinychat:system_prompt"]]@data
+  }
+  child_of <- function(record) {
+    hist_v2_open_exchange(record, parent_id = record@active_leaf)
+  }
+
+  # No ancestor prompt: an absent live prompt drops a stale admission entry.
+  record <- child_of(new_hist_v2_record("t"))
+  expect_false(is.null(record@active_leaf))
+  child <- record@active_leaf
+  record <- snapshot(record, child, "X")
+  captured <- hist_v2_capture_system_prompt(record, child, NULL)
+  expect_null(captured@nodes[[child]]@state[["shinychat:system_prompt"]])
+  expect_null(hist_v2_resolve_system_prompt(captured, child))
+  # An explicit empty string is a recorded clear, not absence.
+  captured <- hist_v2_capture_system_prompt(record, child, "")
+  expect_identical(entry_data(captured, child), "")
+
+  # Ancestor prompt: the live prompt matching it is still written, and an
+  # absent one records a clear so the ancestor's prompt is not inherited.
+  parent <- hist_v2_finish_exchange(record, child, "ok")
+  parent <- snapshot(parent, child, "Y")
+  parent@nodes[[child]]@checkpoint <- "valid"
+  grand <- child_of(parent)
+  leaf <- grand@active_leaf
+  same <- hist_v2_capture_system_prompt(snapshot(grand, leaf, "X"), leaf, "Y")
+  expect_identical(entry_data(same, leaf), "Y")
+  absent <- hist_v2_capture_system_prompt(grand, leaf, NULL)
+  expect_identical(entry_data(absent, leaf), "")
+  expect_identical(hist_v2_resolve_system_prompt(absent, leaf), "")
 })
 
 test_that("descendants restore and continue exactly after branching from a shared parent", {
@@ -896,6 +1100,33 @@ test_that("recorded turns keep their R types through the store's JSON", {
 
   expect_identical(restored@data, turns)
   expect_no_error(lapply(restored@data, ellmer::contents_replay))
+})
+
+test_that("recorded turns keep full double precision through the store's JSON", {
+  turn <- ellmer::AssistantTurn(
+    list(ellmer::ContentText("hi")),
+    tokens = c(1, 2, 3),
+    cost = 0.1234567890123456,
+    duration = 1 / 3,
+    finish_reason = "stop"
+  )
+  turns <- list(ellmer::contents_record(turn))
+
+  entry <- new_hist_v2_state_entry("shinychat:turns", 1L, "snapshot", turns)
+  wire <- jsonlite::toJSON(
+    hist_v2_state_entry_to_list(entry),
+    auto_unbox = TRUE,
+    null = "null"
+  )
+  restored <- hist_v2_state_entry_from_list(
+    jsonlite::fromJSON(wire, simplifyVector = FALSE)
+  )
+
+  expect_identical(restored@data, turns)
+  restored_turn <- restored@data[[1]]
+  expect_identical(restored_turn$props$cost, 0.1234567890123456)
+  expect_identical(restored_turn$props$duration, 1 / 3)
+  expect_no_error(ellmer::contents_replay(restored_turn))
 })
 
 test_that("a stored turn that is not a recorded turn is an invalid record", {

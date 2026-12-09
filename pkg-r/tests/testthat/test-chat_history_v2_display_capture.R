@@ -82,6 +82,10 @@ test_that("an ordinary exchange stores and reloads the emitted display, not the 
 
     node <- only_record(store, partition)$nodes$n_0001
     expect_identical(node$status, "ok")
+    # The envelope's schema_version owns the message contract: fresh input
+    # and captured messages carry no version of their own.
+    expect_false("version" %in% names(node$input))
+    expect_false("version" %in% names(node$messages[[1]]))
     expect_identical(
       node_display(node),
       c("user: hello", "assistant: echo: hello [display only]")

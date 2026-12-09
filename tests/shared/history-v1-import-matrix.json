@@ -54,7 +54,9 @@
           "content": "The capital of Spain is Madrid.",
           "attachments": []
         }
-      ],
+      ]
+    },
+    "expect_py": {
       "turns_state": {
         "n_0002": {
           "kind": "chatlas",
@@ -171,7 +173,9 @@
           "content": "The capital of Spain is Madrid.",
           "attachments": []
         }
-      ],
+      ]
+    },
+    "expect_py": {
       "turns_state": {
         "n_0002": {
           "kind": "chatlas",
@@ -293,7 +297,9 @@
           "content": "The capital of Spain is Madrid.",
           "attachments": []
         }
-      ],
+      ]
+    },
+    "expect_py": {
       "turns_state": {
         "n_0002": {
           "kind": "chatlas",
@@ -414,7 +420,9 @@
           "content": "The capital of Spain is Madrid.",
           "attachments": []
         }
-      ],
+      ]
+    },
+    "expect_py": {
       "turns_state": {
         "n_0002": {
           "kind": "turns",

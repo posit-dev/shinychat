@@ -51,6 +51,7 @@ from ._history_plan import (
 from ._history_store import ConversationPartition, ConversationStore
 from ._history_title import fallback_title_from_text
 from ._history_types import (
+    HISTORY_ERROR_GENERIC,
     HISTORY_ERROR_NOT_SENT,
     SYSTEM_PROMPT_STATE_KEY,
     TURNS_STATE_KEY,
@@ -61,6 +62,7 @@ from ._history_types import (
     StateEntry,
     TurnDict,
     new_conversation_record_v2,
+    node_denies_typed_followup,
     node_is_terminal_incomplete,
 )
 
@@ -86,6 +88,37 @@ def _warn_values_capture_failed(node_id: str, error: BaseException) -> None:
         f"{details}",
         stacklevel=3,
     )
+
+
+def _turn_text(turn: TurnDict) -> str:
+    """The text a serialized turn carries, joined across its text parts.
+
+    Reads chatlas ``contents`` (``content_type: "text"``), a plain string
+    ``content``, and a ``content`` list of ``{"type": "text"}`` parts. A
+    client whose turns spell text another way never matches, which leaves a
+    Stop at that client uncertified rather than guessed.
+    """
+
+    def text_parts(parts: list[Any], kind_key: str) -> str:
+        return "\n".join(
+            str(part.get("text", ""))
+            for part in parts
+            if isinstance(part, dict) and part.get(kind_key) == "text"
+        )
+
+    contents = turn.get("contents")
+    if isinstance(contents, list):
+        return text_parts(contents, "content_type")
+    content = turn.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return text_parts(content, "type")
+    return ""
+
+
+def _is_blank(text: str) -> bool:
+    return text == "" or text.isspace()
 
 
 def _has_children(record: ConversationRecordV2, node_id: str) -> bool:
@@ -136,6 +169,11 @@ class _ExchangeRecorder:
         # an out-of-band append can land after the stream shell in a
         # pending node's messages.
         self._stream_roles: dict[str, str] = {}
+        # How many client turns the model held when each exchange's input was
+        # admitted, keyed by exchange id. A cancelled exchange is certified
+        # as a checkpoint only if the client's turns after this context open
+        # with the accepted input (see ``_stopped_tail_matches``).
+        self._admitted_turns: dict[str, int] = {}
         self.lock = asyncio.Lock()
         # The one staged submission slot for the active record: the
         # controller stages, prepares, and then either admits or finishes
@@ -196,10 +234,29 @@ class _ExchangeRecorder:
         return node is not None and node_is_terminal_incomplete(node)
 
     @property
+    def selected_invalid_input(self) -> bool:
+        """Whether the selected leaf is an input-bearing invalid terminal.
+
+        Independent of ``status`` and ``not_sent``: an accepted input with an
+        ``invalid`` checkpoint is a displayed exchange the live model is not
+        known to hold, so ordinary typed follow-up is denied (R's rule). An
+        inputless invalid position is not covered. See
+        :func:`node_denies_typed_followup`.
+        """
+        record = self.record
+        if record is None or record.active_leaf is None:
+            return False
+        node = record.nodes.get(record.active_leaf)
+        return node is not None and node_denies_typed_followup(node)
+
+    @property
     def continuation_allowed(self) -> bool:
         """Whether the selected view may admit or capture new work."""
         return not (
-            self._read_only or self._source_isolated or self.selected_not_sent
+            self._read_only
+            or self._source_isolated
+            or self.selected_not_sent
+            or self.selected_invalid_input
         )
 
     @property
@@ -388,6 +445,50 @@ class _ExchangeRecorder:
             )
         return record.nodes[node_id]
 
+    def _note_admitted_context(self, exchange_id: str) -> None:
+        """Remember the model context an exchange was admitted against.
+
+        Without it, Stop cannot tell the producer's turns from the parent's,
+        so the exchange is not certified (fail closed).
+        """
+        try:
+            self._admitted_turns[exchange_id] = len(
+                self._host.adapter.get_turns_json()
+            )
+        except Exception:
+            self._admitted_turns.pop(exchange_id, None)
+
+    def _stopped_tail_matches(
+        self, exchange_id: str, node: ExchangeNode
+    ) -> bool:
+        """Whether a cancelled exchange's client tail proves its outcome.
+
+        The turns after the admitted context must open with the accepted
+        input and end with an assistant turn. A stream that was never pulled
+        (the parent context alone) or a client the producer rewrote does not
+        match; the node then stays display-only, which is not an error. The
+        input is correlated with the stored exchange input, never inferred
+        from the displayed content, and no turn is ever fabricated.
+        """
+        admitted = self._admitted_turns.get(exchange_id)
+        if admitted is None or node.input is None:
+            return False
+        try:
+            turns = self._host.adapter.get_turns_json()
+        except Exception as error:
+            raise _ModelCaptureError(str(error)) from error
+        if len(turns) < admitted + 2:
+            return False
+        sent, last = turns[admitted], turns[-1]
+        if sent.get("role") != "user" or last.get("role") != "assistant":
+            return False
+        sent_text, accepted = _turn_text(sent), node.input.content
+        if _is_blank(accepted):
+            # An attachment-only input: chatlas records blank text as a
+            # placeholder, so only the blankness itself can be correlated.
+            return _is_blank(sent_text) or sent_text == "[empty string]"
+        return sent_text == accepted
+
     async def capture_state_locked(
         self,
         node_id: str,
@@ -464,6 +565,7 @@ class _ExchangeRecorder:
         self._source_isolated = source_isolated
         self._stream_exchanges.clear()
         self._stream_roles.clear()
+        self._admitted_turns.clear()
         self._active_id_published_for = None
         self._read_only = read_only
         self._read_only_reason = read_only_reason if read_only else None
@@ -569,6 +671,7 @@ class _ExchangeRecorder:
         self._stream_roles.clear()
         self._staged_input = None
         self._active_id_published_for = None
+        self._admitted_turns.clear()
         self._read_only = False
         self._source_isolated = False
         self._read_only_reason = None
@@ -704,6 +807,83 @@ class _ExchangeRecorder:
         self._close_root_if_inactive()
         await self.persist_record_locked()
         return True
+
+    def exchange_is_pending(self, exchange_id: str | None) -> bool:
+        """Whether an exchange is still waiting for its real response.
+
+        A complete assistant append that finds its exchange pending is
+        retained display, not a response completion, so the chat must not
+        schedule response settlement for it.
+        """
+        record = self.record
+        if record is None or exchange_id is None:
+            return False
+        node = record.nodes.get(exchange_id)
+        return node is not None and node.status == "pending"
+
+    async def conclude_without_producer(
+        self, exchange_id: str | None, *, failed: bool = False
+    ) -> bool:
+        """Settle a handler's pending exchange that no producer will answer.
+
+        Python's counterpart of R's ``dispatch_slash()`` conclusion: the handler
+        returned, nothing is streaming into the exchange, and the retained
+        complete appends (in commit order) are the whole reply. Model state
+        is captured as the pre-reply append used to, the node becomes a
+        ``candidate``/``valid`` checkpoint, and the caller schedules the usual
+        response settlement. Returns whether the exchange was concluded.
+
+        An exchange that retained no message stays pending: a handler that
+        answers later, outside its own run, keeps the exchange as that
+        reply's home, as it did before handler-return conclusion existed.
+
+        ``failed`` concludes the exchange of a handler that raised, as R's
+        ``on_response_error`` does: an ``error`` outcome with the generic safe
+        message and whatever complete appends the handler retained, even
+        none, because a handler that failed will not answer later.
+
+        A capture failure still finishes the exchange (``ok``, or ``error``
+        for a failed handler) and marks its checkpoint ``invalid`` before
+        re-raising, so the outcome stays truthful and the caller can publish
+        the denial through the usual response settlement.
+        """
+        async with self.lock:
+            if (
+                self.record is None
+                or exchange_id is None
+                or self._host.partition is None
+                or not self.continuation_allowed
+            ):
+                return False
+            node = self.record.nodes.get(exchange_id)
+            if (
+                node is None
+                or node.status != "pending"
+                or node.input is None
+                or _has_children(self.record, exchange_id)
+                # A producer registered against this exchange, even one
+                # whose transcript stream just closed, settles it itself.
+                or exchange_id in self._stream_exchanges.values()
+                or (not failed and not node.messages)
+            ):
+                return False
+            status: Literal["ok", "error"] = "error" if failed else "ok"
+            error = HISTORY_ERROR_GENERIC if failed else None
+            try:
+                await self.capture_state_locked(
+                    exchange_id, "node_close", model_only=True
+                )
+            except BaseException:
+                self.record.finish_exchange(exchange_id, status, error)
+                node.checkpoint = "invalid"
+                raise
+            self.record.finish_exchange(exchange_id, status, error)
+            self._admitted_turns.pop(exchange_id, None)
+            node.checkpoint = (
+                "candidate" if self._requires_app_capture() else "valid"
+            )
+            await self.persist_record_locked()
+            return True
 
     async def response_settled(self) -> bool:
         """Persist settlement and report whether a write occurred, not reliability."""
@@ -855,6 +1035,10 @@ class _ExchangeRecorder:
                     raise RuntimeError(
                         "Cannot admit input at a not-sent position."
                     )
+                if self.selected_invalid_input:
+                    raise RuntimeError(
+                        "Cannot admit input at an invalid-checkpoint position."
+                    )
                 if (
                     self._staged_input is not None
                     and self._staged_input[0] == exchange_id
@@ -956,6 +1140,7 @@ class _ExchangeRecorder:
                 record.open_exchange(exchange_id, message)
             if not capture_start:
                 self._capture_app_state()
+            self._note_admitted_context(exchange_id)
             commit()
             await self.persist_record_locked()
             if created:
@@ -993,6 +1178,7 @@ class _ExchangeRecorder:
             if path_node.checkpoint_state == "candidate":
                 path_node.checkpoint = "invalid"
         self._capture_app_state()
+        self._note_admitted_context(exchange_id)
         commit()
         await self.persist_record_locked()
 
@@ -1056,6 +1242,25 @@ class _ExchangeRecorder:
             if stream_id is None:
                 target_node = self.record.nodes[target]
                 is_assistant = entry.message.role == "assistant"
+                if (
+                    is_assistant
+                    and target_node.status == "pending"
+                    and target_node.input is not None
+                    and not _has_children(self.record, target)
+                ):
+                    # Programmatic UI before the real reply (a notice or a
+                    # slash handler's output) belongs to the pending
+                    # exchange, in commit order, like R's append_ui(). The
+                    # response stream stays the only settler, so this runs
+                    # no terminal capture and leaves the node pending and
+                    # unresolved. Persistence drops a pending node's
+                    # messages, so the save below only retries a pending
+                    # marker and no partial UI becomes durable. A pending
+                    # exchange that already has children is a late
+                    # response, handled below.
+                    self.record.append_message(target, captured, settles=False)
+                    await self.persist_record_locked()
+                    return
                 has_children = is_assistant and _has_children(
                     self.record, target
                 )
@@ -1150,18 +1355,33 @@ class _ExchangeRecorder:
                     return
                 node = self.record.nodes[exchange_id]
                 has_children = _has_children(self.record, exchange_id)
+                uncertified_stop = False
                 try:
                     if not has_children:
-                        await self.capture_state_locked(
-                            exchange_id, "stream_finish", model_only=True
+                        # A Stop is continuable only if the client recorded
+                        # the accepted input and an assistant outcome. Else
+                        # the producer was never pulled that far: leave a
+                        # display-only terminal and capture nothing.
+                        uncertified_stop = (
+                            status == "cancelled"
+                            and node.input is not None
+                            and not self._stopped_tail_matches(
+                                exchange_id, node
+                            )
                         )
+                        if not uncertified_stop:
+                            await self.capture_state_locked(
+                                exchange_id, "stream_finish", model_only=True
+                            )
                 except BaseException:
                     self.record.finish_exchange(exchange_id, status, error)
                     node.checkpoint = "invalid"
                     raise
                 self.record.finish_exchange(exchange_id, status, error)
-                if has_children:
-                    # A late finish records the outcome, not a new frame.
+                self._admitted_turns.pop(exchange_id, None)
+                if has_children or uncertified_stop:
+                    # A late finish records the outcome, not a new frame; an
+                    # uncertified Stop is a display-only terminal.
                     node.checkpoint = "invalid"
                 elif node.checkpoint_state != "invalid":
                     node.checkpoint = (

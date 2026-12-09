@@ -146,6 +146,22 @@ def node_is_terminal_incomplete(node: "ExchangeNode") -> bool:
     )
 
 
+def node_denies_typed_followup(node: "ExchangeNode") -> bool:
+    """Whether ordinary typed input may not continue from this position.
+
+    True for any accepted input whose checkpoint is ``invalid``, whatever its
+    ``status`` or ``not_sent`` marker. An ``invalid`` checkpoint means the
+    live model is not known to hold the displayed exchange, so admitting a
+    child would silently drop it from later model context. R refuses the
+    same follow-up. An inputless invalid position has no displayed input to
+    lose and stays continuable after live validation.
+
+    This is a superset of :func:`node_is_terminal_incomplete`, which keeps
+    its distinct "never sent / cancelled" meaning for browsing and Retry.
+    """
+    return node.input is not None and node.checkpoint_state == "invalid"
+
+
 def new_conversation_record(
     *, title: str, id: str | None = None
 ) -> ConversationRecordV1:
@@ -802,13 +818,23 @@ class ConversationRecordV2(PersistedModel):
         return exchange_id
 
     def append_message(
-        self, exchange_id: str, message: CapturedMessage
+        self,
+        exchange_id: str,
+        message: CapturedMessage,
+        *,
+        settles: bool = True,
     ) -> None:
+        """Append a complete message in commit order.
+
+        A complete assistant message settles its node unless ``settles`` is
+        false, which retains it as display inside a pending exchange that
+        a later response will settle.
+        """
         node = self.nodes.get(exchange_id)
         if node is None:
             raise ValueError(f"Unknown exchange id {exchange_id!r}")
         node.messages.append(message)
-        if message.role == "assistant":
+        if message.role == "assistant" and settles:
             node.checkpoint = "candidate"
             node.status = "ok"
             node.error = None

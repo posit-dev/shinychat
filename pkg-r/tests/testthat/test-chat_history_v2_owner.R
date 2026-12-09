@@ -1224,6 +1224,91 @@ test_that("failed first capture leaves an invalid parent and a usable terminal f
   })
 })
 
+for (failure in c("prompt", "turns")) {
+  test_that(
+    paste(
+      "a failed required model capture rejects a fresh first input:",
+      failure
+    ),
+    {
+      store <- LoggingStore$new()
+      provider_calls <- 0L
+      client <- deterministic_chat(
+        system_prompt = "seed prompt",
+        before_stream = function(contents) {
+          provider_calls <<- provider_calls + 1L
+        }
+      )
+      with_hist_v2_chat(client, store, {
+        saves <- 0L
+        chat$history$on_save(function(values) {
+          saves <<- saves + 1L
+          list(seen = TRUE)
+        })
+        owner <- resolve_history_owner(session, "chat")
+        if (identical(failure, "prompt")) {
+          unlockBinding("get_system_prompt", client)
+          client$get_system_prompt <- function() stop("prompt unavailable")
+        } else {
+          unlockBinding("get_turns", client)
+          client$get_turns <- function(include_system_prompt = FALSE) {
+            stop("turns unavailable")
+          }
+        }
+        spy$messages <- list()
+
+        expect_warning(
+          submit_chat_input(session, "first", client_message_id = "first"),
+          "Could not send message"
+        )
+        later::run_now(0.05)
+        session$flushReact()
+
+        # Only the correlated rejection reached the browser: no acceptance,
+        # navigation announcement, or response start.
+        expect_identical(
+          wire_actions(spy),
+          list(list(type = "input_rejected", id = "first"))
+        )
+        expect_null(owner$record)
+        expect_length(store$puts, 0L)
+        expect_length(store$list(partition), 0L)
+        expect_identical(saves, 0L)
+        expect_identical(provider_calls, 0L)
+        expect_identical(shiny::isolate(chat$status()), "idle")
+      })
+    }
+  )
+}
+
+test_that("a failed required model capture rejects a first input at a childless existing start", {
+  store <- LoggingStore$new()
+  client <- deterministic_chat()
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    sync(chat_append("chat", "welcome", role = "user", session = session))
+    before <- owner$record
+    writes <- length(store$puts)
+    saves <- 0L
+    owner$add_save_callback(function(values) {
+      saves <<- saves + 1L
+      values
+    })
+    unlockBinding("get_system_prompt", client)
+    client$get_system_prompt <- function() 42L
+    committed <- FALSE
+
+    expect_error(
+      owner$on_user_input("first", function() committed <<- TRUE),
+      "Invalid model system prompt"
+    )
+    expect_false(committed)
+    expect_identical(saves, 0L)
+    expect_identical(owner$record, before)
+    expect_length(store$puts, writes)
+  })
+})
+
 test_that("a failed root recapture preserves the saved pair and a later recapture replaces it", {
   for (fail in c(TRUE, FALSE)) {
     store <- FileConversationStore$new(withr::local_tempdir())
@@ -2959,6 +3044,80 @@ test_that("explicit save can capture a valid leaf before older settlement runs",
       saved$nodes$n_0002$state[["shinychat:values"]]$data,
       list(value = 2L)
     )
+  })
+})
+
+# An explicitly saved empty pending draft root saves (shinychat#bmcv):
+# the draft is a started exchange whose durability Python's explicit save
+# permits (`save_current_locked()`). Restoring the stored draft materializes
+# its root as the genuinely empty, idle pending draft root.
+test_that("an explicit save persists a restored empty pending draft root", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  draft <- hist_v2_detach_record(new_hist_v2_record("started draft"))
+  store$put(partition, draft)
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = draft$id, {
+    owner <- resolve_history_owner(session, "chat")
+    root_id <- hist_v2_root_id(owner$record)
+    expect_identical(owner$record@active_leaf, root_id)
+    expect_identical(owner$record@nodes[[root_id]]@status, "pending")
+    expect_identical(owner$record@nodes[[root_id]]@checkpoint, "valid")
+    expect_null(owner$record@nodes[[root_id]]@input)
+    expect_length(owner$record@nodes[[root_id]]@messages, 0L)
+
+    puts_before <- length(store$puts)
+    expect_true(owner$save())
+    expect_length(store$puts, puts_before + 1L)
+    saved <- store$get(partition, draft$id)
+    expect_identical(saved$nodes[[root_id]]$status, "pending")
+    expect_identical(saved$nodes[[root_id]]$checkpoint, "valid")
+    expect_null(saved$nodes[[root_id]]$input)
+    expect_length(saved$nodes[[root_id]]$messages, 0L)
+
+    # A draft root that streamed content is no longer genuinely empty: with
+    # its checkpoint still valid, only the draft's emptiness can keep the
+    # refusal that a streamed inputless root must keep.
+    owner$record@nodes[[root_id]]@messages <- list(
+      new_hist_v2_captured_message(
+        "assistant",
+        list(list(content = "streamed", content_type = "markdown"))
+      )
+    )
+    expect_false(owner$save())
+    expect_length(store$puts, puts_before + 1L)
+  })
+})
+
+# A pending child keeps the refusal even when its stored checkpoint field
+# says valid: only the root draft is eligible (shinychat#bmcv). Without the
+# explicit checkpoint the validity gate alone would refuse, and the test
+# would not pin the pending guard's own boundary.
+test_that("a pending non-root leaf still refuses an explicit save", {
+  store <- LoggingStore$new()
+  partition <- conversation_partition("chat", "u1")
+  record <- new_hist_v2_record("open exchange")
+  record <- hist_v2_open_exchange(
+    record,
+    input = new_hist_v2_stored_message(
+      "user",
+      list(list(content = "question", content_type = "markdown"))
+    )
+  )
+  record@nodes[[record@active_leaf]]@checkpoint <- "valid"
+  detached <- hist_v2_detach_record(record)
+  store$put(partition, detached)
+  with_hist_v2_chat(deterministic_chat(), store, restore_id = detached$id, {
+    owner <- resolve_history_owner(session, "chat")
+    expect_identical(
+      owner$record@nodes[[owner$record@active_leaf]]@status,
+      "pending"
+    )
+    expect_false(
+      identical(owner$record@active_leaf, hist_v2_root_id(owner$record))
+    )
+    puts_before <- length(store$puts)
+    expect_false(owner$save())
+    expect_length(store$puts, puts_before)
   })
 })
 

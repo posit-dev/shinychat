@@ -198,6 +198,22 @@ HistoryOwnerV2 <- R6::R6Class(
     # coherent selected checkpoint. The ExtendedTask's busy state is irrelevant.
     save = function() {
       record <- self$record
+      # A pending active leaf refuses unless it is the record's genuinely
+      # empty draft root (no input, no messages): an explicitly saved draft
+      # is durable, matching Python's `save_current_locked()`. Every other
+      # pending position keeps its refusal -- staged slash candidates and
+      # streamed or input-bearing positions are non-root children or carry
+      # content, and an in-flight root stream has already moved the fresh
+      # root off its valid checkpoint (`open_ui_stream()`) or holds the
+      # responding phase, which the `idle()` gate refuses. The root is
+      # looked up only for a pending leaf, like Python's `root_id`, so a
+      # corrupt tree aborts there and a settled leaf never touches it.
+      leaf <- if (is.null(record)) NULL else record@nodes[[record@active_leaf]]
+      empty_draft_root <- !is.null(leaf) &&
+        identical(leaf@status, "pending") &&
+        identical(record@active_leaf, hist_v2_root_id(record)) &&
+        is.null(leaf@input) &&
+        length(leaf@messages) == 0L
       if (
         is.null(record) ||
           !private$idle(
@@ -211,8 +227,8 @@ HistoryOwnerV2 <- R6::R6Class(
           !private$model_attached ||
           !private$source_writable() ||
           !is.null(private$restriction) ||
-          identical(record@nodes[[record@active_leaf]]@status, "pending") ||
-          !identical(record@nodes[[record@active_leaf]]@checkpoint, "valid")
+          !identical(leaf@checkpoint, "valid") ||
+          (identical(leaf@status, "pending") && !empty_draft_root)
       ) {
         return(invisible(FALSE))
       }
@@ -224,6 +240,10 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       private$put_record(record)
       self$record <- record
+      # Only a successful write reaches here, so a `FALSE` save or a
+      # storage error never mints. The bookmark is the same one a settled
+      # response takes; its failures warn rather than fail the save.
+      private$mint_bookmark()
       invisible(TRUE)
     },
 
@@ -335,11 +355,16 @@ HistoryOwnerV2 <- R6::R6Class(
       leaf <- record@nodes[[record@active_leaf]]
       # An entry this client cannot apply refuses before anything is mutated.
       hist_v2_check_known_state_entries(record, record@active_leaf, "restore")
-      values <- hist_v2_resolve_values(record)
+      # NULL when the values are another language's (display-only
+      # interchange): `on_restore` is skipped and the view restricted.
+      values <- hist_v2_restorable_values(record)
       # Malformed state aborts here, before anything is mutated; only
       # well-formed context the live client cannot rebuild is unavailable.
       unavailable <- private$model_context_cause(record, record@active_leaf)
-      prompt <- hist_v2_resolve_system_prompt(record)
+      prompt <- if (is.null(unavailable)) {
+        hist_v2_resolve_system_prompt(record)
+      }
+      foreign_values <- is.null(values) && !hist_v2_node_not_sent(leaf)
 
       private$phases$replaying <- TRUE
       on.exit(private$phases$replaying <- NULL, add = TRUE)
@@ -371,6 +396,10 @@ HistoryOwnerV2 <- R6::R6Class(
           add = TRUE
         )
       }
+      if (foreign_values) {
+        private$mark_restriction("app_restore_failed")
+        on.exit(hist_v2_warn_foreign_values(), add = TRUE)
+      }
       # A queued restore belongs to the record it replaced. A not-sent
       # selection installs none of its own, so drop it before describing
       # the new selection.
@@ -389,7 +418,7 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         private$put_record(record)
       }
-      if (hist_v2_node_not_sent(leaf)) {
+      if (hist_v2_node_not_sent(leaf) || foreign_values) {
         return(invisible())
       }
       operation <- new.env(parent = emptyenv())
@@ -469,6 +498,7 @@ HistoryOwnerV2 <- R6::R6Class(
       destination <- siblings[[next_position]]
       not_sent <- hist_v2_node_not_sent(record@nodes[[destination]])
       unavailable <- NULL
+      foreign_values <- FALSE
       # Unknown state aborts first, like malformed state below: neither is a
       # refusal, so both reach the generic transition failure.
       hist_v2_check_known_state_entries(record, destination, "rewind")
@@ -480,8 +510,11 @@ HistoryOwnerV2 <- R6::R6Class(
         # well-formed context the live client cannot rebuild leaves the
         # target browsable but display-only for the model.
         unavailable <- private$model_context_cause(record, destination)
-        values <- hist_v2_resolve_values(record, destination)
-        prompt <- private$prompt_to_apply(record, destination)
+        values <- hist_v2_restorable_values(record, destination)
+        foreign_values <- is.null(values)
+        prompt <- if (is.null(unavailable)) {
+          private$prompt_to_apply(record, destination)
+        }
       }
       # Capture the outgoing model before the destination can restrict it.
       if (private$model_attached && private$can_capture_outgoing()) {
@@ -492,9 +525,13 @@ HistoryOwnerV2 <- R6::R6Class(
       display_only <- not_sent || !is.null(unavailable) || private$isolated
       private$phases$replaying <- TRUE
       on.exit(private$phases$replaying <- NULL)
-      # Whether the live model or app state has been touched, so that a
-      # failure restricts the view.
-      touched <- FALSE
+      # What a failure has to undo. `changed` is set before the live model,
+      # saved selection, or on-screen position can differ from the outgoing
+      # one; `callback_failed` is set only when an `on_restore` callback
+      # threw. Failures are classified by these, never by the step that
+      # happened to be running: only a callback failure restricts the view.
+      changed <- FALSE
+      callback_failed <- FALSE
       tryCatch(
         {
           if (display_only) {
@@ -504,18 +541,21 @@ HistoryOwnerV2 <- R6::R6Class(
               private$put_record(record)
             }
             self$record <- record
-            private$replay_display(record)
+            changed <- TRUE
             if (!is.null(unavailable)) {
               private$mark_restriction("model_unavailable")
-              touched <- TRUE
             }
           } else {
-            touched <- TRUE
+            changed <- TRUE
             private$apply_model(record, destination, prompt)
-            private$replay_display(record)
             private$put_record(record)
             self$record <- record
           }
+          # Order is model, then app values, then display, as in Python:
+          # content a callback adds to the chat is replaced by the replay
+          # rather than left trailing the restored history. A selected
+          # not-sent position has no app values to restore.
+          restore_error <- NULL
           if (!not_sent) {
             # Values apply to the app even when the model does not.
             if (!is.null(unavailable)) {
@@ -523,23 +563,67 @@ HistoryOwnerV2 <- R6::R6Class(
             } else if (!display_only) {
               private$model_attached <- TRUE
             }
-            touched <- TRUE
-            shiny::withReactiveDomain(
-              private$session,
-              shiny::isolate(private$run_restore_callbacks(values))
-            )
+            # Another language's values are never handed to the app; the
+            # destination stays browsable behind the same restriction a
+            # failed callback installs.
+            if (foreign_values) {
+              private$mark_restriction("app_restore_failed")
+              hist_v2_warn_foreign_values()
+            } else {
+              # A failed callback does not stop the replay: the selected
+              # destination stays browsable behind its restriction.
+              restore_error <- tryCatch(
+                {
+                  shiny::withReactiveDomain(
+                    private$session,
+                    shiny::isolate(private$run_restore_callbacks(values))
+                  )
+                  NULL
+                },
+                error = identity
+              )
+              callback_failed <- !is.null(restore_error)
+            }
           }
-          if (!display_only) {
+          # The callback failure is the one to report: it is why the view is
+          # restricted, and a display failure here must not hide it.
+          replay_error <- tryCatch(
+            {
+              private$replay_display(record)
+              NULL
+            },
+            error = identity
+          )
+          if (!is.null(restore_error)) {
+            stop(restore_error)
+          }
+          if (!is.null(replay_error)) {
+            stop(replay_error)
+          }
+          # Recovery needs the app values restored too.
+          if (!display_only && !foreign_values) {
             private$finish_recovery()
           }
         },
         error = function(e) {
-          # A display-only visit that applied nothing cannot restrict.
-          if (touched) {
+          if (callback_failed) {
+            # The destination was selected and saved; the app's own state is
+            # what failed, so it stays browsable behind its restriction.
             private$mark_restriction("app_restore_failed")
+            private$send_metadata()
+            private$send_navigation_update()
+          } else if (changed) {
+            # A model, store, or display failure leaves the view and the live
+            # model split between the outgoing and destination positions.
+            # Clear to an empty draft, as Python's failed-restore cleanup
+            # does, instead of publishing either half. The saved record stays
+            # as the last successful write left it.
+            private$abandon_failed_navigation()
+          } else {
+            # Nothing was applied: the outgoing position is still the only one.
+            private$send_metadata()
+            private$send_navigation_update()
           }
-          private$send_metadata()
-          private$send_navigation_update()
           stop(e)
         }
       )
@@ -578,8 +662,9 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Retry the selected terminal incomplete node (not sent, or cancelled by
-    # Stop) or any failed row on the active path: a new sibling built from
-    # its stored input. Only `kind = "retry"` is accepted; regenerate (no
+    # Stop), the selected input-bearing invalid leaf whatever its status (a
+    # denied leaf), or any failed row on the active path: a new sibling built
+    # from its stored input. Only `kind = "retry"` is accepted; regenerate (no
     # client sends it) stays refused.
     resubmit = function(index, kind, request_id) {
       record <- self$record
@@ -693,18 +778,16 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       capture_id <- record@active_leaf
       if (capture_start) {
-        # At an interior start, the model frame is required, while app
-        # capture is best-effort. If on_save fails, discard the whole frame.
-        starting_model <- if (capture_on_child) {
-          captured <- private$capture_starting_model(record, capture_id)
-          hist_v2_check_serializable(captured)
-          captured
-        }
+        # The starting model frame is required, at an interior start and a
+        # childless one alike: if it cannot be read or serialized, neither
+        # owner accepts the input, and nothing has been committed. Automatic
+        # app capture is best-effort. If on_save fails, discard the whole
+        # frame and admit anyway.
+        starting_model <- private$capture_starting_model(record, capture_id)
+        hist_v2_check_serializable(starting_model)
         frame <- tryCatch(
           {
-            captured <- starting_model %||%
-              private$capture_starting_model(record, capture_id)
-            captured <- private$capture_values(captured, capture_id)
+            captured <- private$capture_values(starting_model, capture_id)
             hist_v2_check_serializable(captured)
             captured
           },
@@ -828,7 +911,7 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Publish only a complete terminal frame; content can survive a failed capture.
-    on_response = function(ownership, no_producer = FALSE) {
+    on_response = function(ownership) {
       if (private$in_phase("replaying")) {
         return(invisible())
       }
@@ -849,8 +932,6 @@ HistoryOwnerV2 <- R6::R6Class(
         "ok",
         NULL,
         ownership$client,
-        ownership$admitted_turns,
-        no_producer,
         ownership
       )
     },
@@ -861,7 +942,6 @@ HistoryOwnerV2 <- R6::R6Class(
     # generic message. Without a stream association, use the live client.
     on_response_error = function(
       error = HIST_V2_ERROR_GENERIC,
-      no_producer = FALSE,
       ownership = NULL
     ) {
       node_id <- private$phases$responding
@@ -879,12 +959,6 @@ HistoryOwnerV2 <- R6::R6Class(
         "error",
         error,
         client,
-        if (is.null(ownership)) {
-          private$admitted_parent_turns(client)
-        } else {
-          ownership$admitted_turns
-        },
-        no_producer,
         ownership
       )
     },
@@ -1027,10 +1101,7 @@ HistoryOwnerV2 <- R6::R6Class(
             )
             # The handler failure is reported by notification, not inline.
             private$end_open_stream()
-            self$on_response_error(
-              HIST_V2_ERROR_GENERIC,
-              no_producer = is.null(private$stream_identity)
-            )
+            self$on_response_error(HIST_V2_ERROR_GENERIC)
           } else if (is.null(private$stream_identity)) {
             deferred <- isTRUE(scope$deferred) ||
               inherits(result, "coro_generator_instance") ||
@@ -1044,7 +1115,7 @@ HistoryOwnerV2 <- R6::R6Class(
               if (!is.null(ownership)) {
                 # No producer: the handler already returned.
                 ownership$drained()
-                self$on_response(ownership, no_producer = TRUE)
+                self$on_response(ownership)
               }
             } else if (!is.null(scope$pending_prefix)) {
               # No producer claimed these appends before handler return.
@@ -1266,6 +1337,21 @@ HistoryOwnerV2 <- R6::R6Class(
     # snapshot: `list(record_id, node_id, messages)`, replaced by the next
     # admission and cleared when the exchange concludes.
     pending_ui = NULL,
+
+    # A selected denied leaf offers Retry only once the response task is
+    # idle, but its terminal write or settlement can publish while that task
+    # still counts as busy (so the browser saw no Retry). Describe the
+    # selection again when the task goes idle.
+    republish_denied_when_idle = function() {
+      if (
+        private$selected_invalid_input() &&
+          !is.null(private$response_busy) &&
+          shiny::isolate(private$response_busy())
+      ) {
+        private$publish_when_idle <- TRUE
+      }
+      invisible()
+    },
 
     # Active owner phases; the empty set is idle. Several can coexist:
     # replay can queue a values restore, an edit can admit a response before
@@ -1709,6 +1795,23 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible(TRUE)
     },
 
+    # Discard a navigation that failed after it began to change the live
+    # model, the saved selection, or the screen, without saving: a save would
+    # publish the position being abandoned. Best-effort, so the failure that
+    # got us here stays the one reported.
+    abandon_failed_navigation = function() {
+      tryCatch(
+        private$reset_chat(failed_restore = TRUE),
+        error = function(e) {
+          rlang::warn(
+            "Could not clear the chat after a failed navigation",
+            parent = e
+          )
+        }
+      )
+      invisible()
+    },
+
     reset_chat = function(failed_restore = FALSE, greeting = FALSE) {
       private$client$set_turns(list())
       chat_clear(
@@ -1972,10 +2075,19 @@ HistoryOwnerV2 <- R6::R6Class(
         hist_v2_node_not_sent(record@nodes[[record@active_leaf]])
     },
 
+    # The selected input-bearing invalid leaf, whatever its status: typed
+    # follow-up is denied and Retry/Edit through its valid parent is the
+    # recovery. Includes (but is wider than) the selected not-sent position.
+    selected_invalid_input = function() {
+      record <- self$record
+      !is.null(record) &&
+        hist_v2_node_denies_typed_followup(record@nodes[[record@active_leaf]])
+    },
+
     live_model_trustworthy = function() {
       !private$isolated &&
         is.null(private$restriction) &&
-        !private$selected_not_sent()
+        !private$selected_invalid_input()
     },
 
     # First reason wins: a later failure never replaces the reason a
@@ -2012,11 +2124,12 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Unlike browsing, Retry/Edit can recover from `model_unavailable`
-    # only when it targets the selected not-sent node.
+    # only when it targets the selected denied leaf (a not-sent position or
+    # any other input-bearing invalid leaf).
     restriction_allows_resubmit = function(target) {
       !identical(private$restriction, "model_unavailable") ||
         (rlang::is_string(target) &&
-          private$selected_not_sent() &&
+          private$selected_invalid_input() &&
           identical(target, self$record@active_leaf))
     },
 
@@ -2051,10 +2164,16 @@ HistoryOwnerV2 <- R6::R6Class(
     # unsupported turns version, or turns the live client cannot replay).
     # Malformed state anywhere on the node's path aborts instead.
     model_context_cause = function(record, node_id, replay = TRUE) {
-      hist_v2_resolve_values(record, node_id)
-      private$validate_prompt(hist_v2_resolve_system_prompt(record, node_id))
+      # Foreign values are the app's concern, not the model's; foreign turns
+      # or a foreign prompt make the context unavailable.
+      hist_v2_restorable_values(record, node_id)
       turns <- tryCatch(
-        hist_v2_resolve_turns(record, node_id),
+        {
+          private$validate_prompt(
+            hist_v2_resolve_system_prompt(record, node_id)
+          )
+          hist_v2_resolve_turns(record, node_id)
+        },
         shinychat_error_model_context_unsupported = function(e) e
       )
       if (inherits(turns, "error")) {
@@ -2099,7 +2218,7 @@ HistoryOwnerV2 <- R6::R6Class(
         hist_v2_reject_transition("read_only")
       }
       # `app_restore_failed` is resolved by restoring the valid parent;
-      # `model_unavailable` only for the selected not-sent node. Anything
+      # `model_unavailable` only for the selected denied leaf. Anything
       # else stays read-only.
       if (!is.null(private$restriction)) {
         target <- tryCatch(
@@ -2111,7 +2230,9 @@ HistoryOwnerV2 <- R6::R6Class(
             (identical(kind, "retry") &&
               rlang::is_string(target) &&
               record@nodes[[target]]@status %in% c("error", "cancelled") &&
-              !hist_v2_node_not_sent(record@nodes[[target]]))
+              !hist_v2_node_not_sent(record@nodes[[target]]) &&
+              !(identical(target, record@active_leaf) &&
+                hist_v2_node_denies_typed_followup(record@nodes[[target]])))
         ) {
           hist_v2_reject_transition("read_only")
         }
@@ -2151,18 +2272,25 @@ HistoryOwnerV2 <- R6::R6Class(
           class = "shinychat_error_model_context_unsupported"
         )
       }
-      values <- hist_v2_resolve_values(record, parent)
+      values <- hist_v2_restorable_values(record, parent)
+      if (is.null(values)) {
+        rlang::abort(
+          "The parent's app values were written by another shinychat language.",
+          class = "shinychat_error_model_context_unsupported"
+        )
+      }
       prompt <- private$prompt_to_apply(record, parent)
       list(values = values, prompt = prompt)
     },
 
-    # Only the selected not-sent row preflights its parent before offering
+    # Only the selected denied leaf (a not-sent row or any other
+    # input-bearing invalid leaf) preflights its parent before offering
     # Retry/Edit (the wire's `active_can_resubmit`). Unlike the request gate,
     # this can offer Retry during replay so restore and navigate can publish
     # the new selection before replay exits.
     can_resubmit = function() {
       if (
-        !private$selected_not_sent() ||
+        !private$selected_invalid_input() ||
           private$isolated ||
           is.null(private$response_starter) ||
           !private$idle(except = c("initializing", "replaying")) ||
@@ -2191,8 +2319,15 @@ HistoryOwnerV2 <- R6::R6Class(
     # The shape of a Retry target; the gate already ruled on restrictions.
     retry_target = function(record, target) {
       node <- record@nodes[[target]]
-      if (hist_v2_node_not_sent(node)) {
-        return(identical(target, record@active_leaf))
+      # Retry is the recovery from the selected denied leaf, even when its
+      # response was `ok`; a not-sent position is retryable only there.
+      if (hist_v2_node_denies_typed_followup(node)) {
+        if (identical(target, record@active_leaf)) {
+          return(TRUE)
+        }
+        if (hist_v2_node_not_sent(node)) {
+          return(FALSE)
+        }
       }
       node@status %in% c("error", "cancelled") && !is.null(node@input)
     },
@@ -2250,7 +2385,6 @@ HistoryOwnerV2 <- R6::R6Class(
         list(list(content = content, content_type = "markdown")),
         attachments = attachments
       )
-      previous <- self$record
       record <- hist_v2_open_exchange(record, input, parent)
       staged <- record@active_leaf
       self$record <- hist_v2_set_active_leaf(record, staged)
@@ -2277,8 +2411,20 @@ HistoryOwnerV2 <- R6::R6Class(
             error = identity
           )
           if (inherits(projected, "error")) {
-            self$record <- previous
-            private$phases$staging$node_id <- NULL
+            # A failed projection send is a delivery failure like any other
+            # preparation failure: the staged attempt stays selected as its
+            # not-sent position and is never rolled back to the original
+            # branch (Python retains it the same way). The projection is the
+            # first fallible step, so this not-sent persist in `fail_staged()`
+            # is the attempt's first durable write.
+            saved <- private$fail_staged(staged, TRUE, FALSE)
+            if (!saved) {
+              rlang::abort(
+                "Could not save the failed edit",
+                class = "shinychat_failed_edit_not_saved",
+                parent = projected
+              )
+            }
             stop(projected)
           }
           durable <- FALSE
@@ -2457,6 +2603,7 @@ HistoryOwnerV2 <- R6::R6Class(
         private$retitle(record)
       }
       private$send_navigation_update()
+      private$republish_denied_when_idle()
       if (valid && identical(node@status, "ok")) {
         private$mint_bookmark()
       }
@@ -2667,11 +2814,17 @@ HistoryOwnerV2 <- R6::R6Class(
               parent <- record@nodes[[node@parent_id]]
               parent_editable <- identical(parent@checkpoint, "valid")
               not_sent <- hist_v2_node_not_sent(node)
+              # The selected input-bearing invalid leaf that is not already
+              # a known terminal incomplete position (an `ok` or provider
+              # `error` exchange whose checkpoint is untrusted).
+              denied_leaf <- !not_sent &&
+                identical(id, record@active_leaf) &&
+                hist_v2_node_denies_typed_followup(node)
               failed <- identical(node@status, "error")
               entry <- list(
                 status = node@status,
                 parent_editable = parent_editable,
-                retryable = if (not_sent) {
+                retryable = if (not_sent || denied_leaf) {
                   identical(id, record@active_leaf) && private$can_resubmit()
                 } else {
                   # The click checks producer state and preflights the parent.
@@ -2693,6 +2846,9 @@ HistoryOwnerV2 <- R6::R6Class(
               )
               if (not_sent) {
                 entry$preparation_failed <- TRUE
+              }
+              if (denied_leaf) {
+                entry$follow_up_denied <- TRUE
               }
               data[[index]] <- entry
             }
@@ -2743,8 +2899,7 @@ HistoryOwnerV2 <- R6::R6Class(
         record,
         node_id,
         turns = turns,
-        turns_entry = hist_v2_turns_entry_for(NULL, turns),
-        prompt_source = node_id
+        turns_entry = hist_v2_turns_entry_for(NULL, turns)
       )
     },
 
@@ -2769,8 +2924,7 @@ HistoryOwnerV2 <- R6::R6Class(
       private$capture_model(
         record,
         node_id,
-        turns = if (!turns_unchanged) turns,
-        prompt_source = node_id
+        turns = if (!turns_unchanged) turns
       )
     },
 
@@ -2788,8 +2942,7 @@ HistoryOwnerV2 <- R6::R6Class(
       node_id,
       client = private$client,
       turns = get_turns_recorded(client),
-      turns_entry = private$model_turns_entry(record, node_id, turns),
-      prompt_source = record@nodes[[node_id]]@parent_id %||% node_id
+      turns_entry = private$model_turns_entry(record, node_id, turns)
     ) {
       hist_v2_check_capture_target(record, node_id)
       if (!is.null(turns)) {
@@ -2798,20 +2951,7 @@ HistoryOwnerV2 <- R6::R6Class(
 
       prompt <- client$get_system_prompt()
       private$validate_prompt(prompt)
-      inherited <- hist_v2_resolve_system_prompt(record, prompt_source)
-      if (identical(prompt, inherited)) {
-        return(record)
-      }
-      hist_v2_set_state_entry(
-        record,
-        node_id,
-        new_hist_v2_state_entry(
-          kind = "shinychat:system_prompt",
-          version = 1L,
-          mode = "snapshot",
-          data = prompt %||% ""
-        )
-      )
+      hist_v2_capture_system_prompt(record, node_id, prompt)
     },
 
     capture_values = function(record, node_id) {
@@ -3095,19 +3235,17 @@ HistoryOwnerV2 <- R6::R6Class(
     # accepted input replays from `input` and is not part of it. Model turns
     # never reconstruct display.
     #
-    # `admitted_turns` and `no_producer` serve only the model capture: a
-    # client whose context shrank below the one admitted for the exchange
-    # cannot record a coherent checkpoint. A replacement client can start
-    # with less context than the saved parent; only a shrink relative to
-    # its own admitted context fails. A slash handler with no producer is
-    # not expected to grow the client.
+    # The model capture records whatever context the client holds. A context
+    # that shrank below the one admitted for the exchange (compaction,
+    # truncation, a replacement client's smaller start) is not a capture
+    # failure: `hist_v2_turns_entry_for()` stores any non-prefix context as
+    # a complete snapshot of the live turns, as Python does. Only a real
+    # capture or serialization failure invalidates the checkpoint.
     conclude_exchange = function(
       node_id,
       status,
       error,
       client,
-      admitted_turns,
-      no_producer,
       ownership,
       turns = get_turns_recorded(client),
       turns_entry = private$model_turns_entry(record, node_id, turns)
@@ -3119,12 +3257,6 @@ HistoryOwnerV2 <- R6::R6Class(
         error,
         messages = private$captured_display(node_id, ownership),
         capture = function(record) {
-          if (!no_producer && length(turns) < admitted_turns) {
-            rlang::abort(
-              "Client turn history shrank below the admitted context.",
-              class = "shinychat_error_invalid_record"
-            )
-          }
           private$capture_model(
             record,
             node_id,
@@ -3250,6 +3382,7 @@ HistoryOwnerV2 <- R6::R6Class(
         private$retitle(record)
       }
       private$send_navigation_update(paste("Could not announce the", position))
+      private$republish_denied_when_idle()
       if (valid && (inputless || reply_ok)) {
         private$mint_bookmark()
       }

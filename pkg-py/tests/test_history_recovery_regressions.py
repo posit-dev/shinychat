@@ -106,27 +106,35 @@ async def test_recovery_pending_staged_retry_is_admitted_through_chat(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("not_sent", "checkpoint", "status"),
+    ("not_sent", "checkpoint", "status", "admitted"),
     [
-        (None, "invalid", "error"),
-        (True, "valid", "error"),
-        (True, "invalid", "ok"),
+        # Only a valid checkpoint keeps a failed or not-sent marker
+        # continuable; the not-sent label alone is not the rule.
+        (True, "valid", "error", True),
+        # Every input-bearing invalid terminal denies typed follow-up,
+        # whatever its status or not-sent marker (shinychat#gvga).
+        (None, "invalid", "error", False),
+        (True, "invalid", "ok", False),
+        (None, "invalid", "ok", False),
     ],
 )
 async def test_recovery_other_errors_are_not_selected_not_sent(
-    not_sent: bool | None, checkpoint: Any, status: Any
+    not_sent: bool | None, checkpoint: Any, status: Any, admitted: bool
 ) -> None:
     controller, _ = _make_controller()
     record, _original, failed = _record_with_browsable_failure()
     record.nodes[failed].not_sent = not_sent
     record.nodes[failed].checkpoint = checkpoint
     record.nodes[failed].status = status
-    controller._exchange_recorder.install_restored_record(record)
+    recorder = controller._exchange_recorder
+    recorder.install_restored_record(record)
     history = ChatHistory(cast(Any, controller.chat))
     history._controller = controller
     history._initial_history_initialized = True
 
-    assert history._history_submission_admitted()
+    assert history._history_submission_admitted() is admitted
+    # The invalid cases are denied without being a not-sent position.
+    assert recorder.selected_invalid_input is (checkpoint == "invalid")
 
 
 @pytest.mark.anyio

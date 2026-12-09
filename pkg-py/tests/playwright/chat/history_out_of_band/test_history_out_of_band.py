@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from playwright.sync_api import Page, expect
 from shiny.run import ShinyAppProc
 from shinychat.playwright import ChatController
@@ -11,6 +14,13 @@ def open_drawer(page: Page) -> None:
     )
     page.locator(".shiny-chat-history-trigger").click()
     expect(page.locator(".shiny-chat-history-drawer")).to_be_visible()
+
+
+def read_probe(page: Page) -> dict[str, Any]:
+    page.locator("#probe_refresh").click()
+    probe = page.locator("#probe")
+    expect(probe).not_to_have_text("", timeout=10_000)
+    return json.loads(probe.inner_text())
 
 
 def message_count(page: Page):
@@ -45,6 +55,30 @@ def test_out_of_band_message_survives_history_restore(
         )
     ).to_be_visible(timeout=10_000)
     expect(message_count(page)).to_have_count(3, timeout=10_000)
+
+    # --- Record shape and settlement counts: the notice and the streamed
+    # reply share the one input-bearing exchange, and only the real reply
+    # settled it (one on_save, one response-settled callback, one response). ---
+    probe = {}
+    for _ in range(50):
+        probe = read_probe(page)
+        if probe["response_count"] == 1 and probe["on_save"] >= 1:
+            break
+        page.wait_for_timeout(100)
+    exchanges = [n for n in probe["nodes"] if n["has_input"]]
+    assert len(exchanges) == 1
+    assert len(probe["nodes"]) == 2  # empty root + the one exchange
+    assert [n for n in probe["nodes"] if not n["has_input"]][0][
+        "messages"
+    ] == []
+    assert exchanges[0]["messages"] == ["assistant", "assistant"]
+    assert (exchanges[0]["status"], exchanges[0]["checkpoint"]) == (
+        "ok",
+        "valid",
+    )
+    assert probe["response_count"] == 1
+    assert probe["response_settled"] == 1
+    assert probe["on_save"] == 2  # first-input starting frame + response
 
     # --- Switch to a new conversation so there's something to restore from. ---
     open_drawer(page)

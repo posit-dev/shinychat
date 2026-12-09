@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 from typing import Any, AsyncGenerator
 from unittest.mock import MagicMock
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock
 import chatlas
 from chatlas import Turn
 from chatlas._turn import AssistantTurn
-from shiny import App, Inputs, Outputs, Session
+from shiny import App, Inputs, Outputs, Session, reactive, render, ui
 from shiny.ui import HTML
 from shinychat import Chat, chat_ui
 from shinychat.types import FileConversationStore, HistoryOptions
@@ -62,7 +63,11 @@ class EchoChatClient(chatlas.Chat):
 
 store_dir = tempfile.mkdtemp(prefix="shinychat-history-oob-")
 
-app_ui = chat_ui("chat")
+app_ui = ui.page_fillable(
+    chat_ui("chat"),
+    ui.input_action_button("probe_refresh", "Refresh probe"),
+    ui.output_text_verbatim("probe"),
+)
 
 
 def server(input: Inputs, output: Outputs, session: Session) -> None:
@@ -77,6 +82,48 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         ),
     )
     client.shinychat_chat = chat
+
+    # Observable settlement counts for the browser test. A duplicate
+    # settlement (on_save, response-settled callbacks, response count) would
+    # show here even when the visible replay text is identical.
+    counts = {"on_save": 0, "response_settled": 0}
+
+    @chat.history.on_save
+    def _on_save(values: dict[str, Any]) -> None:
+        counts["on_save"] += 1
+
+    async def _count_response_settled() -> None:
+        counts["response_settled"] += 1
+
+    # The private lifecycle `bookmark_on="response"` registers.
+    chat._on_response_settled(_count_response_settled)
+
+    @render.text
+    @reactive.event(input.probe_refresh)
+    def probe() -> str:
+        controller = chat.history._controller
+        record = controller._exchange_recorder.record if controller else None
+        nodes = []
+        if record is not None:
+            for node_id, node in record.nodes.items():
+                nodes.append(
+                    {
+                        "id": node_id,
+                        "has_input": node.input is not None,
+                        "status": node.status,
+                        "checkpoint": node.checkpoint_state,
+                        "messages": [
+                            m.as_stored_message().role for m in node.messages
+                        ],
+                    }
+                )
+        return json.dumps(
+            {
+                **counts,
+                "response_count": record.response_count if record else None,
+                "nodes": nodes,
+            }
+        )
 
 
 app = App(app_ui, server)

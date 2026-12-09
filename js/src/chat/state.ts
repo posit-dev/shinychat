@@ -113,8 +113,26 @@ export interface ChatMessageData {
     /** Parent checkpoint validity; absent on older servers. */
     parent_editable?: boolean
     preparation_failed?: boolean
+    /**
+     * The selected leaf's saved model context is invalid, so typed follow-up
+     * is denied even though its response may have completed. Recovery is
+     * Retry/Edit through the valid parent. Distinct from `preparation_failed`
+     * (a message that was never sent).
+     */
+    follow_up_denied?: boolean
     error_message?: string
   }
+}
+
+/**
+ * True when a Retry/Edit through the valid parent is the way to continue
+ * from this exchange: it was never sent (`preparation_failed`) or its
+ * follow-up was denied (`follow_up_denied`).
+ */
+export function exchangeOffersRecovery(
+  exchange: ChatMessageData["exchange"] | undefined,
+): boolean {
+  return !!(exchange?.preparation_failed || exchange?.follow_up_denied)
 }
 
 export interface GreetingData {

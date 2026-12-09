@@ -156,9 +156,27 @@ InMemoryConversationStore <- R6::R6Class(
       private$data[[key]][[id]]
     },
     put = function(partition, record) {
-      check_schema_version(record$schema_version)
+      schema_version <- check_schema_version(record$schema_version)
 
       key <- partition_key(partition)
+      # Check the stored schema version before any data or metadata-cache
+      # mutation -- a rejection here must leave the store untouched. The one
+      # allowed mismatch is the lazy-conversion upgrade: a v2 record may
+      # overwrite the v1 record it was upgraded from on read. Every other
+      # mismatch -- in practice v1 over v2 -- stays refused. Mirrors
+      # FileConversationStore.put().
+      existing <- private$data[[key]][[record$id]]
+      if (!is.null(existing)) {
+        existing_version <- check_schema_version(existing$schema_version)
+        if (existing_version == 1L && schema_version == 2L) {
+          # The lazy-conversion upgrade.
+        } else if (existing_version != schema_version) {
+          rlang::abort(
+            "Cannot overwrite a conversation with a different schema version."
+          )
+        }
+      }
+
       if (is.null(private$data[[key]])) {
         private$data[[key]] <- list()
       }

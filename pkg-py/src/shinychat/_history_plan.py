@@ -93,6 +93,36 @@ def turn_entry_kind(adapter: TurnsAdapter) -> Literal["chatlas", "turns"]:
     return "chatlas" if adapter_is_chatlas(adapter) else "turns"
 
 
+# The builtin entries R's history writes under the same names, with the
+# entry name as the kind (R stores ellmer turns as serialized strings).
+# Schema 2 promises display-only interchange: an entry of a known name
+# whose kind is the other language's is *foreign*. It is preserved
+# untouched and never applied -- foreign turns or prompt make the model
+# context unavailable (read-only ``model_unavailable``) and foreign values
+# skip ``on_restore`` (``app_restore_failed``). Any other unexpected kind
+# stays malformed.
+_FOREIGN_KINDS: Mapping[str, str] = {
+    TURNS_STATE_KEY: TURNS_STATE_KEY,
+    SYSTEM_PROMPT_STATE_KEY: SYSTEM_PROMPT_STATE_KEY,
+    VALUES_STATE_KEY: VALUES_STATE_KEY,
+}
+
+
+def is_foreign_entry(name: str, entry: StateEntry) -> bool:
+    """Whether ``entry`` is another shinychat language's builtin entry."""
+    return _FOREIGN_KINDS.get(name) == entry.kind
+
+
+def _local_entries(
+    name: str, entries: tuple[tuple[str, StateEntry], ...]
+) -> tuple[tuple[str, StateEntry], ...]:
+    return tuple(
+        (node_id, entry)
+        for node_id, entry in entries
+        if not is_foreign_entry(name, entry)
+    )
+
+
 def latest_system_prompt(
     entries: tuple[tuple[str, StateEntry], ...],
 ) -> StateEntry | None:
@@ -226,20 +256,24 @@ def sparse_snapshot_entry(
 
 def resolve_path_values(
     record: ConversationRecordV2, node_id: str
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """The detached effective application values at ``node_id``.
 
     The nearest recorded ``shinychat:values`` entry on the ancestor path
     (inclusive) wins; a path without any entry resolves to ``{}``. The
     winning entry is envelope-validated (``latest_values``), and the
     returned object is a deep copy: callers (and the callbacks they hand
-    it to) can never mutate the stored entry.
+    it to) can never mutate the stored entry. A foreign winning entry
+    (another language's values) resolves to ``None``: the values are not
+    this app's to restore.
     """
     cursor: str | None = node_id
     while cursor is not None:
         node = record.nodes[cursor]
         entry = node.state.get(VALUES_STATE_KEY)
         if entry is not None:
+            if is_foreign_entry(VALUES_STATE_KEY, entry):
+                return None
             winning = latest_values(((cursor, entry),))
             assert winning is not None
             return copy.deepcopy(cast(dict[str, Any], winning.data))
@@ -284,6 +318,11 @@ def _turn_entries_incompatibility(
     """
     expected_kind = turn_entry_kind(adapter)
     for _, entry in entries:
+        if is_foreign_entry(TURNS_STATE_KEY, entry):
+            return (
+                "recorded turns were written by another shinychat language "
+                f"({entry.kind!r} kind)"
+            )
         if entry.kind != expected_kind:
             return (
                 f"recorded turn kind {entry.kind!r} does not match the "
@@ -329,6 +368,11 @@ def _system_prompt_capability_mismatch(
     """
     if not entries:
         return None
+    if len(_local_entries(SYSTEM_PROMPT_STATE_KEY, entries)) != len(entries):
+        return (
+            "the recorded system prompt was written by another shinychat "
+            "language"
+        )
     latest = latest_system_prompt(entries)
     if latest is None or adapter.has_system_prompt():
         return None
@@ -347,20 +391,21 @@ _KNOWN_BUILTIN_STATE_KEYS = frozenset(
 def _validate_values_entries(
     record: ConversationRecordV2, node_ids: Sequence[str]
 ) -> None:
-    if not node_ids:
-        return
-    latest_values(
+    entries = _local_entries(
+        VALUES_STATE_KEY,
         tuple(
             (node_id, record.nodes[node_id].state[VALUES_STATE_KEY])
             for node_id in node_ids
-        )
+        ),
     )
+    if entries:
+        latest_values(entries)
 
 
 def _validate_turn_entries(
     entries: tuple[tuple[str, StateEntry], ...],
 ) -> None:
-    for _, entry in entries:
+    for _, entry in _local_entries(TURNS_STATE_KEY, entries):
         if not isinstance(entry.data, list) or not all(
             isinstance(turn, dict) for turn in entry.data
         ):
@@ -413,10 +458,14 @@ def validate_active_path_state(record: ConversationRecordV2) -> None:
             elif name == VALUES_STATE_KEY:
                 values_entries.append((node_id, entry))
     _validate_turn_entries(tuple(turn_entries))
-    if prompt_entries:
-        latest_system_prompt(tuple(prompt_entries))
-    if values_entries:
-        latest_values(tuple(values_entries))
+    local_prompt = _local_entries(
+        SYSTEM_PROMPT_STATE_KEY, tuple(prompt_entries)
+    )
+    if local_prompt:
+        latest_system_prompt(local_prompt)
+    local_values = _local_entries(VALUES_STATE_KEY, tuple(values_entries))
+    if local_values:
+        latest_values(local_values)
 
 
 def materialize_restore_turns(
@@ -530,6 +579,10 @@ def preflight_state(
             for node_id in node_ids
             if name in record.nodes[node_id].state
         )
+        if name == SYSTEM_PROMPT_STATE_KEY:
+            # A foreign prompt is never applied; it already made the model
+            # context unavailable above.
+            entries = _local_entries(name, entries)
         previous_entries = (
             tuple(
                 (
@@ -542,6 +595,8 @@ def preflight_state(
             if previous_node_ids is not None
             else None
         )
+        if name == SYSTEM_PROMPT_STATE_KEY and previous_entries is not None:
+            previous_entries = _local_entries(name, previous_entries)
         context = StatePathContext(
             conversation_id=record.id,
             active_leaf=record.active_leaf,

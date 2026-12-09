@@ -4,6 +4,12 @@
 # synced by `make r-sync-fixtures`) and the full structure-algorithm
 # scenarios ported from pkg-py/tests/test_history_import_matrix.py (the
 # Python test name is cited in each port).
+#
+# Expectation scoping: a case's `expect` holds only what both languages assert
+# (active_leaf, nodes, display). Python-only expectations (parsed v1 turns,
+# turn-snapshot state, lossy-import warnings) live under `expect_py`, which R
+# never reads. R's own expectations for the released bytes are asserted
+# inline below against R's reader.
 
 v1_import_matrix <- jsonlite::fromJSON(
   test_path("fixtures", "history-v1-import-matrix.json"),
@@ -13,6 +19,23 @@ v1_import_matrix <- jsonlite::fromJSON(
 v1_import_case <- function(name) {
   Filter(function(case) identical(case$name, name), v1_import_matrix)[[1]]
 }
+
+test_that("Matrix expectations are scoped: `expect` holds only the shared keys", {
+  expect_length(v1_import_matrix, 4L)
+  for (case in v1_import_matrix) {
+    expect_setequal(
+      names(case$expect),
+      c("active_leaf", "nodes", "display")
+    )
+    expect_true(
+      all(
+        names(case) %in%
+          c("name", "source", "files", "expect", "expect_py", "note")
+      ),
+      info = case$name
+    )
+  }
+})
 
 # A v1 node with one recorded text turn and matching versioned UI --
 # the shape of most import fixtures below.
@@ -469,6 +492,10 @@ test_that("Versioned stored UI is carried verbatim", {
   record <- imported$record
   input <- record@nodes$n_0002@input
   expect_identical(input@segments, v1$nodes$n_0001$ui[[1]]$segments)
+  # The v1 cached-UI marker is legacy data: an imported input keeps it
+  # (preservation), where fresh v2 capture omits it.
+  expect_identical(input@version, 1L)
+  expect_identical(hist_v2_stored_message_to_list(input)$version, 1L)
   # The v1 strip flag is not part of the v2 message.
   expect_false(
     "attachment_content_stripped" %in%
@@ -476,6 +503,19 @@ test_that("Versioned stored UI is carried verbatim", {
         hist_v2_stored_message_to_list(input)
       )
   )
+})
+
+test_that("An unversioned stored message imports as unversioned v2 input", {
+  # The envelope's schema_version owns the v2 contract: the importer copies a
+  # marker when the message has one and never invents one when it does not.
+  message <- hist_v2_stored_message_from_list(list(
+    role = "user",
+    segments = list(list(content = "Hello", content_type = "markdown"))
+  ))
+  input <- v1_input_message(message)
+
+  expect_null(input@version)
+  expect_false("version" %in% names(hist_v2_stored_message_to_list(input)))
 })
 
 test_that("Unversioned UI is re-derived from its turns", {

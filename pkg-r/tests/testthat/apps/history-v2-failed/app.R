@@ -21,6 +21,7 @@ source(Sys.getenv("SHINYCHAT_DETERMINISTIC_CHAT"), local = TRUE)
 #   "none"   healthy restore callback
 #   "narrow" the callback succeeds but leaves get_system_prompt unreadable
 #   "throw"  the callback poisons the live prompt and raises
+#   "projection" the history_edit_projection send itself fails on the wire
 ui <- page_fillable(
   textOutput("dataset"),
   textOutput("provider_calls"),
@@ -69,7 +70,28 @@ server <- function(input, output, session) {
     }
     set_reader(if (identical(mode, "narrow")) function() 42 else reader)
   })
-  observeEvent(input$fault, fault(input$fault))
+  observeEvent(input$fault, {
+    fault(input$fault)
+    # The projection fault makes the history owner's own projection send
+    # fail on the wire, without touching the restore callback. Patch the
+    # real session object (a module-style proxy would refuse assignment)
+    # and unlock the locked method binding first.
+    if (identical(input$fault, "projection")) {
+      target <- session
+      if (inherits(target, "session_proxy")) {
+        target <- .subset2(target, "parent")
+      }
+      sender <- target$sendCustomMessage
+      unlockBinding("sendCustomMessage", target)
+      target$sendCustomMessage <- function(type, message) {
+        if (identical(message$action$type, "history_edit_projection")) {
+          stop("projection delivery failed")
+        }
+        sender(type, message)
+      }
+      lockBinding("sendCustomMessage", target)
+    }
+  })
   observeEvent(fault(), {
     if (identical(fault(), "none")) set_reader(reader)
   })

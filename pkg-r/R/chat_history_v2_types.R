@@ -45,10 +45,14 @@ HistV2StateEntry <- S7::new_class(
   )
 )
 
+# The record envelope's `schema_version` is the effective version of the whole
+# v2 message contract, so a stored message carries no version of its own.
+# `version` is a legacy v1 cached-UI marker, kept when a record already has one
+# (R builds before this change, v1 imports) and never invented or required.
 HistV2StoredMessage <- S7::new_class(
   "HistV2StoredMessage",
   properties = list(
-    version = S7::class_integer,
+    version = NULL | S7::class_integer,
     role = S7::class_character,
     segments = S7::class_list,
     attachments = S7::class_list | NULL,
@@ -154,8 +158,8 @@ HistV2Record <- S7::new_class(
 )
 
 # Fresh capture starts without unknown fields. These factories normalize the
-# state version and choose the stored-message version; readers call the
-# classes directly to preserve recorded versions and unknown fields.
+# state version; readers call the classes directly to preserve recorded
+# versions and unknown fields. A fresh stored message has no version.
 new_hist_v2_state_entry <- function(kind, version, mode, data) {
   HistV2StateEntry(
     kind = kind,
@@ -168,7 +172,6 @@ new_hist_v2_state_entry <- function(kind, version, mode, data) {
 
 new_hist_v2_stored_message <- function(role, segments, attachments = NULL) {
   HistV2StoredMessage(
-    version = STORED_UI_VERSION,
     role = role,
     segments = segments,
     attachments = attachments,
@@ -554,6 +557,24 @@ hist_v2_check_known_state_entries <- function(
   invisible(NULL)
 }
 
+# The kinds Python's history writes under the same entry names (Python
+# stores chatlas turns as JSON objects). Schema 2 promises display-only
+# interchange: an entry of a known name whose kind is Python's is *foreign*.
+# It is preserved untouched and never applied. Foreign turns or prompt make
+# the model context unavailable (`model_unavailable`); foreign values skip
+# `on_restore` (`app_restore_failed`). Any other unexpected kind stays
+# malformed.
+HIST_V2_FOREIGN_STATE_KINDS <- list(
+  "shinychat:turns" = c("chatlas", "turns"),
+  "shinychat:system_prompt" = "system_prompt",
+  "shinychat:values" = "values"
+)
+
+hist_v2_is_foreign_entry <- function(name, entry) {
+  rlang::is_string(entry@kind) &&
+    entry@kind %in% HIST_V2_FOREIGN_STATE_KINDS[[name]]
+}
+
 # Recoverable restrictions on continuation, independent of source isolation.
 HIST_V2_RESTRICTION_REASONS <- c("model_unavailable", "app_restore_failed")
 
@@ -566,10 +587,13 @@ hist_v2_resolve_turns <- function(record, node_id = NULL) {
     record@nodes[[id]]@state[["shinychat:turns"]]
   })
   entries <- Filter(Negate(is.null), entries)
+  foreign <- map_lgl(entries, function(entry) {
+    hist_v2_is_foreign_entry("shinychat:turns", entry)
+  })
   # A malformed entry anywhere on the path fails before an unsupported
   # version is reported, so only well-formed unsupported context is
-  # classified as unavailable.
-  for (entry in entries) {
+  # classified as unavailable. Foreign turns are never inspected.
+  for (entry in entries[!foreign]) {
     if (
       !identical(entry@kind, "shinychat:turns") ||
         !entry@mode %in% c("snapshot", "delta") ||
@@ -577,6 +601,12 @@ hist_v2_resolve_turns <- function(record, node_id = NULL) {
     ) {
       rlang::abort("Invalid shinychat:turns entry.")
     }
+  }
+  if (any(foreign)) {
+    rlang::abort(
+      "Recorded model turns were written by another shinychat language.",
+      class = "shinychat_error_model_context_unsupported"
+    )
   }
   for (entry in entries) {
     if (!identical(entry@version, HIST_V2_TURNS_VERSION)) {
@@ -612,6 +642,12 @@ hist_v2_resolve_system_prompt <- function(record, node_id = NULL) {
     if (is.null(entry)) {
       next
     }
+    if (hist_v2_is_foreign_entry("shinychat:system_prompt", entry)) {
+      rlang::abort(
+        "The recorded system prompt was written by another shinychat language.",
+        class = "shinychat_error_model_context_unsupported"
+      )
+    }
     if (
       !identical(entry@kind, "shinychat:system_prompt") ||
         !identical(entry@version, 1L) ||
@@ -626,6 +662,35 @@ hist_v2_resolve_system_prompt <- function(record, node_id = NULL) {
     prompt <- entry@data
   }
   prompt
+}
+
+# Capture the live prompt on a childless node, like Python's capture hook:
+# every model capture writes a fresh whole-value snapshot, so an entry from
+# admission cannot survive a terminal capture just because the live prompt
+# matches the parent's. A live `NULL` is absence: with no effective ancestor
+# prompt the node records nothing (clearing any stale entry), and otherwise it
+# records "" so the absence is not replaced by the ancestor's prompt.
+hist_v2_capture_system_prompt <- function(record, node_id, prompt) {
+  node <- record@nodes[[node_id]]
+  inherited <- if (!is.null(node@parent_id)) {
+    hist_v2_resolve_system_prompt(record, node@parent_id)
+  }
+  if (is.null(prompt) && is.null(inherited)) {
+    node@state[["shinychat:system_prompt"]] <- NULL
+    record@nodes[[node_id]] <- node
+    record@updated_at <- utcnow_iso()
+    return(record)
+  }
+  hist_v2_set_state_entry(
+    record,
+    node_id,
+    new_hist_v2_state_entry(
+      kind = "shinychat:system_prompt",
+      version = 1L,
+      mode = "snapshot",
+      data = prompt %||% ""
+    )
+  )
 }
 
 # --- Serialization ---------------------------------------------------------
@@ -649,7 +714,9 @@ hist_v2_merge_extra <- function(out, extra) {
 # which has no R types) passes through unchanged.
 hist_v2_encode_turn <- function(turn) {
   if (is.list(turn)) {
-    as.character(jsonlite::serializeJSON(turn))
+    # digits = 17 keeps every recorded double exactly representable on the
+    # way back out; the default (8) silently rounds values like 1/3.
+    as.character(jsonlite::serializeJSON(turn, digits = 17))
   } else {
     turn
   }
@@ -687,10 +754,12 @@ hist_v2_state_entry_to_list <- function(entry) {
 
 hist_v2_stored_message_to_list <- function(message) {
   out <- list(
-    version = unbox_int(message@version),
     role = message@role,
     segments = lapply(message@segments, hist_v2_drop_null_fields)
   )
+  if (!is.null(message@version)) {
+    out <- c(list(version = unbox_int(message@version)), out)
+  }
   if (!is.null(message@attachments)) {
     out$attachments <- message@attachments
   }
@@ -880,12 +949,24 @@ hist_v2_state_entry_from_list <- function(data) {
 
 hist_v2_stored_message_from_list <- function(data) {
   hist_v2_check_object(data, "StoredMessage")
-  hist_v2_check_fields(data, c("version", "role", "segments"), "StoredMessage")
+  hist_v2_check_fields(data, c("role", "segments"), "StoredMessage")
+  # An absent or null `version` is the unversioned v2 shape. A present legacy
+  # marker must be a whole number, so it round-trips as written.
+  if (
+    !is.null(data$version) &&
+      (!is.numeric(data$version) ||
+        length(data$version) != 1L ||
+        is.na(data$version) ||
+        abs(data$version) > .Machine$integer.max ||
+        data$version != trunc(data$version))
+  ) {
+    hist_v2_invalid_record("StoredMessage version must be an integer.")
+  }
   hist_v2_check_string(data$role, "StoredMessage role")
   hist_v2_check_list(data$segments, "StoredMessage segments")
   hist_v2_check_list(data$attachments, "StoredMessage attachments")
   HistV2StoredMessage(
-    version = as.integer(data$version),
+    version = if (is.null(data$version)) NULL else as.integer(data$version),
     role = as.character(data$role),
     segments = as.list(data$segments),
     attachments = data$attachments,
@@ -1183,11 +1264,19 @@ hist_v2_parse_record <- function(data) {
   record
 }
 
+# The nearest recorded values entry wins. When it is another language's
+# (foreign) entry, the values are not this app's to restore: abort with
+# `shinychat_error_foreign_values` (see hist_v2_restorable_values()).
 hist_v2_resolve_values <- function(record, node_id = record@active_leaf) {
   values <- stats::setNames(list(), character())
+  foreign <- FALSE
   for (id in hist_v2_path_node_ids(record, node_id)) {
     entry <- record@nodes[[id]]@state[["shinychat:values"]]
     if (is.null(entry)) {
+      next
+    }
+    foreign <- hist_v2_is_foreign_entry("shinychat:values", entry)
+    if (foreign) {
       next
     }
     data <- entry@data
@@ -1202,7 +1291,27 @@ hist_v2_resolve_values <- function(record, node_id = record@active_leaf) {
     }
     values <- data
   }
+  if (foreign) {
+    rlang::abort(
+      "The recorded app values were written by another shinychat language.",
+      class = "shinychat_error_foreign_values"
+    )
+  }
   hist_v2_json_roundtrip(values)
+}
+
+hist_v2_warn_foreign_values <- function() {
+  rlang::warn(
+    "Chat history did not restore the app state: the saved values were written by another shinychat language. The conversation is shown read-only."
+  )
+}
+
+# The values to hand `on_restore`, or NULL when they are foreign.
+hist_v2_restorable_values <- function(record, node_id = record@active_leaf) {
+  tryCatch(
+    hist_v2_resolve_values(record, node_id),
+    shinychat_error_foreign_values = function(e) NULL
+  )
 }
 
 hist_v2_canonical_values <- function(values) {
@@ -1285,6 +1394,17 @@ hist_v2_node_not_sent <- function(node) {
     !is.null(node@input) &&
     (identical(node@status, "cancelled") ||
       (identical(node@status, "error") && isTRUE(node@not_sent)))
+}
+
+# Any accepted input whose checkpoint is `invalid` denies ordinary typed
+# follow-up (Python's `node_denies_typed_followup`), whatever its status or
+# `not_sent` marker. The live model is not known to hold the displayed
+# exchange, so admitting a child could silently drop it from later model
+# context. An inputless invalid position has no displayed input to lose and
+# stays continuable. A superset of `hist_v2_node_not_sent()`, which keeps its
+# own "never sent / cancelled" meaning.
+hist_v2_node_denies_typed_followup <- function(node) {
+  !is.null(node@input) && identical(node@checkpoint, "invalid")
 }
 
 hist_v2_checkpoint_leaf <- function(record, id, children_by_id = NULL) {

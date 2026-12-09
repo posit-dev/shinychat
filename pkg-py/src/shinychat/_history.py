@@ -400,6 +400,28 @@ class ChatHistory:
         controller = self._controller
         return controller is None or self._initial_history_initialized
 
+    def _append_awaits_response(self, exchange_id: str | None) -> bool:
+        """Whether a just-committed assistant append left its exchange pending.
+
+        Such an append is programmatic UI ahead of the real response, which
+        remains the only settler of the exchange.
+        """
+        controller = self._controller
+        return controller is not None and (
+            controller._exchange_recorder.exchange_is_pending(exchange_id)
+        )
+
+    async def _conclude_handler_exchange(
+        self, exchange_id: str | None, *, failed: bool = False
+    ) -> bool:
+        """Settle a handler's exchange that finished with no producer."""
+        controller = self._controller
+        if controller is None:
+            return False
+        return await controller._exchange_recorder.conclude_without_producer(
+            exchange_id, failed=failed
+        )
+
     def _history_submission_admitted(self) -> bool:
         controller = self._controller
         return self._history_action_admitted() and (
@@ -667,7 +689,8 @@ class ChatHistory:
     ) -> None:
         """
         Wire `greeting` resolution to fire once history's restore decision is
-        settled (at startup, and again on every `new_chat()`), instead of
+        settled (at startup, and again on every `new_chat()` and on deleting
+        the active conversation, which is a fresh chat), instead of
         racing the client's independent `{id}_greeting_requested` request.
 
         Only call this when `self._controller is not None` (i.e. history has
@@ -910,10 +933,10 @@ class ChatHistory:
                         target, node_id=node_id
                     )
                 except BaseException as error:
-                    try:
-                        await controller.notify_settled(False)
-                    except BaseException:
-                        pass
+                    # The one settlement for a failed restore. A failing hook
+                    # only warns (inside `notify_settled()`); a cancellation
+                    # or other fatal failure from it propagates.
+                    await controller.notify_settled(False)
                     if not isinstance(error, Exception):
                         # Cancellation and other fatal failures keep their
                         # identity and propagate.

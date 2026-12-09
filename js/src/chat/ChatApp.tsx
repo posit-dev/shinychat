@@ -21,6 +21,7 @@ import {
   chatReducer,
   initialState,
   splitThinkingBlocks,
+  exchangeOffersRecovery,
   contentFromBlocks,
   type ChatMessageData,
   type ChatToolState,
@@ -653,7 +654,7 @@ export function ChatApp({
       if (
         (historyStore.getSnapshot().readOnly &&
           (!historyStore.getSnapshot().canResubmit ||
-            !messagesRef.current[index]?.exchange?.preparation_failed)) ||
+            !exchangeOffersRecovery(messagesRef.current[index]?.exchange))) ||
         isHistorySubmissionBlocked(historyStore.getSnapshot()) ||
         historyStore.isMutationBlocked()
       )
@@ -697,7 +698,7 @@ export function ChatApp({
       if (
         (historyStore.getSnapshot().readOnly &&
           (!historyStore.getSnapshot().canResubmit ||
-            !messagesRef.current[index]?.exchange?.preparation_failed)) ||
+            !exchangeOffersRecovery(messagesRef.current[index]?.exchange))) ||
         isHistorySubmissionBlocked(historyStore.getSnapshot()) ||
         historyStore.isMutationBlocked()
       )

@@ -26,8 +26,9 @@ type ReadOnlyCopyHistory = Pick<
 /**
  * Explanation shown in the composer while the conversation is read-only.
  *
- * Precedence: a cancelled exchange, then a resubmittable (not-sent) state,
- * then the server-provided `readOnlyReason`.
+ * Precedence: a cancelled exchange, then a selected exchange whose follow-up
+ * was denied, then a resubmittable (not-sent) state, then the
+ * server-provided `readOnlyReason`.
  */
 export function readOnlyComposerCopy(
   history: ReadOnlyCopyHistory,
@@ -35,6 +36,7 @@ export function readOnlyComposerCopy(
 ): string {
   return (
     cancelledExchangeCopy(history, messages) ??
+    followUpDeniedCopy(history, messages) ??
     (history.canResubmit
       ? NOT_SENT_COPY
       : history.readOnlyReason
@@ -64,11 +66,7 @@ function cancelledExchangeCopy(
 ): string | null {
   if (!history.readOnly || history.readOnlyReason !== undefined) return null
 
-  let selected: ChatMessageData["exchange"]
-  for (let i = messages.length - 1; i >= 0; i--) {
-    selected = messages[i]!.exchange
-    if (selected) break
-  }
+  const selected = selectedExchange(messages)
   if (selected?.status !== "cancelled" || !selected.preparation_failed) {
     return null
   }
@@ -85,4 +83,34 @@ function cancelledExchangeCopy(
     return "This response was cancelled and may still be stopping. If the conversation can be continued, Retry and Edit will appear when it finishes. Otherwise, start a New chat."
   }
   return "This response was cancelled and can be viewed but not continued. Start a New chat to continue chatting."
+}
+
+/**
+ * Composer copy for a selected leaf whose exchange was sent but whose saved
+ * model context is invalid, so typed follow-up is denied
+ * (`follow_up_denied`). The response may well have completed, so this never
+ * says the message was "not sent".
+ */
+function followUpDeniedCopy(
+  history: ReadOnlyCopyHistory,
+  messages: readonly ChatMessageData[],
+): string | null {
+  if (!history.readOnly || history.readOnlyReason !== undefined) return null
+  if (!selectedExchange(messages)?.follow_up_denied) return null
+
+  if (history.canResubmit) {
+    return "This conversation can't be continued from this response because its saved context couldn't be verified. Retry or edit your message, or start a New chat."
+  }
+  return "This conversation can be viewed but not continued from this response because its saved context couldn't be verified. Start a New chat to continue chatting."
+}
+
+/** The exchange on the last displayed message that carries `exchange`. */
+function selectedExchange(
+  messages: readonly ChatMessageData[],
+): ChatMessageData["exchange"] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const exchange = messages[i]!.exchange
+    if (exchange) return exchange
+  }
+  return undefined
 }

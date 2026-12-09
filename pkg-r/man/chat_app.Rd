@@ -123,8 +123,10 @@ state. Returns \code{"idle"} when no response is in progress, or
 \code{"streaming"} while a response is actively being received.
 \item \code{history}: A namespace for managing conversation-history callbacks and
 persistence. \code{saved <- chat_module$history$save()} saves only the
-existing active conversation and returns whether it was saved. Storage
-and bookmark errors propagate to the caller.
+existing active conversation and returns whether it was saved. In
+\code{restore_mode = "bookmark"}, a successful save also takes a new server
+bookmark and updates the address bar. Storage errors propagate to the
+caller; a failed bookmark warns instead.
 \code{history$on_save(fn)} and \code{history$on_restore(fn)} register
 \verb{function(values)} callbacks. \code{on_save} runs when a response settles,
 on an explicit \code{save()}, and when a submission is admitted before the
@@ -132,10 +134,23 @@ model call. It does not run when you leave a conversation. The first
 submission captures starting values once, on the starting position if
 it has no children, or on the new exchange otherwise.
 To save values, return a named, JSON-serializable list: no functions,
-environments, \code{NaN}, or infinite numbers. At a position that already
-has children, an explicit save still runs the callbacks, but does not
-validate or store their return values or capture new model state.
-Callback errors still propagate. \code{on_restore} runs after a stored
+environments, \code{NaN}, or infinite numbers. A callback that returns
+\code{NULL} is warned about and treated as returning the values unchanged.
+At a position that already has children, an explicit save still runs
+the callbacks, but does not validate or store their return values or
+capture new model state. What happens to a callback error depends on
+what triggered the capture. During automatic capture — when a
+submission is admitted or a response settles — the error is
+contained: the chat shows an error notification, a warning is logged,
+and the submission or response proceeds, but no app values are
+recorded for the affected position. If values could not be captured
+when a response settled, or at the first submission from a position
+with no saved model state, that position is marked as having no
+valid checkpoint, and a settled response's position cannot be
+continued from. An explicit
+\code{save()} does not contain errors: callback errors, like the
+serialization and storage errors, propagate to the caller.
+\code{on_restore} runs after a stored
 conversation becomes active, in every restore mode, with saved values. It
 also runs when a Retry or Edit restores the parent position before
 a replacement attempt, receiving the app values saved there. It does
@@ -144,6 +159,16 @@ the model, because no app values were saved for it.
 Callbacks run in registration order. Saved values are never
 migrated, so handle missing keys (for example,
 \code{values$key \%||\% default}).
+An \code{on_restore} callback that errors puts the conversation into
+read-only mode (\code{app_restore_failed}): the restored conversation
+stays browsable, but new messages, Edit, and Retry are blocked until
+a later restore of a valid position succeeds. During a Retry or
+Edit, the replacement attempt is not sent when the restore callback
+fails. This read-only mode is used for \code{on_restore} callback
+failures, and also when the saved values were written by another
+shinychat language (then \code{on_restore} is not called); problems with
+the saved model context or the store during restore are handled
+separately and are not caused by \code{on_restore}.
 \item \code{last_error}: A reactive value holding the condition from the most
 recent response if it failed, and \code{NULL} otherwise. Both a finished
 and a failed response read as \code{"idle"} in \code{status}, so this is what
@@ -241,9 +266,10 @@ When \code{greeting} is a \strong{function}, it is called each time the
 and again after \code{clear(greeting = TRUE)}. With conversation history
 enabled, the greeting instead waits for the history decision: it shows
 once when the chat starts empty (not when a stored conversation is
-restored) and again after \code{new_chat()}, and the client's request does
-nothing. The function should return a
-\code{\link[=chat_greeting]{chat_greeting()}} (typically wrapping a stream). Static values (strings,
+restored) and again after \code{new_chat()} or after deleting the active
+conversation (a fresh chat), and the client's request does nothing.
+Deleting a different conversation does not show it again. The function
+should return a \code{\link[=chat_greeting]{chat_greeting()}} (typically wrapping a stream). Static values (strings,
 \code{\link[=chat_greeting]{chat_greeting()}} objects) are set once at init and do not regenerate.
 
 The function signature determines what is passed. Currently the only

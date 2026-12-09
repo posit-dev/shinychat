@@ -61,6 +61,7 @@ from ._history_types import (
     TurnDict,
     check_schema_version,
     new_conversation_id,
+    node_denies_typed_followup,
     node_is_terminal_incomplete,
     project_history_error_message,
 )
@@ -471,6 +472,13 @@ class HistoryController:
         """
         recorder = self._exchange_recorder
         if not await recorder.response_settled():
+            if recorder.selected_invalid_input:
+                # The response ended at an untrusted checkpoint (for example,
+                # its model capture failed). Nothing was settled, but the
+                # browser must still learn that follow-up is denied here and
+                # that Retry/Edit through the valid parent is available.
+                await self._send_exchange_metadata()
+                await self.send_history_update()
             return
         record = recorder.record
         assert record is not None
@@ -563,12 +571,29 @@ class HistoryController:
 
         Called whenever it's known whether the active conversation is a
         restore (True) or a fresh/new one (False) - at the initial restore
-        decision, and again on every ``new_chat()``. The greeting wiring
+        decision, and again on every ``new_chat()`` and every deletion of the
+        active conversation (a fresh chat). The greeting wiring
         relies on this to defer greeting generation instead of racing the
         client's independent ``{id}_greeting_requested`` request.
+
+        Settlement always follows a transition that has already completed
+        (an initial decision, a reset, a delete), so a failing hook (for
+        example an LLM greeting) must not make that transition fail or skip
+        its remaining steps. As in R, an ordinary ``Exception`` from the hook
+        becomes a warning carrying the original failure and the transition
+        continues. Cancellation and other ``BaseException`` failures
+        propagate.
         """
-        if self.on_settled is not None:
-            await self.on_settled(restored)
+        hook = self.on_settled
+        if hook is None:
+            return
+        try:
+            await hook(restored)
+        except Exception as error:
+            warnings.warn(
+                f"Could not run the history settled hook: {error!r}",
+                stacklevel=2,
+            )
 
     async def _evict_one(self, conv_id: str) -> None:
         assert self.partition is not None
@@ -614,7 +639,7 @@ class HistoryController:
         """Persist the active conversation if it has ever been saved."""
         return await self._exchange_recorder.save_current()
 
-    def _restore_app_state(self, values: dict[str, Any]) -> bool:
+    def _restore_app_state(self, values: dict[str, Any] | None) -> bool:
         """Dispatch ``on_restore`` for a position recreation or change.
 
         The single dispatch point for load, switch, browse, and the
@@ -624,7 +649,20 @@ class HistoryController:
         displayed but view-only (``app_restore_failed``), warns the
         developer with the raw cause, and returns ``False``. Cancellation
         and other fatal exceptions propagate to the caller's full cleanup.
+
+        ``values`` is ``None`` when the position's values were written by
+        another shinychat language (display-only interchange): no callback
+        runs, and the conversation is view-only the same way.
         """
+        if values is None:
+            warnings.warn(
+                "Chat history did not restore the app state: the saved "
+                "values were written by another shinychat language. The "
+                "conversation is shown read-only.",
+                stacklevel=3,
+            )
+            self._exchange_recorder.mark_read_only("app_restore_failed")
+            return False
         try:
             with _restore_step("restoring the app state"):
                 for cb in self._restore_callbacks:
@@ -1018,7 +1056,9 @@ class HistoryController:
         cancellation, and fatal errors still propagate. ``greeting`` is
         forwarded to the chat's internal screen-only message clear; when
         ``True``, the greeting is cleared and the configured greeting is
-        resolved again after the new-chat transition settles.
+        resolved again after the new-chat transition settles. A failing
+        greeting (settled hook) only warns: the new chat stays valid, without
+        a greeting, and the history update still goes out.
         """
         async with self._destructive_mutation():
             async with self._exchange_mutation():
@@ -1066,7 +1106,12 @@ class HistoryController:
                 f"Exchange {exchange_id!r} has no parent prefix to resubmit.",
             )
         if kind == "retry":
-            if target.status not in _RETRYABLE_STATUSES:
+            if target.status not in _RETRYABLE_STATUSES and not (
+                # Retry is the recovery from the selected denied terminal,
+                # even when its response was ``ok``.
+                record.active_leaf == exchange_id
+                and node_denies_typed_followup(target)
+            ):
                 raise _ResubmitRejected(
                     "target",
                     "Only interrupted or failed exchanges can be retried.",
@@ -1146,7 +1191,7 @@ class HistoryController:
                 or (
                     kind in ("retry", "edit")
                     and record.active_leaf == exchange_id
-                    and recorder.selected_not_sent
+                    and recorder.selected_invalid_input
                 )
             )
         )
@@ -1308,7 +1353,7 @@ class HistoryController:
         *,
         transcript_prefix: tuple["TranscriptEntry", ...],
         transaction: object,
-        target_values: dict[str, Any],
+        target_values: dict[str, Any] | None,
         outgoing_leaf: str | None,
     ) -> bool:
         """Fallible edit-time preparation for one staged submission.
@@ -1440,7 +1485,7 @@ class HistoryController:
         *,
         save_step: str,
         send: Callable[[], Awaitable[None]],
-        target_values: dict[str, Any],
+        target_values: dict[str, Any] | None,
         terminal_leaf: bool = False,
         revalidate_model: bool = False,
         unavailable_model: bool = False,
@@ -1537,6 +1582,17 @@ class HistoryController:
             await self.send_history_update()
 
     async def delete(self, conv_id: str) -> None:
+        """
+        Delete a conversation.
+
+        Deleting the active conversation is a fresh chat, the same as
+        :meth:`new_chat` without the save: the client turns, rendered
+        messages, and active ID are reset, and the ``on_settled`` hook fires
+        with ``restored=False`` so the configured greeting resolves again. A
+        failing hook only warns; the delete still succeeds.
+        Deleting any other conversation only removes it from the store and
+        leaves the active chat untouched.
+        """
         if self.partition is None:
             raise RuntimeError("HistoryController not initialized")
         async with self._destructive_mutation():
@@ -1565,6 +1621,15 @@ class HistoryController:
                     await self.chat._clear_messages_screen_only()
                     if self.on_active_id_change is not None:
                         await self.on_active_id_change(None)
+                    # Deleting the active conversation is a fresh chat, like
+                    # New chat: the hook (and so the greeting) fires after
+                    # the reset. Deleting another conversation leaves the
+                    # active chat untouched.
+                    # The delete is already complete, so a failing hook
+                    # (e.g. an LLM greeting) only warns, inside
+                    # `notify_settled()`, and the history update still goes
+                    # out below.
+                    await self.notify_settled(False)
                 await self.send_history_update()
 
     async def _send_sibling_metadata(self) -> None:
@@ -1600,25 +1665,39 @@ class HistoryController:
                 else None
             )
             terminal = node_is_terminal_incomplete(node)
+            # The selected input-bearing invalid terminal that is not already
+            # a known terminal incomplete position (an ``ok`` or provider
+            # ``error`` exchange whose checkpoint is untrusted). Retry is
+            # offered whatever its status because Retry is the recovery.
+            denied_leaf = (
+                not terminal
+                and node_id == recorder.record.active_leaf
+                and node_denies_typed_followup(node)
+            )
             metadata: ExchangeMetadata = {
                 "status": node.status,
                 "parent_editable": parent is not None and parent.is_checkpoint,
                 "retryable": (
-                    node.status in _RETRYABLE_STATUSES
+                    (node.status in _RETRYABLE_STATUSES or denied_leaf)
                     and parent is not None
                     and parent.is_checkpoint
                     and (
                         recorder.continuation_allowed
-                        # A known terminal incomplete row offers Retry/Edit
-                        # while its restriction is one an explicit resubmit
-                        # can revalidate; ordinary continuation stays
-                        # blocked by the read-only state.
-                        or (terminal and self._can_resubmit_active())
+                        # A known terminal incomplete row, or the selected
+                        # denied leaf, offers Retry/Edit while its
+                        # restriction is one an explicit resubmit can
+                        # revalidate; ordinary continuation stays blocked.
+                        or (
+                            (terminal or denied_leaf)
+                            and self._can_resubmit_active()
+                        )
                     )
                 ),
             }
             if terminal:
                 metadata["preparation_failed"] = True
+            if denied_leaf:
+                metadata["follow_up_denied"] = True
             if node.status == "error":
                 metadata["error_message"] = project_history_error_message(
                     node.error.message if node.error is not None else None
@@ -1836,7 +1915,8 @@ class HistoryController:
         """Whether an explicit Retry/Edit may revalidate the selected position.
 
         True only when the selected leaf is a known terminal incomplete
-        submission whose valid parent can still be restored: no source
+        submission, or any other input-bearing invalid terminal whose typed
+        follow-up is denied, and its valid parent can still be restored: no source
         isolation, no live producer, and no interrupted restriction. A
         recoverable app/model restriction may be revalidated by restoring
         the selected not-sent position's parent.
@@ -1852,7 +1932,7 @@ class HistoryController:
         if record is None or record.active_leaf is None:
             return False
         leaf = record.nodes.get(record.active_leaf)
-        if leaf is None or not node_is_terminal_incomplete(leaf):
+        if leaf is None or not node_denies_typed_followup(leaf):
             return False
         if self.chat._transcript.active_stream_id is not None:
             return False
