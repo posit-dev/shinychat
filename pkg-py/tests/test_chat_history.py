@@ -1182,6 +1182,268 @@ async def test_v2_initial_restore_preflight_failure_recovers(
     assert recorder.record is not None
 
 
+async def _build_initial_history_chat(
+    chat_id: str,
+    store: InMemoryConversationStore,
+    *,
+    restore_mode: str,
+    hook: Callable[[bool], Awaitable[None]],
+    current_id: str | None = None,
+) -> tuple[Chat, _LiveSession, Callable[[], Awaitable[None]]]:
+    """A chat whose captured init effect is ready to run with `hook` wired."""
+    session = _LiveSession()
+    if restore_mode == "browser":
+        history_ids = HistoryInputIds.for_chat(ResolvedId(chat_id))
+        session.input[history_ids.browser_token] = reactive.Value("token")
+        session.input[history_ids.current_id] = reactive.Value(current_id)
+    handlers: dict[str, Callable[[], Awaitable[None]]] = {}
+    with (
+        patch.object(reactive, "effect", _capture_history_effects(handlers)),
+        session_context(cast(Any, session)),
+    ):
+        chat = Chat(
+            chat_id,
+            client=cast(Any, _MockClient()),
+            history=HistoryOptions(
+                store=store,
+                scope="test",
+                restore_mode=restore_mode,  # type: ignore[arg-type]
+            ),
+        )
+    controller = chat.history._controller
+    assert controller is not None
+    controller.on_settled = hook
+    return chat, session, handlers["_init_history"]
+
+
+def _settled_hook_warnings(
+    caught: "list[warnings.WarningMessage]",
+) -> list[str]:
+    return [
+        str(w.message)
+        for w in caught
+        if "Could not run the history settled hook" in str(w.message)
+    ]
+
+
+@pytest.mark.anyio
+async def test_initial_fresh_settled_hook_failure_warns_and_admits() -> None:
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        "initial_fresh_hook_failure",
+        InMemoryConversationStore(),
+        restore_mode="none",
+        hook=hook,
+    )
+
+    with (
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        # The hook failure must not escape the init effect.
+        await init()
+
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert "greeting failed" in _settled_hook_warnings(caught)[0]
+    assert chat.history._initial_history_initialized
+    updates = _history_updates(session)
+    assert len(updates) == 1
+    assert updates[0]["active_id"] is None
+
+
+@pytest.mark.anyio
+async def test_initial_restore_settled_hook_failure_warns_and_admits() -> None:
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(
+            chat_id="initial_restore_hook_failure", scope="test"
+        ),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        "initial_restore_hook_failure",
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+
+    with (
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    assert calls == [True]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert chat.history._initial_history_initialized
+    controller = chat.history._controller
+    assert controller is not None
+    assert controller._active_id_now() == "c_target"
+
+
+@pytest.mark.anyio
+async def test_initial_failed_restore_settles_once_and_warns_once() -> None:
+    chat_id = "initial_failed_restore_hook_failure"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    with (
+        patch.object(history_plan_module, "preflight_state", fail_preflight),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    # Settled exactly once (not again from finish_initial), one hook warning
+    # next to the restore-failure warning, and the cleanup's own update is
+    # the only history_update.
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert any("Chat history restore failed" in str(w.message) for w in caught)
+    assert chat.history._initial_history_initialized
+    assert len(_history_updates(session)) == 1
+
+
+@pytest.mark.anyio
+async def test_initial_failed_restore_hook_failure_does_not_admit() -> None:
+    chat_id = "initial_failed_restore_unpublished"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+    controller = chat.history._controller
+    assert controller is not None
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    async def fail_history_update() -> None:
+        raise RuntimeError("history update failed")
+
+    controller.send_history_update = fail_history_update  # type: ignore[method-assign]
+
+    with (
+        patch.object(history_plan_module, "preflight_state", fail_preflight),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    # A hook warning must not turn into unconditional admission after a
+    # failed restore whose authoritative update never went out.
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert not chat.history._initial_history_initialized
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed_restore", [False, True])
+async def test_initial_settled_hook_cancellation_propagates(
+    failed_restore: bool,
+) -> None:
+    chat_id = f"initial_hook_cancel_{failed_restore}"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+
+    async def hook(restored: bool) -> None:
+        raise asyncio.CancelledError()
+
+    _chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser" if failed_restore else "none",
+        hook=hook,
+        current_id="c_target" if failed_restore else None,
+    )
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    with (
+        patch.object(
+            history_plan_module,
+            "preflight_state",
+            fail_preflight
+            if failed_restore
+            else history_plan_module.preflight_state,
+        ),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("ignore")
+        with pytest.raises(asyncio.CancelledError):
+            await init()
+
+
 @pytest.mark.anyio
 async def test_v2_initial_restore_failure_real_effect_recovers_without_session_error(
     request: pytest.FixtureRequest,
