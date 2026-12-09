@@ -135,6 +135,7 @@ Recorded prompt applies before turns. App values are validated/folded separately
 | Sibling arrows | Remembered checkpoint destination within an eligible sibling subtree; no replacement submission |
 | Load/switch | Saved conversation tree/path, not a rewind within the current tree |
 | New chat | Explicit leave/reset with no saved restoration target |
+| Delete active conversation | A fresh chat, the same reset as New chat without the outgoing save: the deleted record is gone, so there is nothing to keep. Deleting any other conversation changes the store only; the active chat, its greeting, and the settled hook are untouched |
 
 Resubmission requires input on the active path and a checkpointed parent. The input is causal data; the parent is the rewind destination. A selected not-sent node offers Retry/Edit only when its saved parent model can be preflighted. Live Retry also respects read-only and in-flight guards.
 
@@ -164,7 +165,7 @@ Full load/switch instead replays target display, applies recorded state, install
 
 ## Sessions and storage
 
-Initialization resolves adapter, store, scope, and restore pointer before admitting transcript-producing work. Early appends are rejected/suppressed, not queued; browser submission also waits for readiness. Greetings resolve after the fresh/restore decision for a fresh chat. Delays are not a readiness API.
+Initialization resolves adapter, store, scope, and restore pointer before admitting transcript-producing work. Early appends are rejected/suppressed, not queued; browser submission also waits for readiness. Greetings resolve after the fresh/restore decision for a fresh chat: at startup, after New chat, and after deleting the active conversation (a fresh chat, with `on_settled(FALSE)` / `on_settled(False)`); never after a restore or after deleting an inactive conversation. Delays are not a readiness API.
 
 Scope is explicit configuration, otherwise authenticated identity or anonymous browser identity. Shared scope intentionally shares history visibility, not multi-writer coordination. Browser/URL restore points to a conversation's saved selection; server bookmarks can point to a specific `(conversation_id, node_id)` and take precedence when present. Malformed explicit pointers are reported rather than silently replaced. Conversation state and Shiny bookmark artifacts are separate; bookmark cleanup does not redefine tree ownership.
 
@@ -204,6 +205,8 @@ When the chat has a history owner, submitting an edit keeps the same editor moun
 If preparation fails, the edited input stays at its recorded position and sibling arrows provide explicit access to the preserved original branch. The browser shows an italic “This message was not sent.” below the user bubble and its version controls, not inside the bubble. The durable safe outcome remains “Message not sent.” Successful storage is required for reload durability; a disconnected browser or failed write cannot be promised a saved position.
 
 New chat is a narrow explicit exit, not a rollback engine. Outgoing model-capture failure warns and preserves saved history while allowing normal reset; storage/reset failures and fatal errors still propagate. Authors own valid fresh app state; reset cannot repair a permanently broken getter.
+
+Deleting the active conversation is a fresh chat, the same lifecycle as New chat in both languages (R is the contract; Python was aligned to it). The record is removed from the store, then client turns, rendered messages, the active id and title, and the URL/bookmark pointer reset, and the settled hook fires with `restored = FALSE` so the greeting resolves again. There is no outgoing save: the conversation being left no longer exists. Deleting an inactive conversation removes it from the store only and does not reset or notify the active chat. A delete refused (read-only or interrupted source, active stream) or failing in the store resets nothing. Once the store removal and reset are done, the delete has succeeded: a failing settled hook (for example an LLM greeting) only warns, and the history update still goes out.
 
 ## Decision rules
 

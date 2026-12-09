@@ -571,7 +571,8 @@ class HistoryController:
 
         Called whenever it's known whether the active conversation is a
         restore (True) or a fresh/new one (False) - at the initial restore
-        decision, and again on every ``new_chat()``. The greeting wiring
+        decision, and again on every ``new_chat()`` and every deletion of the
+        active conversation (a fresh chat). The greeting wiring
         relies on this to defer greeting generation instead of racing the
         client's independent ``{id}_greeting_requested`` request.
         """
@@ -1563,6 +1564,16 @@ class HistoryController:
             await self.send_history_update()
 
     async def delete(self, conv_id: str) -> None:
+        """
+        Delete a conversation.
+
+        Deleting the active conversation is a fresh chat, the same as
+        :meth:`new_chat` without the save: the client turns, rendered
+        messages, and active ID are reset, and the ``on_settled`` hook fires
+        with ``restored=False`` so the configured greeting resolves again.
+        Deleting any other conversation only removes it from the store and
+        leaves the active chat untouched.
+        """
         if self.partition is None:
             raise RuntimeError("HistoryController not initialized")
         async with self._destructive_mutation():
@@ -1591,6 +1602,21 @@ class HistoryController:
                     await self.chat._clear_messages_screen_only()
                     if self.on_active_id_change is not None:
                         await self.on_active_id_change(None)
+                    # Deleting the active conversation is a fresh chat, like
+                    # New chat: the hook (and so the greeting) fires after
+                    # the reset. Deleting another conversation leaves the
+                    # active chat untouched.
+                    # The delete is already complete, so a failing hook
+                    # (e.g. an LLM greeting) must not report it as failed or
+                    # skip the history update; R warns the same way.
+                    try:
+                        await self.notify_settled(False)
+                    except Exception as error:
+                        warnings.warn(
+                            "Could not run the history settled hook after "
+                            f"deleting the active conversation: {error}",
+                            stacklevel=2,
+                        )
                 await self.send_history_update()
 
     async def _send_sibling_metadata(self) -> None:

@@ -342,7 +342,11 @@ class Chat:
         when the chat is visible and empty; if the callable accepts a ``client``
         parameter (and ``client=`` was provided), a deep-copy of the chatlas
         client with empty turns is passed so the greeting can be LLM-generated
-        without polluting conversation history.
+        without polluting conversation history. With conversation history
+        enabled, the greeting resolves once the fresh-or-restore decision is
+        made: when a chat starts fresh, after New chat, and after deleting the
+        active conversation (which is a fresh chat). It does not resolve
+        after a restore or after deleting a different conversation.
     messages
         Deprecated. When non-empty startup messages are provided, they can't be
         recorded by the conversation-history feature, so ``messages`` requires

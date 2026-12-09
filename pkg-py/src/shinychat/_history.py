@@ -689,7 +689,8 @@ class ChatHistory:
     ) -> None:
         """
         Wire `greeting` resolution to fire once history's restore decision is
-        settled (at startup, and again on every `new_chat()`), instead of
+        settled (at startup, and again on every `new_chat()` and on deleting
+        the active conversation, which is a fresh chat), instead of
         racing the client's independent `{id}_greeting_requested` request.
 
         Only call this when `self._controller is not None` (i.e. history has
