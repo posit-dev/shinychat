@@ -34,14 +34,47 @@ history_pz_open <- function(
   env = parent.frame()
 ) {
   skip_if_paparazzi_unavailable()
-  page <- paparazzi::pz_local_page(
+  serve <- paparazzi::pz_serve_shiny(
     app_dir,
     envvars = c(
       envvars,
       SHINYCHAT_TEST_DEV_PACKAGE = history_pz_dev_root()
     ),
-    timeout = 15,
-    .env = env
+    timeout = 15
+  )
+  withr::defer(
+    tryCatch(serve$stop(), error = function(e) NULL),
+    envir = env
+  )
+  # The browser profile persists across launches (chromote starts Chrome
+  # without a per-process user data dir), so an origin that an earlier
+  # test app served still carries its storage. A stale
+  # `shinychat-current:chat` id is read by the app's first boot, before
+  # any test code runs: the boot tries to restore a conversation that
+  # does not exist in this run's store, the restore fails, and
+  # `new_chat()` clears the app's seeded model state. Wipe the origin
+  # from a probe page so the app's first boot starts from nothing.
+  probe <- paparazzi::pz_open(paste0(serve$url, "/__shinychat_storage_reset__"))
+  withr::defer(paparazzi::pz_close(probe), envir = env)
+  paparazzi::pz_evaluate(
+    probe,
+    "localStorage.clear(); sessionStorage.clear()"
+  )
+  paparazzi::pz_close(probe)
+  page <- paparazzi::pz_local_page(serve, timeout = 15, .env = env)
+  # Clean up after the test: registered after pz_local_page()'s own close
+  # defer, so it runs first, while the page can still evaluate. Tests that
+  # close their page manually (pz_close) skip this, which is why the boot
+  # probe above, not teardown, carries the guarantee.
+  withr::defer(
+    tryCatch(
+      paparazzi::pz_evaluate(
+        page,
+        "localStorage.clear(); sessionStorage.clear()"
+      ),
+      error = function(e) NULL
+    ),
+    envir = env
   )
   page
 }
