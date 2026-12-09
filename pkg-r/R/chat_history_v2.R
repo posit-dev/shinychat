@@ -662,8 +662,9 @@ HistoryOwnerV2 <- R6::R6Class(
     },
 
     # Retry the selected terminal incomplete node (not sent, or cancelled by
-    # Stop) or any failed row on the active path: a new sibling built from
-    # its stored input. Only `kind = "retry"` is accepted; regenerate (no
+    # Stop), the selected input-bearing invalid leaf whatever its status (a
+    # denied leaf), or any failed row on the active path: a new sibling built
+    # from its stored input. Only `kind = "retry"` is accepted; regenerate (no
     # client sends it) stays refused.
     resubmit = function(index, kind, request_id) {
       record <- self$record

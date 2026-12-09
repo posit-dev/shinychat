@@ -428,6 +428,15 @@ test_that("app_restore_failed keeps the failed recovery read-only and retryable"
       dl_last(spy, "history_update")$active_read_only_reason,
       "app_restore_failed"
     )
+    # The failed recovery stays recoverable: the staged not-sent row offers
+    # Retry again.
+    spy$messages <- list()
+    private$send_metadata()
+    private$send_navigation_update()
+    expect_true(dl_last(spy, "history_update")$active_can_resubmit)
+    row <- dl_meta(spy, 2)
+    expect_true(row$retryable)
+    expect_true(row$preparation_failed)
   })
 })
 
