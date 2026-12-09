@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changes
 
 * `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. With history on, the message box stays locked until a server-side history owner is ready. A `Chat` with `client=` provides one, and a `Chat` without a client or with `history=False` unlocks the message box on its own. Pass `history=False` to `chat_ui()` only when no server-side `Chat` backs the message box, so it isn't left waiting for history. If the message box is still waiting after five seconds, the browser logs a warning that suggests this. The warning is a diagnostic: it never unlocks the message box, and a slow history restore can trigger it too.
+* `libsass` is no longer a required dependency. The default `page_chat()` theme now ships as precompiled CSS, so installing shinychat no longer compiles `libsass` from source on platforms without a wheel (such as ARM Linux). Passing a different `preset` or Sass variables to `page_chat_theme()`, or building a custom `shiny.ui.Theme`, still compiles Sass at runtime and requires `libsass`; install it with `pip install "shinychat[theme]"`. (#478)
 
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
