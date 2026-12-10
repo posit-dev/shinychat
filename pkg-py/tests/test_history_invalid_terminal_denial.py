@@ -611,22 +611,30 @@ async def test_failed_model_capture_at_stream_end_publishes_the_denial(
     assert row["retryable"] is True
 
 
+_DENIED_REPLY = {"ok": "denied reply", "error": "partial before failure"}
+
+
 async def _stored_denied_leaf(
-    store: InMemoryConversationStore, parent: str
+    store: InMemoryConversationStore, parent: str, status: str = "ok"
 ) -> tuple[str, str, dict[str, Any]]:
-    """Persist an input-bearing ``ok`` + ``invalid`` leaf through a writer.
+    """Persist an input-bearing ``ok``/``error`` + ``invalid`` leaf.
 
     The denied exchange's app-value capture fails at settlement, so the
-    stored leaf keeps its displayed reply with an untrusted checkpoint. With
-    ``parent="root"`` it is the first exchange (its parent is the empty
-    root); otherwise it follows a valid first exchange.
+    stored leaf keeps its displayed reply with an untrusted checkpoint: a
+    completed reply (``ok``) or a partial one that ended in a provider
+    error (``error``). With ``parent="root"`` it is the first exchange (its
+    parent is the empty root); otherwise it follows a valid first exchange.
     """
     denied_text = "first" if parent == "root" else "second"
     async with _open_harness(store) as writer:
         if parent == "exchange":
             writer.transport.script = [_complete("first reply")]
             await writer.say("first")
-        writer.transport.script = [_complete("denied reply")]
+        writer.transport.script = [
+            _complete("denied reply")
+            if status == "ok"
+            else _fails_midstream()
+        ]
         # Only the denied exchange's own capture fails: a first exchange
         # keeps its empty root parent valid.
         writer.on_save_fails_after = writer.saves + (
@@ -646,15 +654,16 @@ async def _stored_denied_leaf(
     assert stored.active_leaf == denied_id
     denied = stored.nodes[denied_id]
     assert denied.input is not None and denied.input.content == denied_text
-    assert (denied.status, denied.checkpoint) == ("ok", "invalid")
+    assert (denied.status, denied.checkpoint) == (status, "invalid")
+    assert denied.not_sent is None
     assert [m.as_stored_message().content for m in denied.messages] == [
-        "denied reply"
+        _DENIED_REPLY[status]
     ]
     return conv_id, denied_id, denied.model_dump()
 
 
 async def _assert_restored_denied_position(
-    fresh: _Harness, denied_id: str, denied_text: str
+    fresh: _Harness, denied_id: str, denied_text: str, status: str = "ok"
 ) -> None:
     """A fresh view selects the denied leaf as a browsable recovery point."""
     assert fresh.record.active_leaf == denied_id
@@ -665,10 +674,11 @@ async def _assert_restored_denied_position(
     assert recorder.selected_invalid_input
     assert not recorder.continuation_allowed
     # The displayed reply is replayed, not hidden by an isolated projection.
+    reply = _DENIED_REPLY[status]
     assert [m.as_stored_message().content for m in fresh.leaf.messages] == [
-        "denied reply"
+        reply
     ]
-    assert fresh.chat.messages()[-1]["content"] == "denied reply"
+    assert fresh.chat.messages()[-1]["content"] == reply
     # Restoring the invalid leaf never delivers its values to on_restore.
     assert fresh.restores == []
     update = fresh.last("history_update")
@@ -682,25 +692,30 @@ async def _assert_restored_denied_position(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("status", ["ok", "error"])
 @pytest.mark.parametrize("parent", ["root", "exchange"])
 async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
-    parent: str,
+    parent: str, status: str
 ) -> None:
-    """An input-bearing ``ok`` + ``invalid`` leaf survives a fresh restore.
+    """An input-bearing ``ok``/``error`` + ``invalid`` leaf survives a restore.
 
     It restores as a selectable, non-isolated position (like a terminal
     incomplete leaf): the reply is visible, typed follow-up is denied,
     Retry is offered and creates a sibling from the valid parent (the empty
     root for a first exchange), and ``on_restore`` never fires for it
-    (shinychat#5c5j).
+    (shinychat#5c5j, widened to ``error`` by shinychat#wsxa).
     """
     store = InMemoryConversationStore()
     denied_text = "first" if parent == "root" else "second"
-    conv_id, denied_id, denied_before = await _stored_denied_leaf(store, parent)
+    conv_id, denied_id, denied_before = await _stored_denied_leaf(
+        store, parent, status
+    )
 
     async with _open_harness(store) as fresh:
         await fresh.controller.switch_to(conv_id)
-        await _assert_restored_denied_position(fresh, denied_id, denied_text)
+        await _assert_restored_denied_position(
+            fresh, denied_id, denied_text, status
+        )
 
         # Ordinary typed follow-up from the restored invalid leaf is denied.
         fresh.actions.clear()
@@ -746,10 +761,15 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
 
 
 @pytest.mark.anyio
-async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable() -> None:
+@pytest.mark.parametrize("status", ["ok", "error"])
+async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable(
+    status: str,
+) -> None:
     """A bookmark pointer to the denied leaf restores that position too."""
     store = InMemoryConversationStore()
-    conv_id, denied_id, _ = await _stored_denied_leaf(store, "exchange")
+    conv_id, denied_id, _ = await _stored_denied_leaf(
+        store, "exchange", status
+    )
 
     async with _open_harness(store) as fresh:
         partition = fresh.controller.partition
@@ -759,11 +779,49 @@ async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable() -> None:
         await fresh.controller._restore_initial_exchange_record(
             target, node_id=denied_id
         )
-        await _assert_restored_denied_position(fresh, denied_id, "second")
+        await _assert_restored_denied_position(
+            fresh, denied_id, "second", status
+        )
 
 
-def test_restorable_invalid_terminal_is_only_a_finished_ok_input() -> None:
-    """The fresh-restore widening is narrow (shinychat#5c5j)."""
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", ["ok", "error"])
+async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
+    status: str,
+) -> None:
+    """A bookmark must land on its node or raise, never fall back to root.
+
+    When the source record's own selection is unresolved (here a pending
+    sibling), the restore is an isolated view, and an isolated view drops
+    invalid-only branches. A pointer naming the stored ``invalid`` leaf is
+    then not a restorable position: it raises, as R's
+    ``shinychat_error_invalid_record`` does, instead of silently selecting
+    the root.
+    """
+    store = InMemoryConversationStore()
+    conv_id, denied_id, _ = await _stored_denied_leaf(
+        store, "exchange", status
+    )
+    async with _open_harness(store) as fresh:
+        partition = fresh.controller.partition
+        assert partition is not None
+        target = await store.get(partition, conv_id)
+        assert isinstance(target, ConversationRecordV2)
+        parent_id = target.nodes[denied_id].parent_id
+        target.open_exchange(
+            "unresolved", _stored_message("user", "typed"), parent_id=parent_id
+        )
+        assert target.active_leaf == "unresolved"
+        assert not target.nodes["unresolved"].is_checkpoint
+
+        with pytest.raises(ValueError, match="not a valid checkpoint"):
+            await fresh.controller._restore_initial_exchange_record(
+                target, node_id=denied_id
+            )
+
+
+def test_restorable_invalid_terminal_is_only_a_finished_input() -> None:
+    """The fresh-restore widening is narrow (shinychat#5c5j, #wsxa)."""
 
     def node(
         *, input: bool = True, status: str = "ok", checkpoint: Any = "invalid"
@@ -778,29 +836,40 @@ def test_restorable_invalid_terminal_is_only_a_finished_ok_input() -> None:
         leaf.checkpoint = checkpoint
         return leaf
 
-    assert node_is_restorable_invalid_terminal(node())
-    assert not node_is_restorable_invalid_terminal(node(input=False))
-    for status in ("error", "cancelled", "pending"):
-        assert not node_is_restorable_invalid_terminal(node(status=status))
-    for checkpoint in ("valid", "candidate", None):
+    for status in ("ok", "error"):
+        assert node_is_restorable_invalid_terminal(node(status=status))
         assert not node_is_restorable_invalid_terminal(
-            node(checkpoint=checkpoint)
+            node(input=False, status=status)
         )
+    for status in ("cancelled", "pending"):
+        assert not node_is_restorable_invalid_terminal(node(status=status))
+    for status in ("ok", "error"):
+        for checkpoint in ("valid", "candidate", None):
+            assert not node_is_restorable_invalid_terminal(
+                node(status=status, checkpoint=checkpoint)
+            )
 
 
 @pytest.mark.anyio
-async def test_stored_error_invalid_leaf_still_restores_isolated() -> None:
-    """Only ``ok`` + ``invalid`` widened: other invalid leaves still isolate."""
+async def test_stored_inputless_invalid_leaf_still_restores_isolated() -> None:
+    """Only input-bearing finished leaves widened: the rest still isolate."""
     store = InMemoryConversationStore()
     async with _open_harness(store) as writer:
-        await _denied_leaf(writer, "error")
+        writer.transport.script = [_complete("first reply")]
+        await writer.say("first")
         conv_id = writer.record.id
-        denied_id = writer.record.active_leaf
-        assert denied_id is not None
+        partition = writer.controller.partition
+        assert partition is not None
+    stored = await store.get(partition, conv_id)
+    assert isinstance(stored, ConversationRecordV2)
+    stored.open_exchange("unresolved", _stored_message("user", "typed"))
+    unresolved = stored.nodes["unresolved"]
+    unresolved.status = "error"
+    unresolved.checkpoint = "invalid"
+    unresolved.input = None
+    await store.put(partition, stored)
 
     async with _open_harness(store) as fresh:
         await fresh.controller.switch_to(conv_id)
         assert fresh.recorder.source_isolated
-        assert fresh.recorder.read_only_reason == "interrupted"
-        assert fresh.record.active_leaf != denied_id
-        assert denied_id not in fresh.record.nodes
+        assert "unresolved" not in fresh.record.nodes
