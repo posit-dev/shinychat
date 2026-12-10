@@ -312,10 +312,11 @@ retain the full tree and recoverable state, while checkpoint eligibility filters
 navigation. Restore never invents model turns from displayed text.
 
 If the saved active position is a candidate or invalid, the restored session is
-an isolated read-only viewer. The exception is a completed (successful)
-response whose checkpoint is invalid: it reloads selected and visible, without
-isolation and without `on_restore`, and it works as it did before the reload
-(no typed follow-up; **Retry** or Edit from the valid message before it). It cannot save or rename that source conversation.
+an isolated read-only viewer. An isolated viewer cannot save or rename that
+source conversation. The exception is a completed (successful) response whose
+checkpoint is invalid: it reloads selected and visible, without isolation and
+without `on_restore`, and works as it did before the reload (no typed
+follow-up; **Retry** or Edit from the valid message before it).
 An empty fresh root is a writable starting position, but a failed root response
 does not become a writable empty draft when its display is filtered out.
 Choose **New chat** to continue chatting. Reloading does not necessarily cancel
