@@ -277,6 +277,9 @@ run at stream end inside the still-running task, so they can read
 successful capture; no callbacks means no additional app-values requirement.
 
 A model capture failure makes the new position invalid and propagates the error.
+History first tries to save that position with its true outcome and the reply
+already displayed; if that save also fails, it warns the developer and the
+capture error still propagates.
 An automatic app capture failure warns the developer, retains prior recoverable
 values, and makes the new position invalid; it does not report a successful
 response save. Later app-only success cannot repair a failed model capture.

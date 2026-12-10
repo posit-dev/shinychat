@@ -816,6 +816,67 @@ async def test_conclusion_capture_failure_settles_and_denies_follow_up(
     assert not harness.controller._exchange_recorder.continuation_allowed
     assert harness.counters()["bookmarks"] - before["bookmarks"] == 1
 
+    # The store keeps the displayed reply as the invalid terminal, not a
+    # pending shell whose messages persistence would drop (shinychat#09s6).
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.input is not None
+    assert stored_node.input.content == node.input.content  # type: ignore[union-attr]
+    assert (stored_node.status, stored_node.checkpoint) == ("ok", "invalid")
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        "reply"
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_conclusion_capture_error_survives_a_failed_terminal_write(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    adapter = harness.controller.adapter
+    original_turns_json = adapter.get_turns_json
+    original_put = harness.store.put
+    broken = False
+
+    def turns_json(*args: Any, **kwargs: Any) -> Any:
+        if broken:
+            raise ValueError("turns cannot serialize")
+        return original_turns_json(*args, **kwargs)
+
+    async def put(partition: Any, record: Any) -> None:
+        if broken:
+            raise OSError("store unavailable")
+        await original_put(partition, record)
+
+    adapter.get_turns_json = turns_json  # type: ignore[method-assign]
+    harness.store.put = put  # type: ignore[method-assign]
+
+    async def reply() -> None:
+        nonlocal broken
+        await harness.chat.append_message("reply")
+        broken = True
+
+    if entry_point == "on_user_submit":
+        harness.chat.on_user_submit(reply)
+        submit = harness.submit("capture and write fail")
+    else:
+        harness.chat.slash_command("cap", "Cap", reply)
+        submit = harness.submit_slash("cap")
+    with pytest.warns(UserWarning, match="store unavailable"):
+        await submit
+    # The app's error policy sees the capture error, not the write error.
+    assert [str(e) for e in errors] == ["turns cannot serialize"]
+    broken = False
+    await harness.settled()
+
+    node = harness.record.nodes[harness.record.active_leaf or ""]
+    assert (node.status, node.checkpoint_state) == ("ok", "invalid")
+    assert not harness.controller._exchange_recorder.continuation_allowed
+    # The failed terminal write left the durable marker pending.
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "pending"
+
 
 @pytest.mark.anyio
 async def test_earlier_handler_failure_settles_when_the_last_handler_is_silent(
