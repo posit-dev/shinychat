@@ -63,7 +63,8 @@
 </ul></div>
 <div class="section level3">
 <h3 id="bug-fixes-development-version">Bug fixes<a class="anchor" aria-label="anchor" href="#bug-fixes-development-version"></a></h3>
-<ul><li><p>A multi-call tool group now keeps the tool’s definition title after its calls finish, instead of switching to the first call’s result title. (<a href="https://github.com/posit-dev/shinychat/issues/457" class="external-link">#457</a>)</p></li>
+<ul><li><p>Improved compatibility with S7 1.0.0: <code><a href="../reference/ContentSlashCommand.html">ContentSlashCommand()</a></code> now documents its forwarded <code>...</code> correctly, and S7 load/unload/build hooks are used when available. (<a href="https://github.com/posit-dev/shinychat/issues/429" class="external-link">#429</a>)</p></li>
+<li><p>A multi-call tool group now keeps the tool’s definition title after its calls finish, instead of switching to the first call’s result title. (<a href="https://github.com/posit-dev/shinychat/issues/457" class="external-link">#457</a>)</p></li>
 <li><p>Expanding a running tool call’s row in a tool group now shows its arguments. Previously the panel stayed empty until the call finished. (<a href="https://github.com/posit-dev/shinychat/issues/424" class="external-link">#424</a>)</p></li>
 <li><p>Stopping an in-progress response now returns focus to the chat input, even inside a Shiny modal. During streaming, Escape dismisses an open slash-command menu or history drawer first; a subsequent Escape cancels the response without closing the modal. (thanks <a href="https://github.com/taekop" class="external-link">@taekop</a>, <a href="https://github.com/posit-dev/shinychat/issues/416" class="external-link">#416</a>)</p></li>
 <li><p>Fixed conversation history being silently lost on redeploy on Posit Connect when <code>CONNECT_CONTENT_DATA_DIR</code> is unavailable; it now correctly persists to Connect’s bookmark storage instead.</p></li>

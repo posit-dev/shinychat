@@ -33,6 +33,12 @@
 
 ### Bug fixes
 
+- Improved compatibility with S7 1.0.0:
+  [`ContentSlashCommand()`](https://posit-dev.github.io/shinychat/r/dev/reference/ContentSlashCommand.md)
+  now documents its forwarded `...` correctly, and S7 load/unload/build
+  hooks are used when available.
+  ([\#429](https://github.com/posit-dev/shinychat/issues/429))
+
 - A multi-call tool group now keeps the tool’s definition title after
   its calls finish, instead of switching to the first call’s result
   title. ([\#457](https://github.com/posit-dev/shinychat/issues/457))
