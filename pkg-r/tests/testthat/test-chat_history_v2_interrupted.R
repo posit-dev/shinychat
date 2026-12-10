@@ -1,8 +1,7 @@
 # Interrupted sources: a record whose active leaf is neither a valid
-# checkpoint, a not-sent position nor a finished `ok` exchange whose capture
-# failed (a Stop, a crash, a producer still running elsewhere, an errored
-# provider response whose capture failed) is shown through an in-memory view at
-# its coherent ancestor, and no path of this session writes it back. Every
+# checkpoint, a not-sent position nor a finished (`ok` or `error`) exchange
+# whose capture failed (a Stop, a crash, a producer still running elsewhere) is
+# shown through an in-memory view at its coherent ancestor, and no path of this session writes it back. Every
 # scenario starts from a record a real producer session wrote to a real
 # FileConversationStore and asserts on the parsed file.
 
@@ -23,7 +22,8 @@ CountingStore <- R6::R6Class(
   )
 )
 
-# `hold` makes the next stream wait for `release`, `fail_save` makes `on_save`
+# `hold` makes the next stream wait for `release`, `fail_provider` makes the
+# stream fail after its reply, `fail_save` makes `on_save`
 # raise (`fail_after` raises only once `on_save` has run that many times), and
 # `label` is the value `on_save` records.
 ri_fixture <- function() {
@@ -35,6 +35,7 @@ ri_fixture <- function() {
   fx$release <- NULL
   fx$label <- "x"
   fx$fail_save <- FALSE
+  fx$fail_provider <- FALSE
   fx$fail_after <- NULL
   fx$saves <- 0L
   fx$restore_calls <- 0L
@@ -51,7 +52,9 @@ ri_client <- function(fx) {
       paste0("echo: ", prompt[[1]])
     },
     tail_for = function(seq) {
-      if (isTRUE(fx$hold)) {
+      if (isTRUE(fx$fail_provider)) {
+        stop("provider failed")
+      } else if (isTRUE(fx$hold)) {
         promises::promise(function(resolve, reject) fx$release <- resolve)
       } else {
         ""
@@ -164,12 +167,14 @@ ri_notifications <- function(env = parent.frame()) {
 # - "stopped": X (n_0001), B (n_0002) and a third input D (n_0003) whose
 #   stream never finishes, so D stays pending.
 # - "branch": X, B, an Edit of B (C, n_0003) and a held D (n_0004) under C.
-# - "invalid": X, then B (n_0002) whose settlement `on_save` raises.
+# - "invalid": X, then B (n_0002) whose settlement `on_save` raises. With
+#   `status = "error"` B's stream also fails after its partial reply.
 # - "invalid_first": a first input B (n_0001) whose own settlement `on_save`
-#   raises; the empty root stays valid.
+#   raises (and, for `status = "error"`, whose stream fails after its partial
+#   reply); the empty root stays valid.
 # - "root": a first input whose capture fails and whose stream never finishes.
 # Returns the conversation ID.
-ri_write <- function(fx, shape = "stopped") {
+ri_write <- function(fx, shape = "stopped", status = "ok") {
   id <- NULL
   with_hist_v2_chat(fx$client, fx$store, {
     ri_callbacks(fx, chat)
@@ -178,12 +183,14 @@ ri_write <- function(fx, shape = "stopped") {
       if (shape == "invalid_first") {
         # Only B's own capture fails: an earlier root capture stays valid.
         fx$fail_after <- fx$saves + 1L
+        fx$fail_provider <- identical(status, "error")
         owner$on_user_input("B")
         session$setInputs(chat_user_input = "B")
         wait_for(session, function() {
           identical(owner$record@nodes$n_0001@checkpoint, "invalid")
         })
         fx$fail_after <- NULL
+        fx$fail_provider <- FALSE
       } else if (shape == "root") {
         fx$fail_save <- TRUE
         fx$hold <- TRUE
@@ -194,11 +201,13 @@ ri_write <- function(fx, shape = "stopped") {
         ri_send(owner, session, "X", 1L)
         if (shape == "invalid") {
           fx$fail_save <- TRUE
+          fx$fail_provider <- identical(status, "error")
           owner$on_user_input("B")
           session$setInputs(chat_user_input = "B")
           wait_for(session, function() {
             identical(owner$record@nodes$n_0002@checkpoint, "invalid")
           })
+          fx$fail_provider <- FALSE
         } else {
           fx$label <- "b"
           ri_send(owner, session, "B", 2L)
@@ -229,6 +238,7 @@ ri_write <- function(fx, shape = "stopped") {
   })
   fx$provider <- 0L
   fx$fail_save <- FALSE
+  fx$fail_provider <- FALSE
   fx$fail_after <- NULL
   fx$restore_calls <- 0L
   fx$values <- NULL
@@ -331,6 +341,8 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
   record@nodes$n_0006@not_sent <- TRUE
   record <- ri_node(record, "n_0002", "ok", "invalid") # n_0007
   record <- ri_node(record, "n_0002", "error", "invalid") # n_0008
+  record <- ri_node(record, "n_0002", "error", "invalid") # n_0009, inputless
+  record@nodes$n_0009@input <- NULL
 
   expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
     record,
@@ -340,13 +352,16 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
     record,
     "n_0006"
   )))
-  # A finished `ok` leaf whose capture failed is selectable (shinychat#5c5j);
-  # a provider `error` + `invalid` leaf without `not_sent` still isolates.
-  expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
-    record,
-    "n_0007"
-  )))
-  for (leaf in c("n_0003", "n_0005", "n_0008")) {
+  # A finished `ok` or `error` leaf with input whose capture failed is
+  # selectable (shinychat#5c5j, #wsxa).
+  for (leaf in c("n_0007", "n_0008")) {
+    expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
+      record,
+      leaf
+    )))
+  }
+  # Pending, candidate and inputless invalid leaves still isolate.
+  for (leaf in c("n_0003", "n_0005", "n_0009")) {
     expect_true(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
       record,
       leaf
@@ -498,97 +513,160 @@ test_that("An interrupted record with no checkpoint restores an empty view", {
   expect_identical(ri_snapshot(fx), before)
 })
 
-# A finished `ok` exchange whose capture failed is a selectable position, like
-# a not-sent one (shinychat#5c5j): it reloads selected and visible, without
-# isolation or `on_restore`, denies typed follow-up and offers Retry through
-# its valid parent. Mirrors Python's
+# A finished `ok` or `error` exchange whose capture failed is a selectable
+# position, like a not-sent one (shinychat#5c5j, #wsxa): it reloads selected and
+# visible, without isolation or `on_restore`, denies typed follow-up and offers
+# Retry through its valid parent. Mirrors Python's
 # test_stored_invalid_leaf_restores_selectable_and_retries_from_parent.
-for (shape in c("invalid", "invalid_first")) {
-  test_that(
-    paste0(
-      "A stored ok + invalid leaf reloads selectable and retries (",
-      shape,
-      ")"
-    ),
-    {
-      fx <- ri_fixture()
-      seen <- ri_notifications()
-      id <- ri_write(fx, shape)
-      leaf <- if (shape == "invalid") "n_0002" else "n_0001"
-      parent <- if (shape == "invalid") "n_0001" else NULL
-      index <- if (shape == "invalid") 2L else 0L
-      stored <- ri_parsed(fx, id)
-      expect_identical(stored@active_leaf, leaf)
-      expect_identical(stored@nodes[[leaf]]@checkpoint, "invalid")
-      expect_identical(stored@nodes[[leaf]]@status, "ok")
-      root <- hist_v2_root_id(stored)
-      expect_identical(stored@nodes[[root]]@checkpoint, "valid")
-      denied <- stored@nodes[[leaf]]
+for (status in c("ok", "error")) {
+  for (shape in c("invalid", "invalid_first")) {
+    local({
+      status <- status
+      shape <- shape
+      test_that(
+        paste0(
+          "A stored ",
+          status,
+          " + invalid leaf reloads selectable and retries (",
+          shape,
+          ")"
+        ),
+        {
+          fx <- ri_fixture()
+          seen <- ri_notifications()
+          id <- ri_write(fx, shape, status)
+          leaf <- if (shape == "invalid") "n_0002" else "n_0001"
+          parent <- if (shape == "invalid") "n_0001" else NULL
+          index <- if (shape == "invalid") 2L else 0L
+          stored <- ri_parsed(fx, id)
+          expect_identical(stored@active_leaf, leaf)
+          expect_identical(stored@nodes[[leaf]]@checkpoint, "invalid")
+          expect_identical(stored@nodes[[leaf]]@status, status)
+          expect_null(stored@nodes[[leaf]]@not_sent)
+          root <- hist_v2_root_id(stored)
+          expect_identical(stored@nodes[[root]]@checkpoint, "valid")
+          denied <- stored@nodes[[leaf]]
 
-      ri_session(fx, {
-        spy$messages <- list()
-        ri_restore(owner, session, id)
-        expect_identical(owner$record@active_leaf, leaf)
-        expect_false(ri_private(owner)$isolated)
-        expect_null(ri_private(owner)$restriction)
-        displayed <- if (shape == "invalid") {
-          c("X", "echo: X", "B", "echo: B")
-        } else {
-          c("B", "echo: B")
+          ri_session(fx, {
+            spy$messages <- list()
+            ri_restore(owner, session, id)
+            expect_identical(owner$record@active_leaf, leaf)
+            expect_false(ri_private(owner)$isolated)
+            expect_null(ri_private(owner)$restriction)
+            displayed <- if (shape == "invalid") {
+              c("X", "echo: X", "B", "echo: B")
+            } else {
+              c("B", "echo: B")
+            }
+            expect_identical(ri_displayed(spy), displayed)
+            # Restoring the invalid leaf never runs `on_restore`.
+            session$flushReact()
+            expect_identical(fx$restore_calls, 0L)
+            update <- ri_last(spy, "history_update")
+            expect_true(update$active_read_only)
+            expect_null(update$active_read_only_reason)
+            expect_true(update$active_can_resubmit)
+            row <- ri_last(spy, "update_exchange_metadata")$data[[as.character(
+              index
+            )]]
+            expect_true(row$follow_up_denied)
+            expect_true(row$retryable)
+            expect_true(row$parent_editable)
+
+            # Ordinary typed follow-up from the restored leaf is refused.
+            expect_error(owner$on_user_input("follow up"), "Cannot continue")
+            expect_identical(fx$provider, 0L)
+
+            ri_resubmit(session, "retry-fresh", index = index)
+            wait_for(session, function() {
+              !identical(owner$record@active_leaf, leaf) &&
+                identical(
+                  owner$record@nodes[[owner$record@active_leaf]]@status,
+                  "ok"
+                )
+            })
+            expect_identical(fx$provider, 1L)
+            attempt <- owner$record@nodes[[owner$record@active_leaf]]
+            expect_identical(attempt@parent_id, parent %||% root)
+            expect_identical(attempt@checkpoint, "valid")
+            expect_identical(owner$record@nodes[[leaf]], denied)
+            expect_false(ri_last(spy, "history_update")$active_read_only)
+          })
+          # The source now holds both siblings; the denied branch is kept.
+          stored <- ri_parsed(fx, id)
+          expect_identical(stored@nodes[[leaf]], denied)
+          expect_false(identical(stored@active_leaf, leaf))
         }
-        expect_identical(ri_displayed(spy), displayed)
-        # Restoring the invalid leaf never runs `on_restore`.
-        session$flushReact()
-        expect_identical(fx$restore_calls, 0L)
-        update <- ri_last(spy, "history_update")
-        expect_true(update$active_read_only)
-        expect_null(update$active_read_only_reason)
-        expect_true(update$active_can_resubmit)
-        row <- ri_last(spy, "update_exchange_metadata")$data[[as.character(
-          index
-        )]]
-        expect_true(row$follow_up_denied)
-        expect_true(row$retryable)
-        expect_true(row$parent_editable)
-
-        # Ordinary typed follow-up from the restored leaf is refused.
-        expect_error(owner$on_user_input("follow up"), "Cannot continue")
-        expect_identical(fx$provider, 0L)
-
-        ri_resubmit(session, "retry-fresh", index = index)
-        wait_for(session, function() {
-          !identical(owner$record@active_leaf, leaf) &&
-            identical(
-              owner$record@nodes[[owner$record@active_leaf]]@status,
-              "ok"
-            )
-        })
-        expect_identical(fx$provider, 1L)
-        attempt <- owner$record@nodes[[owner$record@active_leaf]]
-        expect_identical(attempt@parent_id, parent %||% root)
-        expect_identical(attempt@checkpoint, "valid")
-        expect_identical(owner$record@nodes[[leaf]], denied)
-        expect_false(ri_last(spy, "history_update")$active_read_only)
-      })
-      # The source now holds both siblings; the denied branch is kept.
-      stored <- ri_parsed(fx, id)
-      expect_identical(stored@nodes[[leaf]], denied)
-      expect_false(identical(stored@active_leaf, leaf))
-    }
-  )
+      )
+    })
+  }
 }
 
-test_that("A bookmark pointer may select a stored ok + invalid leaf", {
-  fx <- ri_fixture()
-  id <- ri_write(fx, "invalid")
-  ri_session(fx, {
-    owner$restore_pointer(id, "n_0002")
-    session$flushReact()
-    expect_identical(owner$record@active_leaf, "n_0002")
-    expect_false(ri_private(owner)$isolated)
-    expect_identical(fx$restore_calls, 0L)
+for (status in c("ok", "error")) {
+  local({
+    status <- status
+    test_that(
+      paste0(
+        "A bookmark pointer may select a stored ",
+        status,
+        " + invalid leaf"
+      ),
+      {
+        fx <- ri_fixture()
+        id <- ri_write(fx, "invalid", status)
+        ri_session(fx, {
+          owner$restore_pointer(id, "n_0002")
+          session$flushReact()
+          expect_identical(owner$record@active_leaf, "n_0002")
+          expect_false(ri_private(owner)$isolated)
+          expect_identical(fx$restore_calls, 0L)
+        })
+      }
+    )
   })
-})
+}
+
+# Mirrors Python's test_bookmark_to_denied_leaf_in_unresolved_record_is_refused
+# (roborev 2802): the isolated view of an unresolved source drops invalid-only
+# branches, so a pointer naming one aborts rather than landing elsewhere.
+for (status in c("ok", "error")) {
+  local({
+    status <- status
+    test_that(
+      paste0(
+        "A bookmark to a stored ",
+        status,
+        " + invalid leaf in an unresolved record is refused"
+      ),
+      {
+        fx <- ri_fixture()
+        id <- ri_write(fx, "invalid", status)
+        partition <- conversation_partition("chat", "u1")
+        raw <- fx$store$get(partition, id)
+        # A pending sibling of the denied leaf, selected: the source is
+        # unresolved while n_0002 stays a stored invalid input leaf.
+        sibling <- raw$nodes$n_0002
+        sibling$status <- "pending"
+        sibling$checkpoint <- "candidate"
+        sibling$state <- structure(list(), names = character())
+        raw$nodes$n_0003 <- sibling
+        raw$nodes$n_0001$children <- c(raw$nodes$n_0001$children, "n_0003")
+        raw$nodes$n_0001$selected_child <- "n_0003"
+        raw$active_leaf <- "n_0003"
+        raw$next_node_seq <- 4L
+        fx$store$put(partition, raw)
+        before <- ri_snapshot(fx)
+        ri_session(fx, {
+          expect_error(
+            owner$restore_pointer(id, "n_0002"),
+            class = "shinychat_error_invalid_record"
+          )
+        })
+        expect_identical(ri_snapshot(fx), before)
+      }
+    )
+  })
+}
 
 test_that("New chat from an interrupted root-only view starts a normal chat", {
   fx <- ri_fixture()
