@@ -194,6 +194,22 @@ _response_settlement_deliveries: ContextVar[_ResponseSettlementDeliveries] = (
 )
 
 
+@dataclass(eq=False)
+class _SubmitBarrier:
+    """The ``on_user_submit`` handlers one submission waits for.
+
+    ``pending`` holds the handlers that were live and not suspended when the
+    input was published and have not finished; ``started`` the ones whose run
+    for this submission began. The last participant to finish concludes
+    ``exchange_id``, as an error if any participant raised.
+    """
+
+    exchange_id: str | None
+    pending: "set[Effect_]"
+    started: "set[Effect_]"
+    failed: bool = False
+
+
 def _consume_task_result(task: asyncio.Future[Any]) -> None:
     try:
         task.result()
@@ -490,10 +506,9 @@ class Chat:
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
             self._user_submit_effects: list[Effect_] = []
-            # The exchange an earlier (non-last) handler raised for: the
-            # last live handler concludes it as an error even if it
-            # appended nothing itself.
-            self._failed_submit_exchange_id: str | None = None
+            # Per published submission (by sequence): the handlers its
+            # exchange's conclusion waits for.
+            self._submit_barriers: dict[int, _SubmitBarrier] = {}
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -872,14 +887,15 @@ class Chat:
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
             async def handle_user_input():
-                exchange_id: str | None = None
-                concluding = False
+                # The submission this run participates in, if any.
+                participating: int | None = None
                 try:
                     submission = self._normal_user_submission()
                     if submission is None:
                         return
-                    _, stored = submission
-                    exchange_id = self._transcript.open_exchange_id
+                    sequence, stored = submission
+                    if self._start_submit_handler(sequence, handle_user_input):
+                        participating = sequence
                     user_input = UserInput(
                         text=str(stored.content),
                         attachments=stored.attachments,
@@ -898,31 +914,37 @@ class Chat:
                     else:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
-                    if self._is_last_live_submit_handler(handle_user_input):
-                        concluding = True
-                        failed_earlier = (
-                            exchange_id is not None
-                            and self._failed_submit_exchange_id == exchange_id
-                        )
-                        await self._conclude_handler_exchange(
-                            exchange_id, failed=failed_earlier
-                        )
                 except Exception as e:
-                    # A handler that raised has finished: settle its exchange
-                    # as an error (as R's on_response_error does) rather than
-                    # leave it pending. A conclusion failure is not a handler
-                    # failure. An earlier handler leaves the exchange to a
-                    # later one, but records its failure so the last live
-                    # handler concludes the exchange as an error.
-                    if concluding:
-                        pass
-                    elif self._is_last_live_submit_handler(handle_user_input):
-                        await self._conclude_failed_handler_exchange(
-                            exchange_id
+                    # A handler that raised has finished: its failure makes
+                    # the exchange an error outcome (as R's
+                    # on_response_error does), settled now if it was the last
+                    # participant. A conclusion failure is not a handler
+                    # failure and never replaces this error.
+                    if participating is not None:
+                        await self._finish_submit_handler(
+                            participating,
+                            handle_user_input,
+                            interrupted=True,
+                            failed=True,
                         )
-                    else:
-                        self._failed_submit_exchange_id = exchange_id
                     await self._raise_exception(e)
+                except BaseException:
+                    # Cancelled (e.g. destroyed mid-run): it has finished too,
+                    # so it must not leave the other participants' exchange
+                    # pending.
+                    if participating is not None:
+                        await self._finish_submit_handler(
+                            participating, handle_user_input, interrupted=True
+                        )
+                    raise
+                else:
+                    if participating is not None:
+                        try:
+                            await self._finish_submit_handler(
+                                participating, handle_user_input
+                            )
+                        except Exception as e:
+                            await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
             self._user_submit_effects.append(handle_user_input)
@@ -2371,34 +2393,96 @@ class Chat:
             self._schedule_response_settlement()
 
     async def _conclude_failed_handler_exchange(
-        self, exchange_id: str | None
+        self, exchange_id: str | None, *, failed: bool = True
     ) -> None:
-        """Settle the exchange of a handler that raised, then let the
-        handler's own error propagate.
+        """Settle the exchange of a handler that raised or was cancelled,
+        then let the handler's own error propagate.
 
         A conclusion failure here must not replace the handler's error, which
         is what the app's error policy reports.
         """
         try:
-            await self._conclude_handler_exchange(exchange_id, failed=True)
+            await self._conclude_handler_exchange(exchange_id, failed=failed)
         except Exception as error:
             warnings.warn(
                 f"Could not settle the exchange of a failed handler: {error}",
                 stacklevel=2,
             )
 
-    def _is_last_live_submit_handler(self, handler: Effect_) -> bool:
-        """Whether ``handler`` is the last live ``on_user_submit`` handler.
+    def _open_submit_barrier(self, sequence: int) -> None:
+        """Record which ``on_user_submit`` handlers submission ``sequence``
+        waits for, before it is published.
 
-        Handlers run in registration order, so only the last live one knows
-        no other handler will still produce a reply.
+        Only handlers that are live and not suspended now will run for it.
+        A handler resumed later runs as a non-participant: it never concludes
+        the exchange, so a reply it streams settles the exchange like any
+        later reply, and complete appends it makes after the participants
+        settled the exchange are not part of it.
         """
-        live = [
+        participants = {
             effect
             for effect in self._user_submit_effects
-            if not effect._destroyed
-        ]
-        return bool(live) and live[-1] is handler
+            if not effect._destroyed and not effect._suspended
+        }
+        if not participants:
+            return
+        self._submit_barriers[sequence] = _SubmitBarrier(
+            exchange_id=self._transcript.open_exchange_id,
+            pending=participants,
+            started=set(),
+        )
+
+    def _start_submit_handler(self, sequence: int, handler: Effect_) -> bool:
+        """Whether ``handler``'s run is one submission ``sequence`` waits for."""
+        barrier = self._submit_barriers.get(sequence)
+        if barrier is None or handler not in barrier.pending:
+            return False
+        barrier.started.add(handler)
+        return True
+
+    async def _finish_submit_handler(
+        self,
+        sequence: int,
+        handler: Effect_,
+        *,
+        failed: bool = False,
+        interrupted: bool = False,
+    ) -> None:
+        """Record that a participating handler finished, and conclude the
+        exchange once no participant is left.
+
+        Concluding waits for every participant, whatever order Shiny ran or
+        finished them in, so an earlier notice-only handler cannot settle
+        the exchange ahead of a later streaming one. A participant destroyed
+        before its run started never runs, so it is not waited for. Any
+        participant's failure makes the conclusion an error outcome.
+        ``interrupted`` (the handler raised or was cancelled) keeps a
+        conclusion failure from replacing the handler's own error.
+        """
+        barrier = self._submit_barriers.get(sequence)
+        if barrier is None or handler not in barrier.pending:
+            return
+        barrier.pending.discard(handler)
+        barrier.failed = barrier.failed or failed
+        barrier.pending = {
+            effect
+            for effect in barrier.pending
+            if not (effect._destroyed and effect not in barrier.started)
+        }
+        if barrier.pending:
+            return
+        del self._submit_barriers[sequence]
+        if self._response_settlement_destroyed:
+            # The chat was torn down (its effects destroyed with it).
+            return
+        if interrupted:
+            await self._conclude_failed_handler_exchange(
+                barrier.exchange_id, failed=barrier.failed
+            )
+        else:
+            await self._conclude_handler_exchange(
+                barrier.exchange_id, failed=barrier.failed
+            )
 
     def _schedule_response_settlement_wakeup(self) -> None:
         if self._cancel_response_settlement_wakeup is not None:
@@ -2814,6 +2898,7 @@ class Chat:
         self._latest_user_input.set(stored)
         if dispatch_user_submit:
             self._normal_user_submission_sequence += 1
+            self._open_submit_barrier(self._normal_user_submission_sequence)
             self._normal_user_submission.set(
                 (self._normal_user_submission_sequence, stored)
             )
