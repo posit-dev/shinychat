@@ -384,6 +384,29 @@ FileConversationStore <- R6::R6Class(
 
     ws_key = function(partition, id) paste0(partition_key(partition), ":", id),
 
+    # Keep the partition's metadata cache in step with a committed write of
+    # `record` into `cdir` (schema v1 and v2 alike). Touched-record work
+    # only: sum that one directory's files and re-sort the cached metas,
+    # never re-read another conversation's record.json. A cold cache stays
+    # cold -- list() builds it on first use -- so a write never pays a
+    # partition-wide rebuild. Call it only after the write and any side-file
+    # cleanup are done, so the size matches what a cold list() would sum.
+    refresh_cached_meta = function(key, cdir, record) {
+      cache <- private$meta_cache[[key]]
+      if (is.null(cache)) {
+        return(invisible(NULL))
+      }
+      size_bytes <- sum(map_dbl(
+        list.files(cdir, full.names = TRUE),
+        function(f) as.double(file.size(f))
+      ))
+      cache <- Filter(function(m) m$id != record$id, cache)
+      cache <- c(list(record_meta(record, size_bytes = size_bytes)), cache)
+      timestamps <- map_chr(cache, function(m) m$created_at)
+      private$meta_cache[[key]] <- cache[order(timestamps, decreasing = TRUE)]
+      invisible(NULL)
+    },
+
     get_or_init_write_state = function(partition, id, cdir) {
       key <- private$ws_key(partition, id)
       cached <- private$write_state[[key]]
@@ -729,7 +752,10 @@ FileConversationStore <- R6::R6Class(
           # no future put() of this conversation can use it.
           private$write_state[[private$ws_key(partition, record$id)]] <- NULL
         }
-        private$meta_cache[[key]] <- NULL
+        # Same cache invariant as the v1 path below: a warm cache is updated
+        # for this one conversation (after the side-file cleanup above, so
+        # the size excludes removed files); a cold cache stays cold.
+        private$refresh_cached_meta(key, cdir, record)
         return(invisible(NULL))
       }
 
@@ -844,18 +870,7 @@ FileConversationStore <- R6::R6Class(
       committed <- TRUE
       private$write_state[[ws_key]] <- staged_ws
 
-      cache <- private$meta_cache[[key]]
-      if (!is.null(cache)) {
-        size_bytes <- sum(map_dbl(
-          list.files(cdir, full.names = TRUE),
-          function(f) as.double(file.size(f))
-        ))
-        cache <- Filter(function(m) m$id != record$id, cache)
-        cache <- c(list(record_meta(record, size_bytes = size_bytes)), cache)
-        timestamps <- map_chr(cache, function(m) m$created_at)
-        cache <- cache[order(timestamps, decreasing = TRUE)]
-        private$meta_cache[[key]] <- cache
-      }
+      private$refresh_cached_meta(key, cdir, record)
 
       invisible(NULL)
     },
