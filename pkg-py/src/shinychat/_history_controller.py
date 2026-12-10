@@ -965,6 +965,15 @@ class HistoryController:
             with _restore_step("validating the saved conversation"):
                 if node_id is not None:
                     requested_node = selected.nodes.get(node_id)
+                    # An unresolved source restores as an isolated view,
+                    # which drops invalid-only branches; accept only what
+                    # that view keeps, so a pointer lands on its node or
+                    # raises, never silently falls back to the root.
+                    selectable = (
+                        node_is_terminal_incomplete
+                        if self._unresolved_record(target)
+                        else node_is_restore_terminal
+                    )
                     if requested_node is None or not selectable(requested_node):
                         selected.require_checkpoint(node_id)
                     selected.set_active_leaf(node_id)
