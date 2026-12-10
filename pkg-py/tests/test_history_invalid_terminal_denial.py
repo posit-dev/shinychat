@@ -781,9 +781,10 @@ async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("with_child", [False, True])
 @pytest.mark.parametrize("status", ["ok", "error"])
 async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
-    status: str,
+    status: str, with_child: bool
 ) -> None:
     """A bookmark must land on its node or raise, never fall back to root.
 
@@ -792,7 +793,8 @@ async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
     invalid-only branches. A pointer naming the stored ``invalid`` leaf is
     then not a restorable position: it raises, as R's
     ``shinychat_error_invalid_record`` does, instead of silently selecting
-    the root.
+    the root. This also holds when the denied leaf survives in the view as
+    the ancestor of a checkpoint (``with_child``).
     """
     store = InMemoryConversationStore()
     conv_id, denied_id, _ = await _stored_denied_leaf(store, "exchange", status)
@@ -807,6 +809,14 @@ async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
         )
         assert target.active_leaf == "unresolved"
         assert not target.nodes["unresolved"].is_checkpoint
+        if with_child:
+            # A valid child keeps the denied node in the isolated view.
+            target.open_exchange(
+                "child", _stored_message("user", "next"), parent_id=denied_id
+            )
+            target.nodes["child"].status = "ok"
+            target.nodes["child"].checkpoint = "valid"
+            target.set_active_leaf("unresolved")
 
         with pytest.raises(ValueError, match="not a valid checkpoint"):
             await fresh.controller._restore_initial_exchange_record(

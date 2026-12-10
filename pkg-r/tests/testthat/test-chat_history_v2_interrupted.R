@@ -628,44 +628,60 @@ for (status in c("ok", "error")) {
 
 # Mirrors Python's test_bookmark_to_denied_leaf_in_unresolved_record_is_refused
 # (roborev 2802): the isolated view of an unresolved source drops invalid-only
-# branches, so a pointer naming one aborts rather than landing elsewhere.
+# branches, so a pointer naming one aborts rather than landing elsewhere. This
+# also holds when the denied leaf survives in the view as the ancestor of a
+# checkpoint.
 for (status in c("ok", "error")) {
-  local({
-    status <- status
-    test_that(
-      paste0(
-        "A bookmark to a stored ",
-        status,
-        " + invalid leaf in an unresolved record is refused"
-      ),
-      {
-        fx <- ri_fixture()
-        id <- ri_write(fx, "invalid", status)
-        partition <- conversation_partition("chat", "u1")
-        raw <- fx$store$get(partition, id)
-        # A pending sibling of the denied leaf, selected: the source is
-        # unresolved while n_0002 stays a stored invalid input leaf.
-        sibling <- raw$nodes$n_0002
-        sibling$status <- "pending"
-        sibling$checkpoint <- "candidate"
-        sibling$state <- structure(list(), names = character())
-        raw$nodes$n_0003 <- sibling
-        raw$nodes$n_0001$children <- c(raw$nodes$n_0001$children, "n_0003")
-        raw$nodes$n_0001$selected_child <- "n_0003"
-        raw$active_leaf <- "n_0003"
-        raw$next_node_seq <- 4L
-        fx$store$put(partition, raw)
-        before <- ri_snapshot(fx)
-        ri_session(fx, {
-          expect_error(
-            owner$restore_pointer(id, "n_0002"),
-            class = "shinychat_error_invalid_record"
-          )
-        })
-        expect_identical(ri_snapshot(fx), before)
-      }
-    )
-  })
+  for (with_child in c(FALSE, TRUE)) {
+    local({
+      status <- status
+      with_child <- with_child
+      test_that(
+        paste0(
+          "A bookmark to a stored ",
+          status,
+          " + invalid leaf in an unresolved record is refused",
+          if (with_child) " (ancestor of a checkpoint)"
+        ),
+        {
+          fx <- ri_fixture()
+          id <- ri_write(fx, "invalid", status)
+          partition <- conversation_partition("chat", "u1")
+          raw <- fx$store$get(partition, id)
+          # A pending sibling of the denied leaf, selected: the source is
+          # unresolved while n_0002 stays a stored invalid input leaf.
+          sibling <- raw$nodes$n_0002
+          sibling$status <- "pending"
+          sibling$checkpoint <- "candidate"
+          sibling$state <- structure(list(), names = character())
+          raw$nodes$n_0003 <- sibling
+          raw$nodes$n_0001$children <- c(raw$nodes$n_0001$children, "n_0003")
+          raw$nodes$n_0001$selected_child <- "n_0003"
+          raw$active_leaf <- "n_0003"
+          raw$next_node_seq <- 4L
+          if (with_child) {
+            # A valid child keeps the denied node in the isolated view.
+            child <- raw$nodes$n_0001
+            child$parent_id <- "n_0002"
+            child$children <- list()
+            child$selected_child <- NULL
+            raw$nodes$n_0004 <- child
+            raw$nodes$n_0002$children <- list("n_0004")
+            raw$next_node_seq <- 5L
+          }
+          fx$store$put(partition, raw)
+          before <- ri_snapshot(fx)
+          ri_session(fx, {
+            expect_error(
+              owner$restore_pointer(id, "n_0002"),
+              class = "shinychat_error_invalid_record"
+            )
+          })
+          expect_identical(ri_snapshot(fx), before)
+        }
+      )
+    })
+  }
 }
 
 test_that("New chat from an interrupted root-only view starts a normal chat", {
