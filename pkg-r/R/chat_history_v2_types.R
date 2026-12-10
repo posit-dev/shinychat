@@ -1407,6 +1407,24 @@ hist_v2_node_denies_typed_followup <- function(node) {
   !is.null(node@input) && identical(node@checkpoint, "invalid")
 }
 
+# A finished `ok` exchange whose required capture failed (an `on_save` or model
+# capture failure): Python's `node_is_restorable_invalid_terminal`. Restore
+# treats it like a not-sent position: it stays selected and visible in a fresh
+# session, without isolation and without `on_restore`. Typed follow-up stays
+# denied and Retry/Edit go through the valid parent. It is not a checkpoint and
+# not a sibling-navigation destination, and an isolated view still drops it.
+hist_v2_node_restorable_invalid_terminal <- function(node) {
+  !is.null(node@input) &&
+    identical(node@status, "ok") &&
+    identical(node@checkpoint, "invalid")
+}
+
+# A non-checkpoint node restore selects as-is: browsable, never continued and
+# never handed to `on_restore`.
+hist_v2_node_restores_as_terminal <- function(node) {
+  hist_v2_node_not_sent(node) || hist_v2_node_restorable_invalid_terminal(node)
+}
+
 hist_v2_checkpoint_leaf <- function(record, id, children_by_id = NULL) {
   if (is.null(children_by_id)) {
     children_by_id <- hist_v2_children_by_id(record)
@@ -1458,12 +1476,15 @@ hist_v2_node_is_restorable <- function(node) {
 # On restore, a record requires isolation if its selected node is not a
 # restorable position. The response might still be running in another
 # session, have been interrupted, or have ended without a valid capture.
-# Show an isolated view instead of taking over that record.
+# Show an isolated view instead of taking over that record. A finished `ok`
+# exchange whose capture failed is the exception: nothing is still producing
+# it, so it restores selected (see `hist_v2_node_restorable_invalid_terminal()`).
 hist_v2_record_requires_isolation <- function(record) {
   leaf <- record@active_leaf
   !is.null(leaf) &&
     !is.null(record@nodes[[leaf]]) &&
-    !hist_v2_node_is_restorable(record@nodes[[leaf]])
+    !hist_v2_node_is_restorable(record@nodes[[leaf]]) &&
+    !hist_v2_node_restorable_invalid_terminal(record@nodes[[leaf]])
 }
 
 # Walk from `leaf` toward the root to find the first restorable position.

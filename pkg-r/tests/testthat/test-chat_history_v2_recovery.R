@@ -893,7 +893,7 @@ test_that("An unknown state entry refuses restore of an interrupted record too",
   id <- rc_write_tree(fx, select = "B")
   # The active leaf is neither a valid checkpoint nor not-sent: unresolved.
   raw <- fx$store$get(conversation_partition("chat", "u1"), id)
-  raw$nodes$n_0002$checkpoint <- "invalid"
+  raw$nodes$n_0002$checkpoint <- "candidate"
   fx$store$put(conversation_partition("chat", "u1"), raw)
 
   # Without the unknown entry the record opens as a read-only view.

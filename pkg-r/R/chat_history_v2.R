@@ -340,7 +340,11 @@ HistoryOwnerV2 <- R6::R6Class(
       stored_leaf <- record@active_leaf
       if (!is.null(node_id)) {
         node <- record@nodes[[node_id]]
-        if (is.null(node) || !hist_v2_node_is_restorable(node)) {
+        if (
+          is.null(node) ||
+            !(hist_v2_node_is_restorable(node) ||
+              hist_v2_node_restorable_invalid_terminal(node))
+        ) {
           rlang::abort(
             paste0(
               "The saved conversation position '",
@@ -364,7 +368,8 @@ HistoryOwnerV2 <- R6::R6Class(
       prompt <- if (is.null(unavailable)) {
         hist_v2_resolve_system_prompt(record)
       }
-      foreign_values <- is.null(values) && !hist_v2_node_not_sent(leaf)
+      foreign_values <- is.null(values) &&
+        !hist_v2_node_restores_as_terminal(leaf)
 
       private$phases$replaying <- TRUE
       on.exit(private$phases$replaying <- NULL, add = TRUE)
@@ -418,7 +423,8 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         private$put_record(record)
       }
-      if (hist_v2_node_not_sent(leaf) || foreign_values) {
+      # A not-sent or invalid `ok` terminal is display-only for app state.
+      if (hist_v2_node_restores_as_terminal(leaf) || foreign_values) {
         return(invisible())
       }
       operation <- new.env(parent = emptyenv())

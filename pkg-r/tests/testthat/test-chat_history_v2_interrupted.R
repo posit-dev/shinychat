@@ -1,6 +1,7 @@
 # Interrupted sources: a record whose active leaf is neither a valid
-# checkpoint nor a not-sent position (a Stop, a crash, a producer still
-# running elsewhere, an errored capture) is shown through an in-memory view at
+# checkpoint, a not-sent position nor a finished `ok` exchange whose capture
+# failed (a Stop, a crash, a producer still running elsewhere, an errored
+# provider response whose capture failed) is shown through an in-memory view at
 # its coherent ancestor, and no path of this session writes it back. Every
 # scenario starts from a record a real producer session wrote to a real
 # FileConversationStore and asserts on the parsed file.
@@ -503,66 +504,78 @@ test_that("An interrupted record with no checkpoint restores an empty view", {
 # its valid parent. Mirrors Python's
 # test_stored_invalid_leaf_restores_selectable_and_retries_from_parent.
 for (shape in c("invalid", "invalid_first")) {
-  test_that(paste0("A stored ok + invalid leaf reloads selectable and retries (", shape, ")"), {
-    fx <- ri_fixture()
-    seen <- ri_notifications()
-    id <- ri_write(fx, shape)
-    leaf <- if (shape == "invalid") "n_0002" else "n_0001"
-    parent <- if (shape == "invalid") "n_0001" else NULL
-    index <- if (shape == "invalid") 2L else 0L
-    stored <- ri_parsed(fx, id)
-    expect_identical(stored@active_leaf, leaf)
-    expect_identical(stored@nodes[[leaf]]@checkpoint, "invalid")
-    expect_identical(stored@nodes[[leaf]]@status, "ok")
-    root <- hist_v2_root_id(stored)
-    expect_identical(stored@nodes[[root]]@checkpoint, "valid")
-    denied <- stored@nodes[[leaf]]
+  test_that(
+    paste0(
+      "A stored ok + invalid leaf reloads selectable and retries (",
+      shape,
+      ")"
+    ),
+    {
+      fx <- ri_fixture()
+      seen <- ri_notifications()
+      id <- ri_write(fx, shape)
+      leaf <- if (shape == "invalid") "n_0002" else "n_0001"
+      parent <- if (shape == "invalid") "n_0001" else NULL
+      index <- if (shape == "invalid") 2L else 0L
+      stored <- ri_parsed(fx, id)
+      expect_identical(stored@active_leaf, leaf)
+      expect_identical(stored@nodes[[leaf]]@checkpoint, "invalid")
+      expect_identical(stored@nodes[[leaf]]@status, "ok")
+      root <- hist_v2_root_id(stored)
+      expect_identical(stored@nodes[[root]]@checkpoint, "valid")
+      denied <- stored@nodes[[leaf]]
 
-    ri_session(fx, {
-      spy$messages <- list()
-      ri_restore(owner, session, id)
-      expect_identical(owner$record@active_leaf, leaf)
-      expect_false(ri_private(owner)$isolated)
-      expect_null(ri_private(owner)$restriction)
-      displayed <- if (shape == "invalid") {
-        c("X", "echo: X", "B", "echo: B")
-      } else {
-        c("B", "echo: B")
-      }
-      expect_identical(ri_displayed(spy), displayed)
-      # Restoring the invalid leaf never runs `on_restore`.
-      session$flushReact()
-      expect_identical(fx$restore_calls, 0L)
-      update <- ri_last(spy, "history_update")
-      expect_true(update$active_read_only)
-      expect_null(update$active_read_only_reason)
-      expect_true(update$active_can_resubmit)
-      row <- ri_last(spy, "update_exchange_metadata")$data[[as.character(index)]]
-      expect_true(row$follow_up_denied)
-      expect_true(row$retryable)
-      expect_true(row$parent_editable)
+      ri_session(fx, {
+        spy$messages <- list()
+        ri_restore(owner, session, id)
+        expect_identical(owner$record@active_leaf, leaf)
+        expect_false(ri_private(owner)$isolated)
+        expect_null(ri_private(owner)$restriction)
+        displayed <- if (shape == "invalid") {
+          c("X", "echo: X", "B", "echo: B")
+        } else {
+          c("B", "echo: B")
+        }
+        expect_identical(ri_displayed(spy), displayed)
+        # Restoring the invalid leaf never runs `on_restore`.
+        session$flushReact()
+        expect_identical(fx$restore_calls, 0L)
+        update <- ri_last(spy, "history_update")
+        expect_true(update$active_read_only)
+        expect_null(update$active_read_only_reason)
+        expect_true(update$active_can_resubmit)
+        row <- ri_last(spy, "update_exchange_metadata")$data[[as.character(
+          index
+        )]]
+        expect_true(row$follow_up_denied)
+        expect_true(row$retryable)
+        expect_true(row$parent_editable)
 
-      # Ordinary typed follow-up from the restored leaf is refused.
-      expect_error(owner$on_user_input("follow up"), "Cannot continue")
-      expect_identical(fx$provider, 0L)
+        # Ordinary typed follow-up from the restored leaf is refused.
+        expect_error(owner$on_user_input("follow up"), "Cannot continue")
+        expect_identical(fx$provider, 0L)
 
-      ri_resubmit(session, "retry-fresh", index = index)
-      wait_for(session, function() {
-        !identical(owner$record@active_leaf, leaf) &&
-          identical(owner$record@nodes[[owner$record@active_leaf]]@status, "ok")
+        ri_resubmit(session, "retry-fresh", index = index)
+        wait_for(session, function() {
+          !identical(owner$record@active_leaf, leaf) &&
+            identical(
+              owner$record@nodes[[owner$record@active_leaf]]@status,
+              "ok"
+            )
+        })
+        expect_identical(fx$provider, 1L)
+        attempt <- owner$record@nodes[[owner$record@active_leaf]]
+        expect_identical(attempt@parent_id, parent %||% root)
+        expect_identical(attempt@checkpoint, "valid")
+        expect_identical(owner$record@nodes[[leaf]], denied)
+        expect_false(ri_last(spy, "history_update")$active_read_only)
       })
-      expect_identical(fx$provider, 1L)
-      attempt <- owner$record@nodes[[owner$record@active_leaf]]
-      expect_identical(attempt@parent_id, parent %||% root)
-      expect_identical(attempt@checkpoint, "valid")
-      expect_identical(owner$record@nodes[[leaf]], denied)
-      expect_false(ri_last(spy, "history_update")$active_read_only)
-    })
-    # The source now holds both siblings; the denied branch is kept.
-    stored <- ri_parsed(fx, id)
-    expect_identical(stored@nodes[[leaf]], denied)
-    expect_false(identical(stored@active_leaf, leaf))
-  })
+      # The source now holds both siblings; the denied branch is kept.
+      stored <- ri_parsed(fx, id)
+      expect_identical(stored@nodes[[leaf]], denied)
+      expect_false(identical(stored@active_leaf, leaf))
+    }
+  )
 }
 
 test_that("A bookmark pointer may select a stored ok + invalid leaf", {
