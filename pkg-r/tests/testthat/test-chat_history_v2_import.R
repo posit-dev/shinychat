@@ -798,10 +798,10 @@ test_that("An imported v1 record is an ordinary resolved record", {
   before <- b2_bytes(fx$cdir)
 
   # through public registration the owner is correlated, so the boot
-  # restore and the delete each send a navigation update that lists the
-  # partition, and the schema-3 fixture is skipped with the designed
-  # warning each time (an incompatible conversation never hides the
-  # others). A read error does not prevent deleting the incompatible record.
+  # restore sends a navigation update that lists the partition, and the
+  # schema-3 fixture is skipped with the designed warning (an incompatible
+  # conversation never hides the others). A read error does not prevent
+  # deleting the incompatible record.
   expect_warning(
     with_hist_v2_chat(deterministic_chat(), fx$store, restore_id = fx$id, {
       owner <- resolve_history_owner(session, "chat")
@@ -815,13 +815,11 @@ test_that("An imported v1 record is an ordinary resolved record", {
       expect_setequal(list.files(fx$cdir), "record.json")
 
       # Deletable like any resolved record: its directory is removed. The
-      # reset's navigation update lists the partition again, so the
-      # schema-3 fixture warns once more (muffled by its own expectation;
-      # the outer one covers the boot restore's list).
-      expect_warning(
-        owner$delete(fx$id),
-        "Skipping unreadable conversation c_future"
-      )
+      # upgrade write kept the warm partition cache (only the written
+      # conversation's metadata is replaced), so the reset's navigation
+      # update lists from the cache and does not rescan, and so does not
+      # re-warn about the schema-3 fixture the boot restore's list skipped.
+      expect_no_warning(owner$delete(fx$id))
       expect_false(dir.exists(fx$cdir))
       expect_null(owner$record)
       expect_null(fx$store$get(partition, fx$id))
