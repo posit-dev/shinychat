@@ -13,6 +13,7 @@ from typing import Any, AsyncIterable, Awaitable, Callable, cast
 from unittest.mock import MagicMock
 
 import pytest
+from _session_api_contract import FakeSessionReactiveApi
 from htmltools import HTML, HTMLDependency, TagList, tags
 from shiny import Session, reactive
 from shiny.module import ResolvedId
@@ -40,7 +41,7 @@ from shinychat._utils_types import MISSING
 # ----------------------------------------------------------------------
 
 
-class _MockSession:
+class _MockSession(FakeSessionReactiveApi):
     ns: ResolvedId = ResolvedId("")
     app: object = None
     id: str = "mock-session"
@@ -384,8 +385,11 @@ async def test_builtin_client_preserves_cooperative_cancellation_outcome(
     finished = asyncio.Event()
     outcomes: list[str] = []
     with session_context(session):
-        chat = Chat("cooperative_cancel", client=cast(Any, client), history=False)
+        chat = Chat(
+            "cooperative_cancel", client=cast(Any, client), history=False
+        )
         try:
+
             async def on_finished(
                 _stream_id: str, status: str, _error: str | None
             ) -> None:
@@ -399,7 +403,9 @@ async def test_builtin_client_preserves_cooperative_cancellation_outcome(
             await reactive.flush()
             await asyncio.wait_for(client.started.wait(), timeout=1)
             if cancel_requested:
-                cast(Any, session.input[ResolvedId("cooperative_cancel_cancel")])._set(1)
+                cast(
+                    Any, session.input[ResolvedId("cooperative_cancel_cancel")]
+                )._set(1)
                 await reactive.flush()
             client.release.set()
             await asyncio.wait_for(finished.wait(), timeout=1)
@@ -407,9 +413,13 @@ async def test_builtin_client_preserves_cooperative_cancellation_outcome(
 
             assert outcomes == ["cancelled" if cancel_requested else "ok"]
             response = chat._transcript.read()[-1]
-            assert response.status == ("cancelled" if cancel_requested else None)
+            assert response.status == (
+                "cancelled" if cancel_requested else None
+            )
             assert response.message.content == (
-                "partial response" if cancel_requested else "partial response completed"
+                "partial response"
+                if cancel_requested
+                else "partial response completed"
             )
 
             # A following submission must not inherit the cancellation flag.
@@ -420,7 +430,10 @@ async def test_builtin_client_preserves_cooperative_cancellation_outcome(
             await reactive.flush()
             await asyncio.wait_for(finished.wait(), timeout=1)
             assert outcomes[-1] == "ok"
-            assert chat._transcript.read()[-1].message.content == "partial response completed"
+            assert (
+                chat._transcript.read()[-1].message.content
+                == "partial response completed"
+            )
         finally:
             client.release.set()
             chat.destroy()
@@ -435,10 +448,14 @@ def test_echoed_slash_command_capture_error_removes_loading_message():
         chat = Chat("echoed_slash_capture_error", history=False)
 
         async def _capture_error(
-            message: ChatMessage, *, dispatch_user_submit: bool = True
+            message: ChatMessage,
+            *,
+            dispatch_user_submit: bool = True,
+            on_commit: Any = None,
         ) -> None:
             del message
             del dispatch_user_submit
+            del on_commit
             raise RuntimeError("capture failed")
 
         async def _capture_action(
@@ -449,7 +466,7 @@ def test_echoed_slash_command_capture_error_removes_loading_message():
         async def _capture_exception(error: BaseException) -> None:
             errors.append(error)
 
-        chat._record_accepted_user_input_with_capture = _capture_error
+        chat._record_accepted_user_input_with_capture = _capture_error  # type: ignore[method-assign]
         chat._raise_exception = _capture_exception  # type: ignore[method-assign]
         chat._send_action = _capture_action  # type: ignore[method-assign]
 
@@ -864,9 +881,7 @@ def test_v2_terminal_metadata_uses_registered_response_settlement_callback(
         def root_scope(self) -> "_HistorySession":
             return self
 
-        async def send_custom_message(
-            self, type: str, message: Any
-        ) -> None:
+        async def send_custom_message(self, type: str, message: Any) -> None:
             self.sent.append(message["action"])
 
     class _HistoryAdapter:
@@ -2888,6 +2903,62 @@ def test_restore_bookmark_message_warning_omits_the_offending_value():
         run_async(_exercise)
 
 
+def test_restore_bookmark_message_discards_unknown_fields():
+    with session_context(test_session):
+        chat = Chat(id="chat_restore_unknown_fields")
+        sent: list[dict[str, Any]] = []
+
+        async def _capture(action: Any, deps: Any = None) -> None:
+            sent.append(action)
+
+        chat._send_action = _capture  # type: ignore[method-assign]
+
+        message = {
+            "role": "assistant",
+            "client_key": 1,
+            "segments": [
+                {
+                    "content": "hi",
+                    "content_type": "markdown",
+                    "client_key": 2,
+                },
+                {
+                    "type": "web_search_results",
+                    "version": 1,
+                    "sources": [{"url": "https://x.test", "client_key": 3}],
+                    "client_key": 4,
+                },
+            ],
+            "attachments": [
+                {
+                    "mime": "text/plain",
+                    "name": "a.txt",
+                    "size": 1,
+                    "data_url": "data:text/plain;base64,YQ==",
+                    "client_key": 5,
+                }
+            ],
+        }
+
+        async def _exercise() -> None:
+            await chat._restore_bookmark_message(message)
+
+        run_async(_exercise)
+
+    (entry,) = chat._transcript.read()
+    stored = entry.message
+    dumped = stored.model_dump(mode="json")
+    assert "client_key" not in str(dumped)
+    assert "client_key" not in str(sent)
+    block = stored.segments[1]
+    assert isinstance(block, dict)
+    assert block == {
+        "type": "web_search_results",
+        "version": 1,
+        "sources": [{"url": "https://x.test"}],
+    }
+
+
 def test_user_input_reads_latest_stored():
     from shiny import reactive
     from shinychat._chat import UserInput
@@ -3058,23 +3129,17 @@ def test_message_stream_context_rejects_complete_appends():
 
 
 async def _run_stream_test(sent: list[Any], n: int, body: Any) -> None:
-    # Shiny's global reactive lock binds to the first event loop that
-    # contends for it; each run_async() is a fresh loop, so start with a
-    # fresh lock (same approach as the upstream #418 test helper).
-    from shiny.reactive._core import _reactive_environment as renv
-
-    renv._lock = None
+    # Let the extended-task worker that `body()` starts send its n actions, then
+    # wait for the reactive environment to go idle so the loop this test runs on
+    # doesn't close with work still in flight. Shiny 1.9 runs each effect (and
+    # extended task) in its own task and tracks them itself (py-shiny#2508), so no
+    # global reactive lock is involved.
     await body()
-    # Wait for n actions and for any ExtendedTask done-callback to release
-    # the lock, so this loop doesn't exit while still holding it.
     for _ in range(100):
-        if len(sent) >= n and not renv.lock.locked():
+        if len(sent) >= n:
             break
         await asyncio.sleep(0.01)
-    # Leave the lock unbound: this loop is about to die, and a lock bound
-    # to a dead loop breaks ExtendedTask done-callbacks in later tests
-    # (Python < 3.14 binds locks to their first contending loop).
-    renv._lock = None
+    await reactive.flush()
 
 
 def test_nested_stream_context_inside_append_message_stream_works():
@@ -3109,9 +3174,7 @@ def test_nested_stream_context_inside_append_message_stream_works():
         action["type"] for action in sent if action["type"] != "history_update"
     ]
     assert types[0] == "chunk_start" and types[-1] == "chunk_end"
-    contents = [
-        entry.message.content for entry in chat._transcript.read()
-    ]
+    contents = [entry.message.content for entry in chat._transcript.read()]
     assert len(contents) == 1 and "inner" in contents[0]
 
 
@@ -4205,7 +4268,7 @@ def test_thinking_stream_stores_segment_not_tags():
         async def _exercise() -> None:
             await chat.append_message_stream(gen())
 
-        run_async(_exercise)
+        run_async(lambda: _run_stream_test(sent, 5, _exercise))
 
         # The thinking chunk must travel as bare content paired with
         # content_type="thinking" -- not wrapped in literal <thinking> tags.
@@ -4784,7 +4847,7 @@ def test_no_module_level_init_message_queue():
     assert not hasattr(chat_module, "_QUEUED_INIT_MESSAGES_SESSION")
 
 
-class _BookmarkStubSession:
+class _BookmarkStubSession(FakeSessionReactiveApi):
     """Session stub with just enough bookmark machinery for
     `enable_bookmarking`: captures the registered on_bookmark/on_restore
     callbacks so tests can invoke them directly."""

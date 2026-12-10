@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import re
+import sys
 from typing import Any, cast
 
 import pytest
@@ -904,3 +905,69 @@ def test_page_chat_omits_document_title_for_non_string_title() -> None:
 
     assert "<title>" not in html
     assert html.count("Display title") == 1
+
+
+@pytest.fixture
+def current_default_theme(monkeypatch):
+    from shinychat import _page_chat_theme as mod
+
+    with open(mod._DEFAULT_CSS_PATH, encoding="utf-8") as f:
+        match = mod._FINGERPRINT_RE.match(f.readline())
+    assert match is not None
+    monkeypatch.setattr(
+        mod, "_shiny_preset_fingerprint", lambda: match.group(1)
+    )
+    mod._use_precompiled_default.cache_clear()
+    yield
+    mod._use_precompiled_default.cache_clear()
+
+
+def test_default_page_chat_theme_uses_precompiled_css(
+    monkeypatch, current_default_theme
+) -> None:
+    monkeypatch.setitem(sys.modules, "sass", None)
+
+    theme = page_chat_theme()
+    css = theme.to_css()
+
+    assert "--shiny-chat-page-header-height: 3.25rem" in css
+    assert ".shiny-chat-page-home .shiny-chat-drawer-header{background:" in css
+    (dep,) = theme._html_dependencies()
+    assert dep.name == "shiny-theme-shinychat-page"
+
+
+def test_customized_page_chat_theme_is_not_precompiled(
+    current_default_theme,
+) -> None:
+    assert not page_chat_theme(preset="flatly")._can_use_precompiled()
+    assert not page_chat_theme(primary="#123456")._can_use_precompiled()
+
+    theme = page_chat_theme()
+    assert theme._can_use_precompiled()
+    theme.add_defaults(primary="#123456")
+    assert not theme._can_use_precompiled()
+    assert "--bs-primary: #123456" in theme.to_css()
+
+    theme = page_chat_theme()
+    theme.preset = "flatly"
+    assert not theme._can_use_precompiled()
+
+
+def test_default_page_chat_theme_falls_back_when_shiny_theme_changes(
+    monkeypatch,
+) -> None:
+    from shinychat import _page_chat_theme as mod
+
+    monkeypatch.setattr(mod, "_shiny_preset_fingerprint", lambda: "changed")
+    mod._use_precompiled_default.cache_clear()
+    try:
+        theme = page_chat_theme()
+        assert not theme._can_use_precompiled()
+        assert "--shiny-chat-page-header-height: 3.25rem" in theme.to_css()
+
+        monkeypatch.setitem(sys.modules, "sass", None)
+        mod._use_precompiled_default.cache_clear()
+        with pytest.warns(UserWarning, match="libsass"):
+            assert page_chat_theme()._can_use_precompiled()
+    finally:
+        mod._use_precompiled_default.cache_clear()

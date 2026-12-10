@@ -29,6 +29,203 @@ const imageAttachment = (src: string, mime = "image/png") => ({
   size: 0,
 })
 
+describe("ChatMessage parent checkpoint validity", () => {
+  it.each(["pending", "ok", "error", "cancelled"] as const)(
+    "disables Edit with a tooltip for an invalid parent regardless of %s outcome",
+    async (status) => {
+      const exchange = { status, retryable: false, parent_editable: false }
+      const onStartEdit = vi.fn()
+      render(
+        <ChatMessage
+          index={0}
+          message={userMessage({ exchange })}
+          onEdit={vi.fn()}
+          onStartEdit={onStartEdit}
+        />,
+      )
+      const edit = screen.getByRole("button", { name: "Edit message" })
+      expect(edit.getAttribute("aria-disabled")).toBe("true")
+      expect(screen.queryByRole("tooltip")).toBeNull()
+
+      fireEvent.focus(edit)
+      const tooltip = await screen.findByRole("tooltip")
+      expect(tooltip.textContent).toBe("This message can't be edited.")
+      expect(edit.getAttribute("aria-describedby")).toBe(tooltip.id)
+
+      fireEvent.click(edit)
+      expect(onStartEdit).not.toHaveBeenCalled()
+    },
+  )
+
+  it("does not offer Edit for an invalid parent when busy or read-only", () => {
+    const exchange = {
+      status: "ok" as const,
+      retryable: false,
+      parent_editable: false,
+    }
+    const { rerender } = render(
+      <ChatMessage
+        index={0}
+        message={userMessage({ exchange })}
+        onEdit={vi.fn()}
+        disabled
+      />,
+    )
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
+    rerender(
+      <ChatMessage
+        index={0}
+        message={userMessage({ exchange })}
+        onEdit={vi.fn()}
+        readOnly
+      />,
+    )
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
+  })
+
+  it("keeps the response error visible beside the disabled Edit", () => {
+    const exchange = {
+      status: "error" as const,
+      retryable: false,
+      parent_editable: false,
+      error_message: "The response could not be completed.",
+    }
+    render(
+      <ChatMessage
+        index={0}
+        message={userMessage({ exchange })}
+        onEdit={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    )
+    expect(screen.getByText(exchange.error_message)).toBeTruthy()
+    expect(
+      screen
+        .getByRole("button", { name: "Edit message" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true")
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull()
+  })
+
+  it("keeps a successful non-retryable exchange editable", () => {
+    const onStartEdit = vi.fn()
+    const exchange = {
+      status: "ok" as const,
+      retryable: false,
+      parent_editable: true,
+    }
+    render(
+      <ChatMessage
+        index={0}
+        message={userMessage({ exchange })}
+        onEdit={vi.fn()}
+        onStartEdit={onStartEdit}
+        onRetry={vi.fn()}
+      />,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Edit message" }))
+    expect(onStartEdit).toHaveBeenCalledWith("m1")
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull()
+  })
+
+  it("updates Edit availability without losing sibling navigation", () => {
+    const onNavigate = vi.fn()
+    const props = {
+      index: 0,
+      onEdit: vi.fn(),
+      onNavigate,
+    }
+    const message = userMessage({ siblings: { index: 1, total: 2 } })
+    const { rerender } = render(<ChatMessage {...props} message={message} />)
+    // Legacy metadata producers (including R's pre-port history) omit the field.
+    expect(screen.getByRole("button", { name: "Edit message" })).toBeTruthy()
+    const exchange = {
+      status: "ok" as const,
+      retryable: false,
+      parent_editable: false,
+    }
+    rerender(<ChatMessage {...props} message={{ ...message, exchange }} />)
+    expect(
+      screen
+        .getByRole("button", { name: "Edit message" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true")
+    fireEvent.click(screen.getByRole("button", { name: "Previous version" }))
+    expect(onNavigate).toHaveBeenCalledWith(0, "prev")
+    rerender(
+      <ChatMessage
+        {...props}
+        message={{
+          ...message,
+          exchange: { ...exchange, parent_editable: true },
+        }}
+      />,
+    )
+    expect(
+      screen
+        .getByRole("button", { name: "Edit message" })
+        .getAttribute("aria-disabled"),
+    ).toBeNull()
+  })
+
+  it("retains a held edit when its parent becomes invalid, then shows the error after closing", () => {
+    const onEdit = vi.fn(() => "retained" as const)
+    const message = userMessage({
+      exchange: { status: "ok", retryable: false, parent_editable: true },
+    })
+    const { rerender } = render(
+      <ChatMessage index={0} message={message} onEdit={onEdit} isEditing />,
+    )
+    const editor = screen.getByRole("textbox", { name: "Chat message" })
+    fireEvent.change(editor, { target: { value: "draft" } })
+    fireEvent.keyDown(editor, { key: "Enter" })
+    expect(onEdit).toHaveBeenCalledWith(0, "draft", [])
+
+    const invalidMessage = {
+      ...message,
+      exchange: {
+        status: "error" as const,
+        retryable: false,
+        parent_editable: false,
+        error_message: "The response could not be completed.",
+      },
+    }
+    rerender(
+      <ChatMessage
+        index={0}
+        message={invalidMessage}
+        onEdit={onEdit}
+        isEditing
+        editLocked
+      />,
+    )
+    expect(editor).toHaveValue("draft")
+    expect(editor).toHaveAttribute("readonly")
+    expect(screen.queryByText(invalidMessage.exchange.error_message)).toBeNull()
+    expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull()
+
+    rerender(<ChatMessage index={0} message={invalidMessage} onEdit={onEdit} />)
+    expect(screen.queryByRole("textbox", { name: "Chat message" })).toBeNull()
+    expect(screen.getByText(invalidMessage.exchange.error_message)).toBeTruthy()
+    expect(
+      screen
+        .getByRole("button", { name: "Edit message" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true")
+  })
+
+  it("preserves Edit for exchange metadata from an older server", () => {
+    render(
+      <ChatMessage
+        index={0}
+        message={userMessage({ exchange: { status: "ok", retryable: false } })}
+        onEdit={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole("button", { name: "Edit message" })).toBeTruthy()
+  })
+})
+
 describe("ChatMessage attachments", () => {
   it("renders an <img> for each attached image", () => {
     render(
@@ -368,7 +565,7 @@ describe("ChatMessage attachments", () => {
       <ChatToolContext.Provider
         value={{
           supersededRequests: new Set(["req-1"]),
-          requestDefinitionIcons: new Map(),
+          requestDefinitions: new Map(),
         }}
       >
         <ChatMessage index={0} message={message} />
@@ -424,7 +621,7 @@ describe("ChatMessage attachments", () => {
       <ChatToolContext.Provider
         value={{
           supersededRequests: new Set(["req-1"]),
-          requestDefinitionIcons: new Map(),
+          requestDefinitions: new Map(),
         }}
       >
         <ChatMessage index={0} message={message} />
@@ -433,6 +630,179 @@ describe("ChatMessage attachments", () => {
     expect(container.textContent).toContain("email")
     expect(container.textContent).not.toContain("search")
     expect(container.textContent).not.toContain("×2")
+  })
+
+  it("keeps the definition title as a settled multi-call group's header", () => {
+    // Two requests carry the tool's definition title; their results carry
+    // per-call display titles. Once the results supersede the requests, the
+    // header must stay "Checking weather" and both children keep their result
+    // titles -- instead of the header adopting the first result title and the
+    // duplicate first child degrading to the bare tool name (issue #456).
+    const message: ChatMessageData = {
+      ...userMessage({ content: "", blocks: [] }),
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_loop",
+          content: "",
+          contentType: "markdown",
+          grouping: "tool",
+          groups: [
+            {
+              key: "tool:get_weather",
+              toolName: "get_weather",
+              title: "Checking weather",
+              titleSettled: false,
+              count: 4,
+              segments: [
+                {
+                  toolName: "get_weather",
+                  title: "Checking weather",
+                  count: 4,
+                  settled: false,
+                },
+              ],
+              calls: [
+                {
+                  requestId: "call_1",
+                  localId: "call_1",
+                  toolName: "get_weather",
+                  status: "running",
+                  definitionTitle: "Checking weather",
+                  arguments: '{"city":"Duluth"}',
+                },
+                {
+                  requestId: "call_2",
+                  localId: "call_2",
+                  toolName: "get_weather",
+                  status: "running",
+                  definitionTitle: "Checking weather",
+                  arguments: '{"city":"Tokyo"}',
+                },
+                {
+                  requestId: "call_1",
+                  localId: "call_1",
+                  toolName: "get_weather",
+                  status: "success",
+                  title: "Checked weather in Duluth",
+                  value: "72F and sunny in Duluth",
+                  valueType: "text",
+                },
+                {
+                  requestId: "call_2",
+                  localId: "call_2",
+                  toolName: "get_weather",
+                  status: "success",
+                  title: "Checked weather in Tokyo",
+                  value: "72F and sunny in Tokyo",
+                  valueType: "text",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { container } = render(
+      <ChatToolContext.Provider
+        value={{
+          supersededRequests: new Set(["call_1", "call_2"]),
+          requestDefinitions: new Map([
+            ["call_1", { title: "Checking weather" }],
+            ["call_2", { title: "Checking weather" }],
+          ]),
+        }}
+      >
+        <ChatMessage index={0} message={message} />
+      </ChatToolContext.Provider>,
+    )
+    expect(container.textContent).toContain("Checking weather")
+    expect(container.textContent).toContain("×2")
+    expect(container.textContent).toContain("Checked weather in Duluth")
+    expect(container.textContent).toContain("Checked weather in Tokyo")
+    expect(container.textContent).not.toContain("get_weather")
+  })
+
+  it("keeps differing result titles out of a settled multi-call group's header", () => {
+    // No definition title: the requests carry nothing to inherit. The header
+    // must not adopt the first settled call's result title (which would also
+    // suppress that call's row label as a duplicate); with no title every
+    // call shares, the header falls back to the tool name and each row keeps
+    // its own result title.
+    const message: ChatMessageData = {
+      ...userMessage({ content: "", blocks: [] }),
+      role: "assistant",
+      blocks: [
+        {
+          type: "tool_loop",
+          content: "",
+          contentType: "markdown",
+          grouping: "tool",
+          groups: [
+            {
+              key: "tool:get_weather",
+              toolName: "get_weather",
+              titleSettled: false,
+              count: 4,
+              segments: [{ toolName: "get_weather", count: 4, settled: false }],
+              calls: [
+                {
+                  requestId: "call_1",
+                  localId: "call_1",
+                  toolName: "get_weather",
+                  status: "running",
+                  arguments: '{"city":"Duluth"}',
+                },
+                {
+                  requestId: "call_2",
+                  localId: "call_2",
+                  toolName: "get_weather",
+                  status: "running",
+                  arguments: '{"city":"Tokyo"}',
+                },
+                {
+                  requestId: "call_1",
+                  localId: "call_1",
+                  toolName: "get_weather",
+                  status: "success",
+                  title: "Got weather for Duluth",
+                  value: "72F and sunny in Duluth",
+                  valueType: "text",
+                },
+                {
+                  requestId: "call_2",
+                  localId: "call_2",
+                  toolName: "get_weather",
+                  status: "success",
+                  title: "Got weather for Tokyo",
+                  value: "72F and sunny in Tokyo",
+                  valueType: "text",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const { container } = render(
+      <ChatToolContext.Provider
+        value={{
+          supersededRequests: new Set(["call_1", "call_2"]),
+          requestDefinitions: new Map(),
+        }}
+      >
+        <ChatMessage index={0} message={message} />
+      </ChatToolContext.Provider>,
+    )
+    const header = container.querySelector(".shiny-chat-tool-group__titlewrap")
+    expect(header?.textContent).toContain("Used ")
+    expect(header?.textContent).toContain("get_weather")
+    expect(header?.textContent).toContain("×2")
+    expect(header?.textContent).not.toContain("Got weather for Duluth")
+    const labels = [
+      ...container.querySelectorAll(".shiny-chat-tool-call-row__label"),
+    ].map((el) => el.textContent)
+    expect(labels).toEqual(["Got weather for Duluth", "Got weather for Tokyo"])
   })
 
   it('removes the icon entirely when the assistant icon is "" (icon_assistant=False)', () => {
@@ -763,6 +1133,50 @@ describe("ChatMessage retry", () => {
 
       expect(screen.getByText(errorMessage)).toBeTruthy()
       expect(screen.getByRole("button", { name: "Retry message" })).toBeTruthy()
+    },
+  )
+
+  it.each([false, true])(
+    "shows preparation failure below the bubble, including read-only=%s",
+    (readOnly) => {
+      const onRetry = vi.fn()
+      const { container } = render(
+        <ChatMessage
+          index={2}
+          message={userMessage({
+            siblings: { index: 1, total: 2 },
+            exchange: {
+              status: "error",
+              retryable: true,
+              preparation_failed: true,
+              error_message: "Message not sent.",
+            },
+          })}
+          readOnly={readOnly}
+          onRetry={onRetry}
+        />,
+      )
+
+      const bubble = container.querySelector(".shiny-chat-user-message")!
+      const notice = screen.getByText("This message was not sent.")
+      expect(notice).toHaveClass("shiny-chat-message-not-sent")
+      expect(bubble.nextElementSibling).toBe(notice)
+      expect(bubble).not.toContainElement(notice)
+      expect(screen.queryByText("Message not sent.")).toBeNull()
+      expect(
+        container.querySelector(".shiny-chat-message-footer-error"),
+      ).toBeNull()
+      expect(
+        screen.getByRole("button", { name: "Previous version" }),
+      ).toBeEnabled()
+      if (readOnly) {
+        expect(
+          screen.queryByRole("button", { name: "Retry message" }),
+        ).toBeNull()
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Retry message" }))
+        expect(onRetry).toHaveBeenCalledWith(2)
+      }
     },
   )
 
@@ -1727,6 +2141,27 @@ describe("ChatMessage readOnly", () => {
     expect(next).toBeEnabled()
     fireEvent.click(next)
     expect(onNavigate).toHaveBeenCalledWith(0, "next")
+  })
+
+  it("does not reopen an unsent read-only edit during an unrelated transition", () => {
+    const props = {
+      index: 0,
+      message: userMessage({ siblings: { index: 0, total: 2 } }),
+      onEdit: vi.fn(),
+      onNavigate: vi.fn(),
+      isEditing: true,
+    }
+    const { rerender } = render(<ChatMessage {...props} />)
+    fireEvent.change(screen.getByRole("textbox", { name: "Chat message" }), {
+      target: { value: "unsent draft" },
+    })
+    rerender(<ChatMessage {...props} readOnly />)
+    expect(screen.queryByRole("textbox", { name: "Chat message" })).toBeNull()
+
+    rerender(<ChatMessage {...props} readOnly editLocked />)
+    expect(screen.queryByRole("textbox", { name: "Chat message" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Save and resend" })).toBeNull()
+    expect(props.onEdit).not.toHaveBeenCalled()
   })
 
   it("hides an in-progress editor when the conversation becomes read-only", () => {

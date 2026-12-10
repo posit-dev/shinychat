@@ -2,13 +2,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import {
   chatReducer,
   contentFromBlocks,
+  inheritRequestDefinition,
   initialState,
+  requestDefinitions,
   structuredBlockToLoop,
   supersededRequestIds,
   type ChatState,
   type ChatMessageData,
   type GreetingData,
   type ChatDrawerState,
+  type ToolCallItem,
   type ToolLoopBlock,
   type ToolGrouping,
 } from "../../src/chat/state"
@@ -94,6 +97,63 @@ describe("chatReducer", () => {
     })
     expect(siblings.messages[0]?.siblings).toEqual({ index: 1, total: 2 })
   })
+
+  it("settles a not-sent edit without removing its staged row or attachment", () => {
+    const attachments = [
+      {
+        mime: "text/plain",
+        data_url: "data:text/plain;base64,eA==",
+        name: "notes.txt",
+        size: 1,
+      },
+    ]
+    const pending = chatReducer(initialState, {
+      type: "INPUT_SENT",
+      id: "server-node",
+      content: "replacement",
+      role: "user",
+      attachments,
+    })
+    const settled = chatReducer(pending, {
+      type: "update_exchange_metadata",
+      data: {
+        0: {
+          status: "error",
+          retryable: true,
+          preparation_failed: true,
+          error_message: "Message not sent.",
+        },
+      },
+    })
+    expect(settled.messages).toHaveLength(1)
+    expect(settled.messages[0]).toMatchObject({
+      id: "server-node",
+      content: "replacement",
+      attachments,
+    })
+    expect(settled.inputDisabled).toBe(false)
+  })
+
+  it.each([false, true])(
+    "projects parent_editable=%s onto the user row",
+    (parent_editable) => {
+      const state = chatReducer(initialState, {
+        type: "INPUT_SENT",
+        content: "hi",
+        role: "user",
+        awaitResponse: false,
+      })
+      const projected = chatReducer(state, {
+        type: "update_exchange_metadata",
+        data: { 0: { status: "ok", retryable: false, parent_editable } },
+      })
+      expect(projected.messages[0]?.exchange).toEqual({
+        status: "ok",
+        retryable: false,
+        parent_editable,
+      })
+    },
+  )
 
   it("a successful retry fully replaces stale error exchange metadata", () => {
     let state = chatReducer(initialState, {
@@ -2118,6 +2178,150 @@ describe("supersededRequestIds", () => {
   })
 })
 
+describe("requestDefinitions", () => {
+  const titledRequest = (
+    id: string,
+    title: string,
+    icon?: string,
+  ): ToolRequestBlock => ({
+    type: "tool_request",
+    version: 1,
+    request_id: id,
+    tool_name: "get_weather",
+    arguments: "{}",
+    title,
+    icon,
+  })
+  const result = (id: string, title: string): ToolResultBlock => ({
+    type: "tool_result",
+    version: 1,
+    request_id: id,
+    tool_name: "get_weather",
+    status: "success",
+    value: "ok",
+    value_type: "text",
+    title,
+  })
+
+  function routed(
+    blocks: Array<ToolRequestBlock | ToolResultBlock>,
+    overrides: Partial<ChatMessageData> = {},
+  ): ChatMessageData {
+    const loops = blocks
+      .map((b) => structuredBlockToLoop(b, "tool"))
+      .filter((l): l is ToolLoopBlock => l !== null)
+    return {
+      id: "m",
+      role: "assistant",
+      content: "",
+      streaming: false,
+      ...overrides,
+      blocks: loops,
+    }
+  }
+
+  it("collects a running request's definition identity keyed by request id", () => {
+    const definitions = requestDefinitions(
+      [
+        routed([
+          titledRequest("req-1", "Checking weather", '<svg class="w"></svg>'),
+        ]),
+      ],
+      null,
+    )
+    expect(definitions.get("req-1")).toEqual({
+      title: "Checking weather",
+      icon: '<svg class="w"></svg>',
+    })
+  })
+
+  it("collects across messages and from the streaming message", () => {
+    const definitions = requestDefinitions(
+      [routed([titledRequest("req-1", "Checking weather")])],
+      routed([titledRequest("req-2", "Checking weather")], {
+        id: "s",
+        streaming: true,
+      }),
+    )
+    expect(definitions.get("req-1")?.title).toBe("Checking weather")
+    expect(definitions.get("req-2")?.title).toBe("Checking weather")
+  })
+
+  it("ignores result titles, which are dynamic, not definition identity", () => {
+    const definitions = requestDefinitions(
+      [routed([result("req-1", "Checked weather in Duluth")])],
+      null,
+    )
+    expect(definitions.size).toBe(0)
+  })
+
+  it("ignores requests in user messages", () => {
+    const definitions = requestDefinitions(
+      [
+        routed([titledRequest("req-1", "Checking weather")], {
+          id: "u",
+          role: "user",
+        }),
+      ],
+      null,
+    )
+    expect(definitions.size).toBe(0)
+  })
+})
+
+describe("inheritRequestDefinition", () => {
+  const settled = (partial: Partial<ToolCallItem> = {}): ToolCallItem => ({
+    requestId: "req-1",
+    localId: "req-1",
+    toolName: "get_weather",
+    status: "success",
+    title: "Checked weather in Duluth",
+    ...partial,
+  })
+  const definitions = new Map([
+    ["req-1", { title: "Checking weather", icon: '<svg class="w"></svg>' }],
+  ])
+
+  it("copies the request's definition title and icon onto its settled result call", () => {
+    const call = inheritRequestDefinition(settled(), definitions)
+    expect(call.definitionTitle).toBe("Checking weather")
+    expect(call.definitionIcon).toBe('<svg class="w"></svg>')
+    expect(call.icon).toBe('<svg class="w"></svg>')
+  })
+
+  it("leaves the result's own dynamic title intact", () => {
+    const call = inheritRequestDefinition(settled(), definitions)
+    expect(call.title).toBe("Checked weather in Duluth")
+  })
+
+  it("keeps an explicit definition title on the result call", () => {
+    const call = inheritRequestDefinition(
+      settled({ definitionTitle: "Explicit" }),
+      definitions,
+    )
+    expect(call.definitionTitle).toBe("Explicit")
+  })
+
+  it("keeps an explicit result icon over the definition icon", () => {
+    const call = inheritRequestDefinition(
+      settled({ icon: '<svg class="result"></svg>' }),
+      definitions,
+    )
+    expect(call.icon).toBe('<svg class="result"></svg>')
+    expect(call.definitionIcon).toBe('<svg class="w"></svg>')
+  })
+
+  it("returns a running call untouched", () => {
+    const running = settled({ status: "running" })
+    expect(inheritRequestDefinition(running, definitions)).toBe(running)
+  })
+
+  it("returns the call untouched when no request definition is indexed", () => {
+    const call = settled({ requestId: "req-unknown" })
+    expect(inheritRequestDefinition(call, definitions)).toBe(call)
+  })
+})
+
 describe("toolGrouping state wiring (Phase 1)", () => {
   const result = (id: string, name: string): ToolResultBlock => ({
     type: "tool_result",
@@ -2284,5 +2488,93 @@ describe("html_deps retention", () => {
     s = chatReducer(s, { type: "chunk_end" })
     const last = s.messages[s.messages.length - 1]!
     expect(last.htmlDeps).toEqual([dep])
+  })
+})
+
+describe("pending input acceptance", () => {
+  const send = (state: ChatState, id: string, awaitAcceptance?: boolean) =>
+    chatReducer(state, {
+      type: "INPUT_SENT",
+      id,
+      content: "hi",
+      role: "user",
+      awaitAcceptance,
+    })
+
+  it("appends immediately when acceptance is not awaited", () => {
+    const state = send(initialState, "A")
+    expect(state.pendingInput).toBeNull()
+    expect(state.messages.map((m) => m.id)).toContain("A")
+    expect(state.inputDisabled).toBe(true)
+  })
+
+  it("holds the submission out of the message list until accepted", () => {
+    const state = send(initialState, "A", true)
+    expect(state.messages).toEqual([])
+    expect(state.pendingInput).toMatchObject({ id: "A", content: "hi" })
+    expect(state.inputDisabled).toBe(true)
+  })
+
+  it("appends the user row and loading placeholder on a matching acknowledgement", () => {
+    const pending = send(initialState, "A", true)
+    const accepted = chatReducer(pending, { type: "input_received", id: "A" })
+    expect(accepted.pendingInput).toBeNull()
+    expect(accepted.messages.map((m) => m.role)).toEqual(["user", "assistant"])
+    expect(accepted.messages[0]).toMatchObject({ id: "A", content: "hi" })
+    expect(accepted.messages[1]?.isPlaceholder).toBe(true)
+    expect(accepted.inputDisabled).toBe(true)
+  })
+
+  it("keeps awaitResponse=false submissions placeholder-free and enabled", () => {
+    const pending = chatReducer(initialState, {
+      type: "INPUT_SENT",
+      id: "A",
+      content: "/cmd",
+      role: "user",
+      awaitResponse: false,
+      awaitAcceptance: true,
+    })
+    expect(pending.inputDisabled).toBe(false)
+    const accepted = chatReducer(pending, { type: "input_received", id: "A" })
+    expect(accepted.messages.map((m) => m.id)).toEqual(["A"])
+    expect(accepted.inputDisabled).toBe(false)
+  })
+
+  it("ignores an acknowledgement or rejection for a different input", () => {
+    const pending = send(initialState, "A", true)
+    expect(chatReducer(pending, { type: "input_received", id: "B" })).toBe(
+      pending,
+    )
+    expect(chatReducer(pending, { type: "input_rejected", id: "B" })).toBe(
+      pending,
+    )
+  })
+
+  it("discards the held submission on rejection without ever adding a row", () => {
+    const pending = send(initialState, "A", true)
+    const rejected = chatReducer(pending, { type: "input_rejected", id: "A" })
+    expect(rejected.pendingInput).toBeNull()
+    expect(rejected.messages).toEqual([])
+    expect(rejected.inputDisabled).toBe(false)
+  })
+
+  it("clears on remove_loading, including while a stream is open", () => {
+    const pending = send(initialState, "A", true)
+    expect(chatReducer(pending, { type: "remove_loading" })).toMatchObject({
+      pendingInput: null,
+      inputDisabled: false,
+    })
+    const streaming = {
+      ...pending,
+      streamingMessage: makeAssistantMsg({ id: "s", streaming: true }),
+    }
+    expect(
+      chatReducer(streaming, { type: "remove_loading" }).pendingInput,
+    ).toBeNull()
+  })
+
+  it("clears on clear", () => {
+    const pending = send(initialState, "A", true)
+    expect(chatReducer(pending, { type: "clear" }).pendingInput).toBeNull()
   })
 })

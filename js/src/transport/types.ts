@@ -233,6 +233,25 @@ export type ChatAction =
       attachment_mode?: "append" | "set"
     }
   | { type: "remove_loading" }
+  | {
+      /**
+       * The server finished admitting the submission with this client message
+       * ID without rejecting it. The browser then shows the held submission
+       * in the message list, clears the composer content it retained, and
+       * releases the lock taken by `INPUT_SENT` with `awaitAcceptance`.
+       */
+      type: "input_received"
+      id: string
+    }
+  | {
+      /**
+       * The server rejected the submission with this client message ID
+       * (it was not sent). The browser discards the held submission and
+       * unlocks the composer, which still holds the text and attachments.
+       */
+      type: "input_rejected"
+      id: string
+    }
   | { type: "remove_message"; id: string }
   | { type: "update_cancel"; enable_cancel: boolean }
   | { type: "update_upload"; enable_upload: boolean }
@@ -273,6 +292,8 @@ export type ChatAction =
        */
       active_read_only?: boolean
       active_read_only_reason?: ReadOnlyReason
+      /** Explicit recovery is available from a known terminal incomplete node. */
+      active_can_resubmit?: boolean
       transition_protocol?: string
     }
   | {
@@ -295,6 +316,9 @@ export type ChatAction =
         {
           status: "pending" | "ok" | "error" | "cancelled"
           retryable: boolean
+          /** Parent checkpoint validity; absent on older servers. */
+          parent_editable?: boolean
+          preparation_failed?: boolean
           error_message?: string
         }
       >
@@ -305,8 +329,11 @@ export type ChatAction =
       index: number
       content: string
       attachments: AttachmentPayload[]
+      /** Identity of the replacement already staged by the server. */
+      exchange_id: string
     }
   | { type: "history_transition_complete"; requestId: string }
+  | { type: "history_transition_rejected"; requestId: string; reason: string }
 
 export type ShinyChatEnvelope = {
   id: string

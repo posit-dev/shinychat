@@ -13,7 +13,7 @@ from typing import (
 )
 
 from htmltools import HTML, HTMLDependency, Tag, TagChild, TagList
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, with_config
 
 if TYPE_CHECKING:
     from shiny.session import Session
@@ -23,14 +23,17 @@ from ._html_islands import (
     IslandBlockPart,
     derive_island_parts,
 )
+from ._persisted_model import PersistedModel
 from ._typing_extensions import NotRequired, TypedDict, TypeGuard
 from ._utils_types import DEPRECATED, DEPRECATED_TYPE, MISSING, MISSING_TYPE
 
 Role = Literal["assistant", "user", "system"]
-# Why a restored conversation is view-only: its saved model context is
-# unavailable, an app restore failed, or its checkpoint is unfinished/invalid.
+# Why a restored conversation is view-only: its model context is unavailable,
+# an app restore failed, or its checkpoint is unfinished/invalid.
 ReadOnlyReason = Literal[
-    "model_unavailable", "app_restore_failed", "interrupted"
+    "model_unavailable",
+    "app_restore_failed",
+    "interrupted",
 ]
 
 SerializedDep = dict[str, object]
@@ -47,6 +50,7 @@ class StringSegment(TypedDict):
     content_type: ContentType
 
 
+@with_config(ConfigDict(extra="allow"))
 class ToolRequestBlock(TypedDict):
     """A tool call request from the server.
 
@@ -65,6 +69,7 @@ class ToolRequestBlock(TypedDict):
     grouping: NotRequired[Literal["none", "tool", "all"]]
 
 
+@with_config(ConfigDict(extra="allow"))
 class ToolResultBlock(TypedDict):
     """The result of a completed tool call.
 
@@ -95,6 +100,7 @@ class ToolResultBlock(TypedDict):
     footer: NotRequired[str]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WebSearchSource(TypedDict):
     """One source in a ``web_search_results`` block.
 
@@ -107,6 +113,7 @@ class WebSearchSource(TypedDict):
     domain: NotRequired[str]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WebSearchBlock(TypedDict):
     """A web search query.
 
@@ -121,6 +128,7 @@ class WebSearchBlock(TypedDict):
     id: NotRequired[str]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WebSearchResultsBlock(TypedDict):
     """Results for a preceding ``web_search`` block."""
 
@@ -131,6 +139,7 @@ class WebSearchResultsBlock(TypedDict):
     search_id: NotRequired[str]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WebSearchCitationsBlock(TypedDict):
     """Citations for the most recent ``web_search`` block.
 
@@ -144,6 +153,7 @@ class WebSearchCitationsBlock(TypedDict):
     sources: list[WebSearchSource]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WebFetchBlock(TypedDict):
     """A fetched URL from a web search session."""
 
@@ -153,6 +163,7 @@ class WebFetchBlock(TypedDict):
     status: NotRequired[Literal["success", "error"]]
 
 
+@with_config(ConfigDict(extra="allow"))
 class HtmlBlock(TypedDict):
     """Trusted HTML rendered through the RawHTML sink.
 
@@ -232,6 +243,7 @@ StructuredBlock = Union[
     WebFetchBlock,
     HtmlBlock,
 ]
+
 
 # Structured blocks the markdown-stream wire supports: `html_block` and
 # the web_* family. Tool blocks are out of scope for streams.
@@ -314,6 +326,30 @@ class UpdateInputAction(TypedDict):
 
 class RemoveMessageAction(TypedDict):
     type: Literal["remove_message"]
+    id: str
+
+
+class InputReceivedAction(TypedDict):
+    """The server finished admitting a browser submission without rejecting it.
+
+    Sent for a submission carrying a ``client_message_id``. Until it (or
+    ``input_rejected``) arrives, a history-enabled browser keeps the submitted
+    text in its composer, locked, and does not show the message in the chat.
+    This acknowledgement moves it into the chat and clears the composer.
+    """
+
+    type: Literal["input_received"]
+    id: str
+
+
+class InputRejectedAction(TypedDict):
+    """The server rejected a browser submission before accepting it.
+
+    The browser discards the held submission and unlocks its composer, which
+    still holds the text and attachments.
+    """
+
+    type: Literal["input_rejected"]
     id: str
 
 
@@ -409,6 +445,11 @@ class HistoryUpdateAction(TypedDict):
     # Explanation only, emitted solely alongside ``active_read_only``. It
     # never gates ordering; absent reasons are treated as the model case.
     active_read_only_reason: NotRequired[ReadOnlyReason]
+    # True only when the selected position is a known terminal incomplete
+    # submission whose valid parent can still be restored by an explicit
+    # Retry/Edit: no source isolation, no live producer, and no unrelated
+    # model-unavailable restriction. Absent/false means not permitted.
+    active_can_resubmit: NotRequired[bool]
 
 
 class HistoryNavigateAction(TypedDict):
@@ -423,12 +464,20 @@ class HistoryTransitionCompleteAction(TypedDict):
     requestId: str
 
 
+class HistoryTransitionRejectedAction(TypedDict):
+    type: Literal["history_transition_rejected"]
+    requestId: str
+    reason: str
+
+
 class HistoryEditProjectionAction(TypedDict):
     type: Literal["history_edit_projection"]
     requestId: str
     index: int
     content: str
     attachments: list[dict[str, Any]]
+    # The server has staged this submission under the projected row identity.
+    exchange_id: str
 
 
 class UpdateSiblingsAction(TypedDict):
@@ -439,7 +488,13 @@ class UpdateSiblingsAction(TypedDict):
 class ExchangeMetadata(TypedDict):
     status: Literal["pending", "ok", "error", "cancelled"]
     retryable: bool
+    # Parent checkpoint validity, independent of outcome or Retry eligibility.
+    parent_editable: bool
     error_message: NotRequired[str]
+    # True when this exchange failed before acceptance ("message not sent")
+    # rather than in the provider: the row offers Retry/Edit while ordinary
+    # continuation stays blocked by the read-only state.
+    preparation_failed: NotRequired[bool]
 
 
 class UpdateExchangeMetadataAction(TypedDict):
@@ -455,6 +510,8 @@ ChatAction = Union[
     BlockInsertAction,
     ClearAction,
     UpdateInputAction,
+    InputReceivedAction,
+    InputRejectedAction,
     RemoveLoadingAction,
     RemoveMessageAction,
     UpdateCancelAction,
@@ -472,6 +529,7 @@ ChatAction = Union[
     HistoryUpdateAction,
     HistoryNavigateAction,
     HistoryTransitionCompleteAction,
+    HistoryTransitionRejectedAction,
     HistoryEditProjectionAction,
     UpdateSiblingsAction,
     UpdateExchangeMetadataAction,
@@ -825,7 +883,7 @@ class ContentSegment(_SegmentBase):
     html_deps: list[HTMLDependency] | None = None
 
 
-class StoredSegment(_SegmentBase):
+class StoredSegment(_SegmentBase, PersistedModel):
     html_deps: list[SerializedDep] | None = None
 
 
@@ -855,7 +913,7 @@ def ensure_string_segment(
         segments.insert(0, StoredSegment(content="", content_type=content_type))
 
 
-class StoredMessage(BaseModel):
+class StoredMessage(PersistedModel):
     role: Role
     # Interleaved in content order, mirroring ChatMessage.segments and the
     # wire format: StoredSegment entries for strings, StructuredBlock dicts

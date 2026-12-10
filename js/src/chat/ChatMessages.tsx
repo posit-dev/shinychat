@@ -12,13 +12,16 @@ export interface ChatMessagesProps {
     index: number,
     content: string,
     attachments: AttachmentPayload[],
-  ) => void
+  ) => boolean | "retained" | void
+  editLocked?: boolean
+  isEditLocked?: () => boolean
   onNavigate?: (index: number, direction: "prev" | "next") => void
   onRetry?: (index: number) => void
   siblingNavigationPending?: boolean
   disabled?: boolean
   /** Read-only conversation: hide edit/retry; sibling navigation stays usable. */
   readOnly?: boolean
+  canResubmit?: boolean
   inputId: string
   submitKey?: SubmitKey
   uploadAccept?: string[]
@@ -31,11 +34,14 @@ export const ChatMessages = memo(function ChatMessages({
   messages,
   iconAssistant,
   onEdit,
+  editLocked,
+  isEditLocked,
   onNavigate,
   onRetry,
   siblingNavigationPending,
   disabled,
   readOnly,
+  canResubmit = false,
   inputId,
   submitKey,
   uploadAccept,
@@ -63,11 +69,15 @@ export const ChatMessages = memo(function ChatMessages({
             index={i}
             iconAssistant={iconAssistant}
             onEdit={onEdit}
+            editLocked={editLocked}
+            isEditLocked={isEditLocked}
             onNavigate={onNavigate}
             onRetry={onRetry}
             siblingNavigationPending={siblingNavigationPending}
             disabled={disabled}
-            readOnly={readOnly}
+            readOnly={
+              readOnly && !(canResubmit && msg.exchange?.preparation_failed)
+            }
             inputId={inputId}
             submitKey={submitKey}
             uploadAccept={uploadAccept}

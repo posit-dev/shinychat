@@ -13,9 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### New features
 
+* `Chat.history.title()` is a new reactive read of the active conversation's title. It is `None` until the conversation is first saved, then follows user renames, automatic retitling, restores, and conversation switches. (#471)
 * Text file attachments now use the model provider's native document support when available. (#415)
+* Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
+* With conversation history enabled, a sent message stays in the (locked) message box until the app has accepted it, and only then moves into the chat. If the app rejects the message ("Message not sent"), it never appears in the chat, and your text and attachments are still in the message box, which becomes editable again. `Chat.update_user_input()` calls that change the message box while a message waits are applied after it is accepted, or discarded if it is not. (#453)
 
 ### Changes
+
+* `libsass` is no longer a required dependency. The default `page_chat()` theme now ships as precompiled CSS, so installing shinychat no longer compiles `libsass` from source on platforms without a wheel (such as ARM Linux). Passing a different `preset` or Sass variables to `page_chat_theme()`, or building a custom `shiny.ui.Theme`, still compiles Sass at runtime and requires `libsass`; install it with `pip install "shinychat[theme]"`. (#478)
 
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
 
@@ -36,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * `Chat.clear_messages()` now raises `ValueError` when conversation history is enabled. Use `await chat.client.new_chat()` to start a new conversation instead. With `history=False` or no client, `clear_messages()` still clears the displayed messages. (#445)
 
 ### Bug fixes
+
+* A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
 
 * Expanding a running tool call's row in a tool group now shows its arguments. Previously the panel stayed empty until the call finished. (#424)
 

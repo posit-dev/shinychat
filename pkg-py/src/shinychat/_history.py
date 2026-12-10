@@ -17,6 +17,7 @@ from ._history_client import as_turns_adapter
 from ._history_controller import (
     HistoryController,
     _restore_failure_was_notified,
+    _ResubmitRejected,
 )
 from ._history_store import (
     ConversationPartition,
@@ -402,7 +403,8 @@ class ChatHistory:
     def _history_submission_admitted(self) -> bool:
         controller = self._controller
         return self._history_action_admitted() and (
-            controller is None or not controller._exchange_recorder.read_only
+            controller is None
+            or controller._exchange_recorder.continuation_allowed
         )
 
     async def _flush_pending(self) -> None:
@@ -453,6 +455,31 @@ class ChatHistory:
         if controller is None:
             return None
         return controller.conversation_id()
+
+    def title(self) -> str | None:
+        """
+        Reactive read of the active conversation's title.
+
+        Returns ``None`` when history is disabled (or hasn't started for
+        this session) or the active conversation hasn't been saved yet
+        (an empty chat or an identified-but-unsaved draft). Once the
+        conversation is first saved — which happens when the first user
+        message is admitted, before the response finishes — it is the
+        fallback title derived from that message, even with
+        ``HistoryOptions(title=None)``; it then updates when the active
+        conversation is renamed or automatically retitled, and follows
+        restores and conversation switches. It is ``None`` again after a
+        new chat or after deleting the active conversation. The title is
+        stable across client swaps (``chat.client.set()``).
+
+        Like any reactive read, this must be called inside a reactive
+        context (e.g. a ``@reactive.effect`` or ``@render.*`` function);
+        non-reactive callers must wrap it in ``shiny.reactive.isolate()``.
+        """
+        controller = self._controller
+        if controller is None:
+            return None
+        return controller.title()
 
     async def save(self) -> bool:
         """
@@ -527,13 +554,16 @@ class ChatHistory:
         a sibling or another position; and before an edit, retry, or
         regenerate starts replacement work from the retained parent. Callbacks
         receive the target values; for writable in-session changes, model
-        state has already been rewound, but ``chat.messages()`` and the
-        display still show the outgoing branch. A resubmit commits its parent
-        pointer only after callbacks succeed. Load and switch instead replay
-        the target display before callbacks run. Use it to sync auxiliary
-        UI state (active tabs, model selectors, etc.) to match the selected
-        position. Raw Shiny input values are not synced automatically;
-        call the appropriate ``ui.update_*()`` functions here.
+        state has already been rewound. Browsing still shows the outgoing
+        branch in ``chat.messages()``; edit, retry, and regenerate instead
+        show the restored parent's accepted transcript prefix (and the
+        rewound parent model context), while the attempted replacement is
+        already recorded as the selected node without being presented as
+        accepted input. Load and switch instead replay the target display
+        before callbacks run. Use it to sync auxiliary UI state (active tabs,
+        model selectors, etc.) to match the selected position. Raw Shiny
+        input values are not synced automatically; call the appropriate
+        ``ui.update_*()`` functions here.
 
         The callback receives the ``values`` dict that was captured by
         ``on_save`` at the selected position (a detached copy; mutating it
@@ -543,15 +573,24 @@ class ChatHistory:
             def _(values):
                 ui.update_navs("tabs", selected=values.get("selected_tab"))
 
+        Values are stored as ``on_save`` returned them and are never
+        migrated. Older conversations can lack keys a later deploy added, so
+        handle known differences here (for example with ``values.get(key,
+        default)``) rather than letting the callback raise: an exception
+        means the app could not be restored.
+
         Editing or retrying the first message restores the values recorded
         on the starting checkpoint: the first accepted input captured app
         state there, so callbacks normally receive those values. A failed
         starting capture preserves any previously saved root values; without
-        recorded values, callbacks receive ``{}``. An explicit save at the
-        root can replace its values. The author callback
+        recorded values, the starting position becomes invalid, so editing,
+        retrying, or regenerating the first message is refused rather than
+        restoring an empty state. An explicit save at the root can replace
+        its values. The author callback
         decides whether to supply defaults or fail; history does not
         automatically reset application state. An unhandled ordinary failure
-        retains the original branch read-only, as described below.
+        keeps the submitted message recorded and selected as a terminal
+        "message not sent" position, read-only, as described below.
 
         Starting a new chat does not fire ``on_restore``: the new chat has
         no saved target, and authors set up its state themselves.
@@ -560,16 +599,36 @@ class ChatHistory:
         exception, so later callbacks never mask it. The conversation stays
         visible but becomes read-only (the composer explains that its app
         state could not be fully restored), and the error is warned to the
-        developer. Failed edit, retry, and regenerate preparation retains
-        the original full branch rather than selecting its parent; failed
-        browsing retains the selected target. After failed resubmit
-        preparation, the live model client may still hold the parent prefix,
-        not the displayed branch; read-only blocks continuation and saved
-        state capture until a full restore or new chat. Callbacks that can recover from a known case should
-        handle it themselves. Cancellation and other fatal errors take the
-        usual full restore cleanup. Read-only conversations keep their
-        saved values; a later successful switch or restore of the
-        conversation, or starting a new chat, clears the read-only state.
+        developer. A failed edit, retry, or regenerate keeps the submitted
+        message recorded and selected as its own node: it shows a sanitized
+        "message not sent" outcome, holds an explicitly invalid checkpoint,
+        and never reverts the visible conversation to the original branch
+        (the original and its descendants are preserved as navigable
+        siblings). A selected not-sent position is display-only for app
+        state: loading it or browsing to it never calls ``on_restore``.
+        While it is selected, ``chat.messages()`` includes the unsent
+        message as displayed, although the model never received it.
+        Failed browsing retains the selected target. After failed
+        resubmit preparation, the live model client may hold the parent
+        prefix or a partially restored state rather than the displayed
+        branch. The selected not-sent position blocks continuation and
+        state capture; an explicit Retry or Edit after the underlying
+        problem is fixed restores the valid parent and creates a new
+        sibling — it never rewrites the failed node or the original.
+        Callbacks that can recover from a known case should handle it
+        themselves. Cancellation and other fatal errors take the usual
+        full restore cleanup. A later browse to a compatible checkpoint
+        clears an earlier app/model restriction only after restoring its
+        model context and app values, then validating the live model.
+        Display-only browsing, skipped app values and an invalid live model
+        do not clear that restriction. Incompatible targets
+        remain browsable without a model rewind; sending stays disabled
+        if no compatible target can safely restore both model and app
+        state. Explicit Retry/Edit of a selected not-sent leaf can recover
+        through its valid compatible parent; Retry/Edit is offered only
+        when that saved parent can be preflighted. Source-isolated, interrupted and active-producer
+        protections are never cleared by that recovery.
+        Starting a new chat resets the active view.
 
         Restores faithfully reapply the conversation's saved system prompt
         (the one captured while the conversation was live) before callbacks
@@ -768,6 +827,7 @@ class ChatHistory:
             action: Callable[[Any, str | None], Awaitable[None]],
             *,
             require_admission: bool = True,
+            reject_resubmit: bool = False,
         ) -> None:
             """The one skeleton shared by the transition input effects.
 
@@ -782,10 +842,41 @@ class ChatHistory:
             request_id = _history_transition_request_id(payload)
             try:
                 if require_admission and not self._history_action_admitted():
+                    if reject_resubmit:
+                        raise _ResubmitRejected(
+                            "unavailable", "History is not ready"
+                        )
                     return
                 if controller.partition is None:
+                    if reject_resubmit:
+                        raise _ResubmitRejected(
+                            "unavailable", "History is not initialized"
+                        )
                     return
                 await action(payload, request_id)
+            except _ResubmitRejected as e:
+                if not reject_resubmit:
+                    await notify_error(error_prefix, e)
+                else:
+                    import warnings
+
+                    from shiny import ui as shiny_ui
+
+                    warnings.warn(f"{error_prefix}: {e}", stacklevel=1)
+                    if request_id is not None:
+                        try:
+                            await chat._send_action(
+                                {
+                                    "type": "history_transition_rejected",
+                                    "requestId": request_id,
+                                    "reason": e.reason,
+                                }
+                            )
+                        except Exception:
+                            # The completion remains independent of delivery.
+                            pass
+                    with session_context(session):
+                        shiny_ui.notification_show(e.reason, type="error")
             except Exception as e:
                 await notify_error(error_prefix, e)
             finally:
@@ -986,13 +1077,19 @@ class ChatHistory:
 
         async def _apply_edit(payload: Any, request_id: str | None) -> None:
             if not isinstance(payload, dict):
-                raise TypeError("Edited message payload must be an object.")
+                raise _ResubmitRejected(
+                    "target", "Edited message payload must be an object."
+                )
             index = payload.get("index")
             content = payload.get("content")
-            if not isinstance(index, int):
-                raise TypeError("Edited message index must be an integer.")
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise _ResubmitRejected(
+                    "target", "Edited message index must be an integer."
+                )
             if not isinstance(content, str):
-                raise TypeError("Edited message content must be a string.")
+                raise _ResubmitRejected(
+                    "target", "Edited message content must be a string."
+                )
             await controller.handle_edit(
                 index,
                 content,
@@ -1007,6 +1104,7 @@ class ChatHistory:
                 ids.message_edit,
                 "Could not edit message",
                 _apply_edit,
+                reject_resubmit=True,
             )
 
         async def _apply_navigate(payload: Any, request_id: str | None) -> None:
@@ -1035,13 +1133,19 @@ class ChatHistory:
 
         async def _apply_resubmit(payload: Any, request_id: str | None) -> None:
             if not isinstance(payload, dict):
-                raise TypeError("Resubmit payload must be an object.")
+                raise _ResubmitRejected(
+                    "target", "Resubmit payload must be an object."
+                )
             index = payload.get("index")
             kind = payload.get("kind")
-            if not isinstance(index, int):
-                raise TypeError("Resubmit message index must be an integer.")
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise _ResubmitRejected(
+                    "target", "Resubmit message index must be an integer."
+                )
             if not isinstance(kind, str):
-                raise TypeError("Resubmit kind must be a string.")
+                raise _ResubmitRejected(
+                    "target", "Resubmit kind must be a string."
+                )
             await controller.handle_resubmit(index, kind, request_id=request_id)
 
         @reactive.effect
@@ -1051,6 +1155,7 @@ class ChatHistory:
                 ids.message_resubmit,
                 "Could not retry message",
                 _apply_resubmit,
+                reject_resubmit=True,
             )
 
         def _on_session_end() -> None:
