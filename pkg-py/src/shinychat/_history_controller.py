@@ -784,8 +784,8 @@ class HistoryController:
             leaf is not None
             and leaf in record.nodes
             and not record.nodes[leaf].is_checkpoint
-            # A known terminal incomplete position, or a finished `ok`
-            # exchange whose capture failed, is resolvable (browse,
+            # A known terminal incomplete position, or a finished (`ok` or
+            # `error`) exchange whose capture failed, is resolvable (browse,
             # explicit Retry), never an unfinished producer to isolate.
             and not node_is_restore_terminal(record.nodes[leaf])
         )
@@ -813,8 +813,8 @@ class HistoryController:
         assert target.active_leaf is not None
         active_node = target.nodes.get(target.active_leaf)
         if active_node is None or not node_is_restore_terminal(active_node):
-            # A known terminal incomplete leaf, or a finished `ok` leaf
-            # whose capture failed, stays selected: it is the position the
+            # A known terminal incomplete leaf, or a finished leaf whose
+            # capture failed, stays selected: it is the position the
             # person saved, browsable but never silently promoted to a
             # checkpoint ancestor.
             target.active_leaf = self._coherent_leaf(target, target.active_leaf)
@@ -908,7 +908,7 @@ class HistoryController:
             # conversation-wide object. An ordinary failure marks the
             # record view-only inside the helper; the metadata below still
             # runs so the client learns the read-only state.
-            # A not-sent position, or an invalid `ok` terminal, is
+            # A not-sent position, or a finished-but-invalid terminal, is
             # display-only for app state: it never invokes on_restore.
             if not node_is_restore_terminal(active_node):
                 self._restore_app_state(
@@ -965,9 +965,7 @@ class HistoryController:
             with _restore_step("validating the saved conversation"):
                 if node_id is not None:
                     requested_node = selected.nodes.get(node_id)
-                    if requested_node is None or not node_is_restore_terminal(
-                        requested_node
-                    ):
+                    if requested_node is None or not selectable(requested_node):
                         selected.require_checkpoint(node_id)
                     selected.set_active_leaf(node_id)
                     persist_active_pointer = target.active_leaf != node_id
