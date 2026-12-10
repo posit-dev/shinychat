@@ -631,9 +631,7 @@ async def _stored_denied_leaf(
             writer.transport.script = [_complete("first reply")]
             await writer.say("first")
         writer.transport.script = [
-            _complete("denied reply")
-            if status == "ok"
-            else _fails_midstream()
+            _complete("denied reply") if status == "ok" else _fails_midstream()
         ]
         # Only the denied exchange's own capture fails: a first exchange
         # keeps its empty root parent valid.
@@ -767,9 +765,7 @@ async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable(
 ) -> None:
     """A bookmark pointer to the denied leaf restores that position too."""
     store = InMemoryConversationStore()
-    conv_id, denied_id, _ = await _stored_denied_leaf(
-        store, "exchange", status
-    )
+    conv_id, denied_id, _ = await _stored_denied_leaf(store, "exchange", status)
 
     async with _open_harness(store) as fresh:
         partition = fresh.controller.partition
@@ -799,9 +795,7 @@ async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
     the root.
     """
     store = InMemoryConversationStore()
-    conv_id, denied_id, _ = await _stored_denied_leaf(
-        store, "exchange", status
-    )
+    conv_id, denied_id, _ = await _stored_denied_leaf(store, "exchange", status)
     async with _open_harness(store) as fresh:
         partition = fresh.controller.partition
         assert partition is not None
