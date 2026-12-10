@@ -2,7 +2,7 @@ This patch release fixes a client-side security issue and improves the chat UI.
 
 ## R CMD check results
 
-0 errors ✔ | 0 warnings ✔ | 0 notes ✔
+0 errors ✔ | 0 warnings ✔ | 1 note ✖
 
 * Checked locally on R 4.6.1 (macOS/arm64) and submitted to win-builder (R-devel).
 
