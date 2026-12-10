@@ -14,6 +14,13 @@ shiny-markdown-stream {
   }
 }
 
+// Untrusted (model-authored) content: layout + paint containment makes this
+// box the containing block and stacking context for fixed/absolute
+// descendants and clips them to it, so raw HTML can't overlay the page.
+.shiny-chat-untrusted-content {
+  contain: layout paint;
+}
+
 /*
   Styling for the code-copy button (inspired by Quarto's code-copy feature)
 */

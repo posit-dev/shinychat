@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Bug fixes
 
+* Raw HTML in plain-string message content, including model output, is now sanitized. Embedded content such as frames, scripts, and event-handler attributes is removed, and styles in message content can no longer cover or reposition parts of the chat interface. Content you author on the server is not affected: to render a string as trusted HTML, wrap it in `shiny.ui.HTML()`, or pass a tag or `TagList`. Only do this for content your app generates, never for model output.
+
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
 
 * Expanding a running tool call's row in a tool group now shows its arguments. Previously the panel stayed empty until the call finished. (#424)

@@ -12,6 +12,8 @@
 
 ## Bug fixes
 
+* Raw HTML in plain-string message content, including model output, is now sanitized. Embedded content such as frames, scripts, and event-handler attributes is removed, and styles in message content can no longer cover or reposition parts of the chat interface. Content you author on the server is not affected: to render a string as trusted HTML, wrap it in `htmltools::HTML()`, or pass a tag or `tagList()`. Only do this for content your app generates, never for model output.
+
 * Improved compatibility with S7 1.0.0: `ContentSlashCommand()` now documents its forwarded `...` correctly, and S7 load/unload/build hooks are used when available. (#429)
 
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)

@@ -132,3 +132,42 @@ describe("ToolResult", () => {
     expect(container.querySelector("pre")?.textContent).toBe("\nkeep")
   })
 })
+
+describe("ToolResult raw HTML trust", () => {
+  const payload =
+    'Page text <iframe srcdoc="<script>parent.x=1</script>"></iframe><span class="kept" style="color: red">styled</span>'
+
+  it("sanitizes auto-converted content_extra text parts", () => {
+    const value = JSON.stringify([
+      { type: "text", value: payload, value_type: "markdown" },
+      { type: "image", src: "https://example.com/shot.png" },
+    ])
+    const { container } = render(
+      <ToolResult
+        toolName="mcp_tool"
+        status="success"
+        value={value}
+        valueType="content_extra"
+        initialExpanded={true}
+      />,
+    )
+    expect(container.textContent).toContain("Page text")
+    expect(container.querySelector("iframe")).toBeNull()
+  })
+
+  it("keeps developer-authored display markdown as trusted", () => {
+    const { container } = render(
+      <ToolResult
+        toolName="my_tool"
+        status="success"
+        value={payload}
+        valueType="markdown"
+        initialExpanded={true}
+      />,
+    )
+    expect(container.querySelector("iframe")).not.toBeNull()
+    expect(container.querySelector(".kept")?.getAttribute("style")).toContain(
+      "color",
+    )
+  })
+})

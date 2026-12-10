@@ -1,5 +1,6 @@
-import { visit } from "unist-util-visit"
+import { SKIP, visit } from "unist-util-visit"
 import type { Root, Element } from "hast"
+import type { Plugin } from "unified"
 
 /**
  * URL attributes that should be sanitized, mapped to the elements they apply to.
@@ -65,3 +66,49 @@ export function sanitizeUrls(tree: Root): void {
     }
   })
 }
+
+// Elements that can run script, load a nested document, or change how the
+// whole page resolves URLs or navigates. React does not neutralize these.
+const activeTagNames = new Set([
+  "applet",
+  "base",
+  "embed",
+  "frame",
+  "frameset",
+  "iframe",
+  "link",
+  "meta",
+  "noscript",
+  "object",
+  "portal",
+  "script",
+  "style",
+  "template",
+])
+
+function isActiveProperty(name: string): boolean {
+  return /^on/i.test(name) || name.toLowerCase() === "srcdoc"
+}
+
+/**
+ * Final guard for untrusted content, run after every other rehype plugin.
+ * The sanitizer schema already removes all of this; the guard keeps a later
+ * plugin or a schema change from reintroducing it.
+ */
+export function stripActiveContent(tree: Root): void {
+  visit(tree, "element", (node: Element, index, parent) => {
+    if (activeTagNames.has(node.tagName)) {
+      if (parent && index !== undefined) {
+        parent.children.splice(index, 1)
+        return [SKIP, index] as const
+      }
+      return
+    }
+    for (const name of Object.keys(node.properties ?? {})) {
+      if (isActiveProperty(name)) delete node.properties[name]
+    }
+  })
+}
+
+export const rehypeStripActiveContent: Plugin<[], Root> = () =>
+  stripActiveContent
