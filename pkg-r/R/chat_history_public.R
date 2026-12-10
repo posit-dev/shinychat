@@ -104,8 +104,6 @@ enable_history <- function(
   id,
   client,
   options,
-  on_save = NULL,
-  on_restore = NULL,
   session = shiny::getDefaultReactiveDomain(),
   settled_hook = NULL,
   response_hooks = NULL
@@ -142,7 +140,7 @@ enable_history <- function(
   }
 
   store <- resolve_store(options$store)
-  detach_owner <- hist_v2_attach_owner(
+  hist_v2_attach_owner(
     id,
     client,
     store,
@@ -154,27 +152,4 @@ enable_history <- function(
     settled_hook = settled_hook,
     response_hooks = response_hooks
   )
-
-  owner <- resolve_history_owner(session, id)
-  if (!is.null(on_save)) {
-    owner$add_save_callback(on_save)
-  }
-  if (!is.null(on_restore)) {
-    owner$add_restore_callback(on_restore)
-  }
-
-  cancel <- function() {
-    detach_owner()
-    send_chat_action(
-      id,
-      list(
-        type = "history_update",
-        enabled = FALSE,
-        conversations = list(),
-        active_id = NULL
-      ),
-      session = session
-    )
-  }
-  invisible(cancel)
 }
