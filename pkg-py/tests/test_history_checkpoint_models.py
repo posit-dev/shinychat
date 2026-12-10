@@ -186,6 +186,15 @@ async def test_standalone_capture_failure_persists_display_as_invalid_terminal(
     assert node.input is None
     assert (node.status, node.checkpoint) == ("ok", "invalid")
     assert [m.as_stored_message().content for m in node.messages] == ["a note"]
+    if position == "root":
+        # The first write created this conversation, so it is announced.
+        updates = [
+            action
+            for action in cast(Any, writer.chat).actions
+            if action["type"] == "history_update"
+        ]
+        assert updates
+        assert updates[-1]["active_id"] == record.id
 
 
 @pytest.mark.anyio

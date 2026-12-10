@@ -808,7 +808,7 @@ class _ExchangeRecorder:
         await self.persist_record_locked()
         return True
 
-    async def _persist_invalid_terminal_locked(self, node_id: str) -> None:
+    async def _persist_invalid_terminal_locked(self, node_id: str) -> bool:
         """Best-effort write of a terminal whose model capture just failed.
 
         The display already reached the browser, so the store keeps the
@@ -816,7 +816,7 @@ class _ExchangeRecorder:
         rather than a ``pending`` shell whose messages persistence drops.
         The caller re-raises its capture error afterwards: a failure here
         only warns, so it never replaces that error, and the checkpoint
-        stays ``invalid``.
+        stays ``invalid``. Returns whether the write succeeded.
         """
         try:
             await self.persist_record_locked()
@@ -828,6 +828,8 @@ class _ExchangeRecorder:
                 f"{type(error).__name__}: {error}",
                 stacklevel=3,
             )
+            return False
+        return True
 
     def exchange_is_pending(self, exchange_id: str | None) -> bool:
         """Whether an exchange is still waiting for its real response.
@@ -1305,7 +1307,21 @@ class _ExchangeRecorder:
                         # store allows, without advancing settlement.
                         self.record.append_message(target, captured)
                         self.record.nodes[target].checkpoint = "invalid"
-                        await self._persist_invalid_terminal_locked(target)
+                        saved = await self._persist_invalid_terminal_locked(
+                            target
+                        )
+                        if saved and created:
+                            # Announce the conversation the write created,
+                            # as the success path does, without replacing
+                            # the capture error.
+                            try:
+                                await self._host.send_history_update()
+                            except Exception as error:
+                                warnings.warn(
+                                    "Could not announce the saved "
+                                    f"conversation: {error}",
+                                    stacklevel=2,
+                                )
                         raise
                 self.record.append_message(target, captured)
                 if is_assistant:
