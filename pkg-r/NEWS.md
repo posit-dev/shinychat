@@ -12,6 +12,8 @@
 
 ## Bug fixes
 
+* Improved compatibility with S7 1.0.0: `ContentSlashCommand()` now documents its forwarded `...` correctly, and S7 load/unload/build hooks are used when available. (#429)
+
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
 
 * Expanding a running tool call's row in a tool group now shows its arguments. Previously the panel stayed empty until the call finished. (#424)
