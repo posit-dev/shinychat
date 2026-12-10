@@ -547,8 +547,9 @@ test_that("restore() refuses a missing or non-position node without writing", {
       expect_identical(fx$store$puts, 0L)
       expect_identical(bk_displayed(spy), character(0))
 
-      # A node that exists but is neither a valid checkpoint nor a known
-      # not-sent position is never selectable, even mid-record.
+      # A node that exists but is neither a valid checkpoint, a known
+      # not-sent position nor a finished invalid input leaf is never
+      # selectable, even mid-record.
       record <- hist_v2_record_from_list(fx$store$get(partition, fx$id))
       record <- hist_v2_finish_exchange(
         record,
@@ -556,7 +557,7 @@ test_that("restore() refuses a missing or non-position node without writing", {
         "error",
         HIST_V2_ERROR_GENERIC
       )
-      record@nodes$n_0002@checkpoint <- "invalid"
+      record@nodes$n_0002@checkpoint <- "candidate"
       fx$store$put(partition, hist_v2_detach_record(record))
       fx$store$puts <- 0L
       expect_error(
@@ -1174,7 +1175,7 @@ test_that("A node that is not a position fails loudly at boot", {
     "error",
     HIST_V2_ERROR_GENERIC
   )
-  record@nodes$n_0002@checkpoint <- "invalid"
+  record@nodes$n_0002@checkpoint <- "candidate"
   fx$store$put(partition, hist_v2_detach_record(record))
   fx$store$puts <- 0L
 
