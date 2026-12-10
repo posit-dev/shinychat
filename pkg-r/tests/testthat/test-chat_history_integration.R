@@ -640,23 +640,18 @@ test_that("namespaced chat ids are distinct partitions", {
   expect_null(store$get(ns2, rec$id))
 })
 
-test_that("chat_enable_history uses resolved id for partition chat id", {
+test_that("chat_server() history uses resolved id for partition chat id", {
   skip_if_not_installed("ellmer")
-  # chat_enable_history() is soft-deprecated; this test is about the
-  # partition id, so keep the deprecation signal out of it.
-  withr::local_options(lifecycle_verbosity = "quiet")
 
   store <- InMemoryConversationStore$new()
   client <- deterministic_chat()
 
   shiny::testServer(
     function(input, output, session) {
-      # chat_enable_history() needs chat_server() to register the chat.
-      chat_server("mod-chat", client, history = FALSE, session = session)
-      chat_enable_history(
+      chat_server(
         "mod-chat",
         client,
-        options = history_options(
+        history = history_options(
           store = store,
           scope = "browser-1",
           title = NULL,
@@ -679,20 +674,18 @@ test_that("chat_enable_history uses resolved id for partition chat id", {
   )
 })
 
-test_that("chat_enable_history uses module namespace in partition chat id", {
+test_that("chat_server() history uses module namespace in partition chat id", {
   skip_if_not_installed("ellmer")
-  withr::local_options(lifecycle_verbosity = "quiet")
 
   store <- InMemoryConversationStore$new()
   client <- deterministic_chat()
 
   chat_mod <- function(id) {
     shiny::moduleServer(id, function(input, output, session) {
-      chat_server("chat", client, history = FALSE, session = session)
-      chat_enable_history(
+      chat_server(
         "chat",
         client,
-        options = history_options(
+        history = history_options(
           store = store,
           scope = "browser-1",
           title = NULL,
@@ -871,7 +864,6 @@ test_that("init waits for browser token when session$user is set (browser restor
 
 test_that("bookmark startup restores history state after activating conversation", {
   skip_if_not_installed("ellmer")
-  withr::local_options(lifecycle_verbosity = "quiet")
 
   old_bookmark_store <- shiny::getShinyOption("bookmarkStore", NULL)
   withr::defer(shiny::shinyOptions(bookmarkStore = old_bookmark_store))
@@ -894,27 +886,21 @@ test_that("bookmark startup restores history state after activating conversation
   chat_module <- NULL
   server <- function(input, output, session) {
     shiny::shinyOptions(bookmarkStore = "server")
-    # chat_enable_history() needs chat_server() to register the chat.
     chat_module <<- chat_server(
       "chat",
       client,
-      history = FALSE,
-      session = session
-    )
-    chat_enable_history(
-      "chat",
-      client,
-      on_restore = function(values) {
-        restored_marker <<- values$marker
-        observed_id <<- shiny::isolate(chat_module$history$conversation_id())
-      },
-      options = history_options(
+      history = history_options(
         restore_mode = "bookmark",
         store = store,
         scope = "test-user",
         title = NULL
-      )
+      ),
+      session = session
     )
+    chat_module$history$on_restore(function(values) {
+      restored_marker <<- values$marker
+      observed_id <<- shiny::isolate(chat_module$history$conversation_id())
+    })
   }
 
   shiny::testServer(server, session = session, {
@@ -927,7 +913,6 @@ test_that("bookmark startup restores history state after activating conversation
 
 test_that("bookmark startup restores history state in a module (namespaced stamp)", {
   skip_if_not_installed("ellmer")
-  withr::local_options(lifecycle_verbosity = "quiet")
 
   old_bookmark_store <- shiny::getShinyOption("bookmarkStore", NULL)
   withr::defer(shiny::shinyOptions(bookmarkStore = old_bookmark_store))
@@ -961,17 +946,7 @@ test_that("bookmark startup restores history state in a module (namespaced stamp
     chat_module <<- chat_server(
       "chat",
       client,
-      history = FALSE,
-      session = mod_session
-    )
-    chat_enable_history(
-      "chat",
-      client,
-      on_restore = function(values) {
-        restored_marker <<- values$marker
-        observed_id <<- shiny::isolate(chat_module$history$conversation_id())
-      },
-      options = history_options(
+      history = history_options(
         restore_mode = "bookmark",
         store = store,
         scope = "test-user",
@@ -979,6 +954,10 @@ test_that("bookmark startup restores history state in a module (namespaced stamp
       ),
       session = mod_session
     )
+    chat_module$history$on_restore(function(values) {
+      restored_marker <<- values$marker
+      observed_id <<- shiny::isolate(chat_module$history$conversation_id())
+    })
   }
 
   shiny::testServer(server, session = root_session, {
@@ -990,7 +969,7 @@ test_that("bookmark startup restores history state in a module (namespaced stamp
 })
 
 test_that("set_client() does not re-render the UI or double-fire on_restore (regression)", {
-  # Regression: chat_enable_history() was re-run from scratch on every
+  # Regression: history registration was re-run from scratch on every
   # set_client() swap, spinning up a fresh controller/init effect with no
   # equivalent of chat_restore()'s restore_ui = FALSE. The new init effect
   # read the unchanged browser-localStorage current_id, found the

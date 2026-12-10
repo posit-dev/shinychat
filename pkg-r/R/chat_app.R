@@ -722,8 +722,8 @@ chat_server <- function(
     }
   }
 
-  # Keep the server's response callbacks available for chat_enable_history(),
-  # which registers an owner after chat_server() returns.
+  # The response callbacks the history owner uses to start and commit
+  # responses; the owner is attached below, before chat_server() returns.
   response_hooks <- list(
     start = start_response,
     busy = function() append_stream_task$status() == "running",
@@ -751,8 +751,6 @@ chat_server <- function(
       response_hooks = response_hooks
     )
   }
-
-  set_session_chat_bookmark_info(session, chat_server_key(id), response_hooks)
 
   shiny::observeEvent(
     session$input[[paste0(id, "_user_input")]],
@@ -1024,14 +1022,9 @@ chat_server <- function(
   ) {
     client_history <- arg_match(client_history)
 
-    # Any registered history owner refuses the clear, not only a
-    # chat_server(history on) attachment: the soft-deprecated
-    # chat_server(history = FALSE) + chat_enable_history() combination
-    # registers an owner too, and clear() there would wipe the client
-    # under the owner's live record. A history-off chat with no owner
-    # clears normally.
-    owner <- resolve_history_owner(session, id)
-    if (!isFALSE(history) || !is.null(owner)) {
+    # A history-off chat has no owner (history can only be attached by
+    # chat_server() itself) and clears normally.
+    if (!isFALSE(history)) {
       cli::cli_abort(
         "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."
       )
