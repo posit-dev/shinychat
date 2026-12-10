@@ -94,6 +94,9 @@ def _text(content: Any) -> str:
 
 def _complete(text: str) -> Callable[[], Awaitable[AsyncIterator[bytes]]]:
     async def body() -> AsyncIterator[bytes]:
+        # A provider is never instant: keep the stream in flight past the
+        # first flush so a premature ``settled()`` shows up everywhere.
+        await asyncio.sleep(0.01)
         yield _sse(text)
         yield _sse("", finish=True)
         yield b"data: [DONE]\n\n"
@@ -167,6 +170,11 @@ class _Harness:
         await self.settled()
 
     async def settled(self) -> None:
+        # A submission publishes its accepted input without flushing, so the
+        # handler that starts the provider stream has not run yet. Flush
+        # first, or the wait below sees an idle chat and returns early.
+        await reactive.flush()
+
         async def wait() -> None:
             while True:
                 with reactive.isolate():
