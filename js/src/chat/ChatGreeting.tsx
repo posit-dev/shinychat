@@ -86,6 +86,7 @@ export const ChatGreeting = memo(function ChatGreeting({
                 content={block.content}
                 contentType="html"
                 role="assistant"
+                trusted
                 streaming={greeting.streaming && i === lastBlockIndex}
                 tagToComponentMap={chatTagToComponentMap}
               />
@@ -96,6 +97,7 @@ export const ChatGreeting = memo(function ChatGreeting({
               content={block.content}
               contentType={block.contentType}
               role="assistant"
+              trusted
               streaming={greeting.streaming && i === lastBlockIndex}
               tagToComponentMap={chatTagToComponentMap}
             />

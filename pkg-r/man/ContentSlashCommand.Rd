@@ -7,9 +7,9 @@
 ContentSlashCommand(..., command = character(0), user_text = "")
 }
 \arguments{
-\item{...}{Passed to the \link[ellmer:ContentText]{ellmer::ContentText} constructor. Use \code{text} to
-set the text sent to the LLM. When constructed by the chat module, \code{text}
-defaults to a descriptive string like
+\item{...}{Arguments passed on to \link[ellmer:ContentText]{ellmer::ContentText}, including \code{text},
+the text sent to the LLM. When constructed by the chat module,
+this defaults to a descriptive string like
 \code{"The user entered the /greet slash command with arguments: world"}.
 Set it in the handler to control what the LLM actually sees.}
 

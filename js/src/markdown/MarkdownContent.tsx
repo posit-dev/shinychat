@@ -10,7 +10,9 @@ import { hideTrailingPartialAsideTag } from "./hideTrailingPartialTag"
 import { useStreamIdle } from "./useStreamIdle"
 import {
   markdownProcessor,
+  untrustedMarkdownProcessor,
   htmlProcessor,
+  untrustedHtmlProcessor,
   userMarkdownProcessor,
 } from "./processors"
 import { CopyableCodeBlock } from "./components/CopyableCodeBlock"
@@ -29,6 +31,12 @@ export interface MarkdownContentProps {
   content: string
   contentType: ContentType
   role?: "user" | "assistant"
+  /**
+   * Server-authored content keeps its raw HTML as-is. Anything else (the
+   * default) is treated as model-authored and its raw HTML is sanitized.
+   * User-role markdown always escapes raw HTML, regardless of this flag.
+   */
+  trusted?: boolean
   streaming?: boolean
   tagToComponentMap?: Record<string, ComponentType<unknown>>
   prefix?: ReactNode
@@ -39,6 +47,7 @@ export function MarkdownContent({
   content,
   contentType,
   role,
+  trusted = false,
   streaming = false,
   tagToComponentMap,
   prefix,
@@ -47,10 +56,14 @@ export function MarkdownContent({
   const isText = contentType === "text"
   const isHtml = contentType === "html"
   const processor = isHtml
-    ? htmlProcessor
+    ? trusted
+      ? htmlProcessor
+      : untrustedHtmlProcessor
     : isUser
       ? userMarkdownProcessor
-      : markdownProcessor
+      : trusted
+        ? markdownProcessor
+        : untrustedMarkdownProcessor
   const resolvedTagToComponentMap = useMemo(
     () =>
       isUser
@@ -100,10 +113,15 @@ export function MarkdownContent({
       </>
     )
   }
-  if (prefix && elements) {
-    return <>{injectPrefix(elements, prefix)}</>
+  const rendered =
+    prefix && elements ? injectPrefix(elements, prefix) : elements
+  // Untrusted raw HTML may carry classes or styles that position it (e.g. a
+  // fixed, invisible full-screen overlay). The wrapper's CSS containment
+  // confines such content to this segment's box.
+  if (!trusted && !isUser) {
+    return <div className="shiny-chat-untrusted-content">{rendered}</div>
   }
-  return <>{elements}</>
+  return <>{rendered}</>
 }
 
 // Injects a React node (e.g. a CommandChip) into the first <p> of the rendered
