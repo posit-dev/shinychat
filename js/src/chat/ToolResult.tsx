@@ -42,6 +42,8 @@ function ContentExtraText({
   } else if (valueType === "text") {
     return <p>{value}</p>
   } else if (valueType === "markdown") {
+    // Text parts auto-converted from tool output (e.g. an MCP result that
+    // mixes text and images) are third-party data: keep the untrusted default.
     return (
       <MarkdownContent
         content={value}
@@ -251,6 +253,8 @@ export function ToolResultValue({
       <MarkdownContent
         content={markdownContent}
         contentType="markdown"
+        // Developer-authored display markdown is trusted, like display.html.
+        trusted={valueType === "markdown"}
         streaming={false}
       />
     )

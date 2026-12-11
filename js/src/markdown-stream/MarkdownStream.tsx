@@ -270,6 +270,8 @@ export function MarkdownStream({
             key={index}
             content={segment.text}
             contentType={contentType}
+            // content_type="html" is the author's explicit opt-in to raw HTML.
+            trusted={segment.trusted || contentType === "html"}
             streaming={streaming && index === segments.length - 1}
             tagToComponentMap={
               segment.trusted

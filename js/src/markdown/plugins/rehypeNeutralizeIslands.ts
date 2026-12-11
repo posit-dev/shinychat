@@ -66,3 +66,30 @@ function neutralizeDisguisedIslands(tree: Root): void {
 /** Restore disguised islands as visible text after parse5. */
 export const rehypeNeutralizeIslands: Plugin<[], Root> = () =>
   neutralizeDisguisedIslands
+
+// Tags whose live components are reserved for server-constructed blocks.
+// In untrusted content they must only ever appear as visible inert text.
+export const trustGatedTagNames = [
+  ...islandTags,
+  "shiny-tool-request",
+  "shiny-tool-result",
+  "shiny-web-activity",
+  "shiny-web-search",
+  "shiny-web-search-results",
+  "shiny-web-fetch",
+] as const
+const trustGatedTagSet = new Set<string>(trustGatedTagNames)
+
+/**
+ * Replace forged trust-gated elements with their markup as literal text, so
+ * the sanitizer that follows cannot silently unwrap them (their visible text
+ * is the signal that the model tried to emit a reserved element).
+ */
+export const rehypeEscapeTrustGatedTags: Plugin<[], Root> = () => (tree) => {
+  visit(tree, "element", (node: Element, index, parent) => {
+    if (!trustGatedTagSet.has(node.tagName)) return
+    if (!parent || index === undefined) return
+    parent.children.splice(index, 1, { type: "text", value: toHtml(node) })
+    return [SKIP, index] as const
+  })
+}
