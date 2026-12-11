@@ -373,8 +373,8 @@ async def test_append_only_handler_concludes_when_it_returns(
     before = harness.counters()
 
     if entry_point == "on_user_submit":
-        # Replace the control handler: only the last registered handler
-        # concludes, and both would append here.
+        # Replace the control handler, which would otherwise stream a
+        # second reply into this exchange.
         for effect in list(harness.chat._effects):
             if effect._fn.__name__ == "handle_user_input":
                 effect.destroy()
@@ -816,6 +816,67 @@ async def test_conclusion_capture_failure_settles_and_denies_follow_up(
     assert not harness.controller._exchange_recorder.continuation_allowed
     assert harness.counters()["bookmarks"] - before["bookmarks"] == 1
 
+    # The store keeps the displayed reply as the invalid terminal, not a
+    # pending shell whose messages persistence would drop (shinychat#09s6).
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.input is not None
+    assert stored_node.input.content == node.input.content  # type: ignore[union-attr]
+    assert (stored_node.status, stored_node.checkpoint) == ("ok", "invalid")
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        "reply"
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["on_user_submit", "slash"])
+async def test_conclusion_capture_error_survives_a_failed_terminal_write(
+    harness: _Harness, entry_point: str
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    adapter = harness.controller.adapter
+    original_turns_json = adapter.get_turns_json
+    original_put = harness.store.put
+    broken = False
+
+    def turns_json(*args: Any, **kwargs: Any) -> Any:
+        if broken:
+            raise ValueError("turns cannot serialize")
+        return original_turns_json(*args, **kwargs)
+
+    async def put(partition: Any, record: Any) -> None:
+        if broken:
+            raise OSError("store unavailable")
+        await original_put(partition, record)
+
+    adapter.get_turns_json = turns_json  # type: ignore[method-assign]
+    harness.store.put = put  # type: ignore[method-assign]
+
+    async def reply() -> None:
+        nonlocal broken
+        await harness.chat.append_message("reply")
+        broken = True
+
+    if entry_point == "on_user_submit":
+        harness.chat.on_user_submit(reply)
+        submit = harness.submit("capture and write fail")
+    else:
+        harness.chat.slash_command("cap", "Cap", reply)
+        submit = harness.submit_slash("cap")
+    with pytest.warns(UserWarning, match="store unavailable"):
+        await submit
+    # The app's error policy sees the capture error, not the write error.
+    assert [str(e) for e in errors] == ["turns cannot serialize"]
+    broken = False
+    await harness.settled()
+
+    node = harness.record.nodes[harness.record.active_leaf or ""]
+    assert (node.status, node.checkpoint_state) == ("ok", "invalid")
+    assert not harness.controller._exchange_recorder.continuation_allowed
+    # The failed terminal write left the durable marker pending.
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "pending"
+
 
 @pytest.mark.anyio
 async def test_earlier_handler_failure_settles_when_the_last_handler_is_silent(
@@ -886,3 +947,299 @@ async def test_handler_that_raises_before_appending_settles_as_error(
     after = harness.counters()
     assert after["response_count"] - before["response_count"] == 1
     assert after["bookmarks"] - before["bookmarks"] == 1
+
+
+# --- Per-submission handler completion (shinychat#xyg4) ---------------------
+#
+# The exchange concludes once every handler that was live and not suspended
+# when the input was published has finished, whatever order they finish in.
+# Registration order does not decide it: a suspended handler does not run,
+# set_priority() reorders runs, and async bodies finish in any order.
+#
+# A handler registered after an earlier submission runs once at
+# registration with that stale submission (`reactive.event` without
+# `ignore_init`). These tests let that run pass, with the handlers ignoring
+# any text but their own question, before suspending or reordering them.
+
+
+async def _measured_control(
+    harness: _Harness,
+) -> tuple[dict[str, int], list[str], dict[str, int]]:
+    """Clear the handlers and measure one streamed completion's side effects."""
+    _destroy_handlers(harness)
+    control = await _streamed_control(harness)
+    nodes_before = list(harness.record.nodes)
+    before = harness.counters()
+    _destroy_handlers(harness)
+    return control, nodes_before, before
+
+
+@pytest.mark.anyio
+async def test_suspended_last_handler_does_not_strand_a_complete_append(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    question = "suspended last"
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        if text == question:
+            await harness.chat.append_message("reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        if text == question:
+            await harness.chat.append_message("suspended reply")
+
+    await reactive.flush()
+    last.suspend()
+
+    await harness.submit(question)
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text=question,
+        contents=["reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "ok"
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        "reply"
+    ]
+
+
+@pytest.mark.anyio
+async def test_slow_earlier_handler_concludes_after_a_fast_silent_last(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    last_finished = asyncio.Event()
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        # Shiny runs each async effect body in its own task, so the last
+        # registered handler returns while this one is still working.
+        await asyncio.wait_for(last_finished.wait(), timeout=5)
+        await harness.chat.append_message("slow reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        last_finished.set()
+
+    await harness.submit("slow first")
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text="slow first",
+        contents=["slow reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "ok"
+    assert [m.as_stored_message().content for m in stored_node.messages] == [
+        "slow reply"
+    ]
+
+
+@pytest.mark.anyio
+async def test_set_priority_reorder_concludes_after_the_handler_that_runs_last(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    question = "reordered"
+    ran: list[str] = []
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        if text == question:
+            ran.append("first")
+            await harness.chat.append_message("reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        if text == question:
+            ran.append("last")
+
+    await reactive.flush()
+    first.set_priority(0)
+
+    await harness.submit(question)
+    await harness.settled()
+
+    assert ran == ["last", "first"]
+    _assert_one_settled_exchange(
+        harness,
+        input_text=question,
+        contents=["reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+
+
+@pytest.mark.anyio
+async def test_earlier_failure_concludes_as_error_when_the_last_is_suspended(
+    harness: _Harness,
+) -> None:
+    _destroy_handlers(harness)
+    errors = _record_errors(harness)
+    question = "fails, last suspended"
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        if text == question:
+            await harness.chat.append_message("reply before failure")
+            raise RuntimeError("first failed")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        if text == question:
+            await harness.chat.append_message("suspended reply")
+
+    await reactive.flush()
+    last.suspend()
+    nodes_before = _nodes_before(harness)
+    before = harness.counters()
+
+    await harness.submit(question)
+    await harness.settled()
+
+    assert [str(e) for e in errors] == ["first failed"]
+    exchange_id = harness.record.active_leaf or ""
+    assert exchange_id not in nodes_before
+    node = harness.record.nodes[exchange_id]
+    assert node.status == "error"
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "reply before failure"
+    ]
+    after = harness.counters()
+    assert after["response_count"] - before["response_count"] == 1
+    assert after["bookmarks"] - before["bookmarks"] == 1
+    stored_node = await _stored_leaf(harness)
+    assert stored_node.status == "error"
+
+
+@pytest.mark.anyio
+async def test_handler_destroyed_mid_run_does_not_strand_the_exchange(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    last_started = asyncio.Event()
+    cancelled: list[bool] = []
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        await harness.chat.append_message("reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        last_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    async def destroy_when_started() -> None:
+        await asyncio.wait_for(last_started.wait(), timeout=5)
+        last.destroy()
+
+    destroyer = asyncio.create_task(destroy_when_started())
+    await harness.submit("destroyed mid-run")
+    await destroyer
+    await harness.settled()
+
+    assert cancelled == [True]
+    _assert_one_settled_exchange(
+        harness,
+        input_text="destroyed mid-run",
+        contents=["reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+
+
+@pytest.mark.anyio
+async def test_handler_destroyed_before_its_run_does_not_strand_the_exchange(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    ran: list[str] = []
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        ran.append("first")
+        # Queued for this submission but not yet started.
+        last.destroy()
+        await harness.chat.append_message("reply")
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        ran.append("last")
+
+    await harness.submit("destroyed before run")
+    await harness.settled()
+
+    assert ran == ["first"]
+    _assert_one_settled_exchange(
+        harness,
+        input_text="destroyed before run",
+        contents=["reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )
+
+
+@pytest.mark.anyio
+async def test_resumed_handler_stream_settles_an_exchange_left_pending(
+    harness: _Harness,
+) -> None:
+    control, nodes_before, before = await _measured_control(harness)
+    question = "resumed later"
+
+    @harness.chat.on_user_submit
+    async def first(text: str) -> None:
+        return None
+
+    @harness.chat.on_user_submit
+    async def last(text: str) -> None:
+        if text != question:
+            return
+
+        async def reply():
+            yield "resumed reply"
+
+        await harness.chat.append_message_stream(reply())
+
+    await reactive.flush()
+    last.suspend()
+
+    await harness.submit(question)
+    await harness.settled()
+    node = harness.record.nodes[harness.record.active_leaf or ""]
+    # The only participant answered nothing, so the exchange waits.
+    assert node.status == "pending"
+
+    # The resumed handler is not a participant; its stream settles the
+    # exchange as any later reply does.
+    last.resume()
+    await reactive.flush()
+    await harness.settled()
+
+    _assert_one_settled_exchange(
+        harness,
+        input_text=question,
+        contents=["resumed reply"],
+        before=before,
+        control=control,
+        pending_nodes_before=nodes_before,
+    )

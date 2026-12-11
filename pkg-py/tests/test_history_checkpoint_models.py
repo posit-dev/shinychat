@@ -4,6 +4,7 @@ from typing import Any, cast
 
 import pytest
 from pydantic import JsonValue
+from shinychat._chat_transcript import TranscriptEntry
 from shinychat._history_client import TurnsAdapter
 from shinychat._history_recorder import _ModelCaptureError
 from shinychat._history_types import (
@@ -79,18 +80,18 @@ async def test_completed_checkpoint_retains_latest_model_only_changes(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("status", ["ok", "error", "cancelled"])
-async def test_terminal_capture_failure_does_not_publish_display_without_model(
+async def test_terminal_capture_failure_persists_display_as_invalid_terminal(
     backend: _Backend,
     status: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A displayed reply survives a failed model capture: the store keeps the
+    # truthful outcome and the reply as an `invalid` terminal, never a
+    # pending shell that drops what the user saw (shinychat#09s6).
     writer, _ = _make_controller(store=backend.store)
     transcript, exchange_id = await _open_stream(writer)
     record = writer._exchange_recorder.record
     assert record is not None
-    checkpoint = await backend.reader.get(part(), record.id)
-    assert isinstance(checkpoint, ConversationRecordV2)
-    frozen = checkpoint.model_dump_json()
     await _chunk(transcript, _assistant_message(_text("live response")))
     original = writer.adapter.get_turns_json
 
@@ -101,19 +102,129 @@ async def test_terminal_capture_failure_does_not_publish_display_without_model(
     with pytest.raises(_ModelCaptureError, match="model capture unavailable"):
         await writer._exchange_recorder.stream_finished("stream", status, None)
 
-    saved = await backend.reader.get(part(), record.id)
-    assert isinstance(saved, ConversationRecordV2)
-    assert saved.model_dump_json() == frozen
-    assert saved.nodes[exchange_id].status == "pending"
-    assert saved.nodes[exchange_id].messages == []
+    saved = await _saved(backend, record.id)
+    node = saved.nodes[exchange_id]
+    assert (node.status, node.checkpoint) == (status, "invalid")
+    assert node.input is not None
+    assert [m.as_stored_message().content for m in node.messages] == [
+        "live response"
+    ]
+    assert TURNS_STATE_KEY not in node.state
     assert writer._exchange_recorder._stream_exchanges == {}
+    assert exchange_id not in writer._exchange_recorder._admitted_turns
+    terminal = saved.model_dump_json()
     monkeypatch.setattr(writer.adapter, "get_turns_json", original)
     # Terminal delivery is not a retry queue. A duplicate notification after
     # the capture failure cannot publish a response from a stale association.
     await writer._exchange_recorder.stream_finished("stream", status, None)
-    terminal = await backend.reader.get(part(), record.id)
-    assert isinstance(terminal, ConversationRecordV2)
-    assert terminal.model_dump_json() == frozen
+    assert (await _saved(backend, record.id)).model_dump_json() == terminal
+
+
+@pytest.mark.anyio
+async def test_terminal_capture_error_survives_a_failed_terminal_write(
+    backend: _Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer, _ = _make_controller(store=backend.store)
+    transcript, exchange_id = await _open_stream(writer)
+    record = writer._exchange_recorder.record
+    assert record is not None
+    frozen = (await _saved(backend, record.id)).model_dump_json()
+    await _chunk(transcript, _assistant_message(_text("live response")))
+
+    def unavailable() -> Any:
+        raise ValueError("model capture unavailable")
+
+    monkeypatch.setattr(writer.adapter, "get_turns_json", unavailable)
+    backend.control.failures.append(OSError("store unavailable"))
+    with (
+        pytest.warns(UserWarning, match="store unavailable"),
+        pytest.raises(_ModelCaptureError, match="model capture unavailable"),
+    ):
+        await writer._exchange_recorder.stream_finished("stream", "ok", None)
+
+    # The capture error wins and the checkpoint is never promoted.
+    node = _live(writer._exchange_recorder).nodes[exchange_id]
+    assert (node.status, node.checkpoint) == ("ok", "invalid")
+    assert (await _saved(backend, record.id)).model_dump_json() == frozen
+
+
+async def _completed_exchange(writer: Any) -> None:
+    transcript, _ = await _open_stream(writer)
+    await _chunk(transcript, _assistant_message(_text("answer")))
+    await _end_stream(transcript)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("position", ["root", "child"])
+async def test_standalone_capture_failure_persists_display_as_invalid_terminal(
+    backend: _Backend,
+    position: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer, _ = _make_controller(store=backend.store)
+    recorder = writer._exchange_recorder
+    if position == "child":
+        await _completed_exchange(writer)
+
+    def unavailable() -> Any:
+        raise ValueError("model capture unavailable")
+
+    monkeypatch.setattr(writer.adapter, "get_turns_json", unavailable)
+    with pytest.raises(_ModelCaptureError, match="model capture unavailable"):
+        await recorder.message_committed(
+            None,
+            TranscriptEntry(message=_stored_message("assistant", "a note")),
+        )
+
+    record = _live(recorder)
+    leaf = record.active_leaf
+    assert leaf is not None
+    assert (leaf == record.root_id) == (position == "root")
+    saved = await _saved(backend, record.id)
+    node = saved.nodes[leaf]
+    assert node.input is None
+    assert (node.status, node.checkpoint) == ("ok", "invalid")
+    assert [m.as_stored_message().content for m in node.messages] == ["a note"]
+    if position == "root":
+        # The first write created this conversation, so it is announced.
+        updates = [
+            action
+            for action in cast(Any, writer.chat).actions
+            if action["type"] == "history_update"
+        ]
+        assert updates
+        assert updates[-1]["active_id"] == record.id
+
+
+@pytest.mark.anyio
+async def test_standalone_capture_error_survives_a_failed_terminal_write(
+    backend: _Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writer, _ = _make_controller(store=backend.store)
+    recorder = writer._exchange_recorder
+    await _completed_exchange(writer)
+    record = _live(recorder)
+    frozen = (await _saved(backend, record.id)).model_dump_json()
+
+    def unavailable() -> Any:
+        raise ValueError("model capture unavailable")
+
+    monkeypatch.setattr(writer.adapter, "get_turns_json", unavailable)
+    backend.control.failures.append(OSError("store unavailable"))
+    with (
+        pytest.warns(UserWarning, match="store unavailable"),
+        pytest.raises(_ModelCaptureError, match="model capture unavailable"),
+    ):
+        await recorder.message_committed(
+            None,
+            TranscriptEntry(message=_stored_message("assistant", "a note")),
+        )
+
+    node = record.nodes[record.active_leaf or ""]
+    assert (node.status, node.checkpoint) == ("ok", "invalid")
+    assert (await _saved(backend, record.id)).model_dump_json() == frozen
 
 
 @pytest.mark.anyio
@@ -703,7 +814,17 @@ async def test_streamed_reply_failure_keeps_live_display_and_safe_saved_checkpoi
     )
     assert transcript.read()[-1].message.content == "live"
     assert record.response_count == 0
-    assert (await _saved(backend, record.id)).model_dump_json() == before
+    if failure == "capture":
+        # The displayed reply is stored as the invalid terminal it is.
+        terminal = (await _saved(backend, record.id)).nodes[exchange_id]
+        assert (terminal.status, terminal.checkpoint) == ("ok", "invalid")
+        assert [m.as_stored_message().content for m in terminal.messages] == [
+            "live"
+        ]
+        assert TURNS_STATE_KEY not in terminal.state
+    else:
+        saved = await _saved(backend, record.id)
+        assert saved.model_dump_json() == before
     if failure == "capture":
         assert not await recorder.response_settled()
         assert not await recorder.flush_pending()

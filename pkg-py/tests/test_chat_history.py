@@ -402,6 +402,10 @@ def _history_updates(session: _LiveSession) -> list[dict[str, Any]]:
 
 
 class _CapturedHistoryEffect:
+    # Effect_ state the submission barrier reads.
+    _destroyed = False
+    _suspended = False
+
     def __init__(
         self,
         handler: Callable[[], Awaitable[None]],
@@ -925,6 +929,10 @@ async def test_v2_server_bookmark_stamps_atomic_history_pointer_only() -> None:
     session.bookmark.store = "server"
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
             pass
 
@@ -997,6 +1005,10 @@ async def test_v2_stale_server_bookmark_pointer_notifies_and_keeps_draft() -> (
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 
@@ -1078,6 +1090,10 @@ async def test_v2_initial_restore_preflight_failure_recovers(
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 
@@ -2140,6 +2156,10 @@ async def test_v2_initial_restore_cancellation_uses_transaction_recovery() -> (
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 
@@ -2254,6 +2274,10 @@ async def test_v2_bookmark_settlement_updates_url_and_deletes_replaced_state() -
     ]
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
             pass
 
@@ -2558,6 +2582,10 @@ async def test_history_transition_completion_always_matches_request(
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 
@@ -2661,6 +2689,10 @@ async def test_history_transition_legacy_payload_does_not_send_completion(
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 
@@ -3042,6 +3074,10 @@ async def test_completion_delivery_failure_does_not_mask_transition_outcome(
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
     class CapturedEffect:
+        # Effect_ state the submission barrier reads.
+        _destroyed = False
+        _suspended = False
+
         def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
             handlers[handler.__name__] = handler
 

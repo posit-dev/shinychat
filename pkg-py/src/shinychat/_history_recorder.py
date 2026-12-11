@@ -808,6 +808,29 @@ class _ExchangeRecorder:
         await self.persist_record_locked()
         return True
 
+    async def _persist_invalid_terminal_locked(self, node_id: str) -> bool:
+        """Best-effort write of a terminal whose model capture just failed.
+
+        The display already reached the browser, so the store keeps the
+        finished outcome, the retained reply and the ``invalid`` checkpoint
+        rather than a ``pending`` shell whose messages persistence drops.
+        The caller re-raises its capture error afterwards: a failure here
+        only warns, so it never replaces that error, and the checkpoint
+        stays ``invalid``. Returns whether the write succeeded.
+        """
+        try:
+            await self.persist_record_locked()
+        except Exception as error:
+            warnings.warn(
+                "Chat history could not save the invalid terminal of "
+                f"exchange {node_id!r} after its model capture failed; "
+                "the displayed reply may be missing after a reload: "
+                f"{type(error).__name__}: {error}",
+                stacklevel=3,
+            )
+            return False
+        return True
+
     def exchange_is_pending(self, exchange_id: str | None) -> bool:
         """Whether an exchange is still waiting for its real response.
 
@@ -845,7 +868,9 @@ class _ExchangeRecorder:
         A capture failure still finishes the exchange (``ok``, or ``error``
         for a failed handler) and marks its checkpoint ``invalid`` before
         re-raising, so the outcome stays truthful and the caller can publish
-        the denial through the usual response settlement.
+        the denial through the usual response settlement. An ordinary
+        capture error also persists that terminal with its retained
+        display, best-effort, before it propagates.
         """
         async with self.lock:
             if (
@@ -873,7 +898,14 @@ class _ExchangeRecorder:
                 await self.capture_state_locked(
                     exchange_id, "node_close", model_only=True
                 )
+            except Exception:
+                self.record.finish_exchange(exchange_id, status, error)
+                node.checkpoint = "invalid"
+                self._admitted_turns.pop(exchange_id, None)
+                await self._persist_invalid_terminal_locked(exchange_id)
+                raise
             except BaseException:
+                # Cancellation: finish in memory only, adding no store work.
                 self.record.finish_exchange(exchange_id, status, error)
                 node.checkpoint = "invalid"
                 raise
@@ -1271,10 +1303,25 @@ class _ExchangeRecorder:
                         )
                     except Exception:
                         # The transcript has already committed this display.
-                        # Retain it locally without publishing an unmatched
-                        # terminal checkpoint or advancing settlement.
+                        # Keep it as an invalid terminal, durably when the
+                        # store allows, without advancing settlement.
                         self.record.append_message(target, captured)
                         self.record.nodes[target].checkpoint = "invalid"
+                        saved = await self._persist_invalid_terminal_locked(
+                            target
+                        )
+                        if saved and created:
+                            # Announce the conversation the write created,
+                            # as the success path does, without replacing
+                            # the capture error.
+                            try:
+                                await self._host.send_history_update()
+                            except Exception as error:
+                                warnings.warn(
+                                    "Could not announce the saved "
+                                    f"conversation: {error}",
+                                    stacklevel=2,
+                                )
                         raise
                 self.record.append_message(target, captured)
                 if is_assistant:
@@ -1373,7 +1420,17 @@ class _ExchangeRecorder:
                             await self.capture_state_locked(
                                 exchange_id, "stream_finish", model_only=True
                             )
+                except Exception:
+                    # The reply was displayed: keep it as an invalid
+                    # terminal, durably when the store allows.
+                    self.record.finish_exchange(exchange_id, status, error)
+                    node.checkpoint = "invalid"
+                    self._admitted_turns.pop(exchange_id, None)
+                    await self._persist_invalid_terminal_locked(exchange_id)
+                    raise
                 except BaseException:
+                    # Cancellation: finish in memory only, adding no store
+                    # work.
                     self.record.finish_exchange(exchange_id, status, error)
                     node.checkpoint = "invalid"
                     raise
