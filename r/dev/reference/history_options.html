@@ -10,7 +10,7 @@
 
     <a class="navbar-brand me-2" href="../index.html">shinychat</a>
 
-    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.0.9000</small>
+    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.1.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -49,7 +49,7 @@
 <div class="row">
   <main id="main" class="col-md-9"><div class="page-header">
       <img src="../logo.svg" class="logo" alt=""><h1>Configure chat history options</h1>
-      <small class="dont-index">Source: <a href="https://github.com/posit-dev/shinychat/blob/main/R/chat_history.R" class="external-link"><code>R/chat_history.R</code></a></small>
+      <small class="dont-index">Source: <a href="https://github.com/posit-dev/shinychat/blob/main/R/chat_history_public.R" class="external-link"><code>R/chat_history_public.R</code></a></small>
       <div class="d-none name"><code>history_options.Rd</code></div>
     </div>
 
@@ -82,8 +82,9 @@ specific conversations; no server bookmarking configuration is required.
 <code>"bookmark"</code> participates in Shiny server bookmarking: after every LLM
 response a fresh server bookmark is minted and the address bar updates to
 <code>?_state_id_=...</code>. Requires <code>bookmarkStore = "server"</code> in the Shiny app
-options. On in-session conversation switches, navigates to the target
-conversation's bookmark URL if one exists.
+options. Switching conversations happens in place: the chat updates and
+the address bar follows to that conversation's bookmark URL, without
+reloading the page.
 <code>"none"</code> disables automatic restore entirely.</p></dd>
 
 
@@ -98,7 +99,9 @@ to silence it.</p></dd>
 <dt id="arg-scope">scope<a class="anchor" aria-label="anchor" href="#arg-scope"></a></dt>
 <dd><p>Storage namespace for conversations. A string, a
 <code>function(session)</code> returning a string, or <code>NULL</code> (default: uses
-<code>session$user</code> if authenticated, otherwise a per-browser token).
+<code>session$user</code> if authenticated, otherwise a per-browser token). With a
+per-browser token, history actions and messages wait until the browser
+has sent its token.
 Pass a shared string to allow multiple users to share history — for
 example <code>session$groups[[1]]</code> to scope by group, or a constant like
 <code>"global"</code> to share across all users.</p></dd>
@@ -107,7 +110,9 @@ example <code>session$groups[[1]]</code> to scope by group, or a constant like
 <dt id="arg-title">title<a class="anchor" aria-label="anchor" href="#arg-title"></a></dt>
 <dd><p>Title generation strategy. <code>"auto"</code> (default) for LLM-generated
 titles, a <code>function(recorded_turns)</code> for custom titles, or <code>NULL</code> to skip
-LLM titling (the conversation keeps its initial timestamp-based name).</p></dd>
+LLM titling (the conversation keeps its fallback title: the first user
+message capped at 50 characters, ending in <code>"..."</code> when truncated, or
+<code>"New chat"</code> when there is none).</p></dd>
 
 
 <dt id="arg-max-store-mb">max_store_mb<a class="anchor" aria-label="anchor" href="#arg-max-store-mb"></a></dt>
@@ -118,7 +123,8 @@ Defaults to <code>100</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>A configuration object for use with <code><a href="chat_enable_history.html">chat_enable_history()</a></code>.</p>
+    <p>A configuration object for the <code>history</code> argument of
+<code><a href="chat_app.html">chat_server()</a></code>.</p>
     </div>
 
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

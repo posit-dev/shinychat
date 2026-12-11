@@ -41,7 +41,8 @@ library(shinychat)
 ui <- page_chat(
   "Assistant",
   id = "chat",
-  greeting = "**Hello!** How can I help you today?"
+  greeting = "**Hello!** How can I help you today?",
+  history = FALSE
 )
 
 server <- function(input, output, session) {

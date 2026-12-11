@@ -67,7 +67,7 @@
 ## Chat history
 
 - [`chat_enable_history()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_enable_history.md)
-  : Enable conversation history for a chat
+  : Enable conversation history for a chat (defunct)
 - [`history_options()`](https://posit-dev.github.io/shinychat/r/dev/reference/history_options.md)
   : Configure chat history options
 - [`ConversationStore`](https://posit-dev.github.io/shinychat/r/dev/reference/ConversationStore.md)

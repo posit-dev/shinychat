@@ -88,7 +88,18 @@ chat_server(
   Conversation history configuration. `TRUE` (default) enables history
   with default settings; `FALSE` disables it; pass a
   [`history_options()`](https://posit-dev.github.io/shinychat/r/dev/reference/history_options.md)
-  object to customise storage, identity, titling, or hooks.
+  object to customise storage, identity, titling, or restore behaviour.
+
+  With history on, messages and history actions (switching, renaming,
+  deleting, new chat) wait until the stored conversation has loaded, so
+  the message box stays locked briefly at page start. By default,
+  conversations are scoped to `session$user` when the session is
+  authenticated and otherwise to a per-browser token. Apps that run
+  their own chat loop with
+  [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md)
+  and
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+  instead of `chat_server()` should pass `chat_ui(history = FALSE)`.
 
 - bookmark_store:
 
@@ -152,16 +163,17 @@ chat_server(
     updated after clearing. It can be one of: `"clear"` the chat
     history; `"set"` the chat history to `messages`; `"append"`
     `messages` to the existing chat history; or `"keep"` the existing
-    chat history. `clear()` is unavailable when conversation history is
-    enabled; use `new_chat()` instead.
+    chat history. `clear()` always errors when conversation history is
+    enabled, even on an empty chat; use `new_chat()` instead.
 
-  - `new_chat()`: A function to save the current conversation and start
-    a new one by clearing the chat client's turns and chat UI, resetting
-    the active conversation, and updating the history drawer. It is
-    available only when conversation history is enabled.
-    `new_chat(greeting = TRUE)` also clears the greeting and requests a
-    new one. `new_chat()` errors while a response is streaming; wait for
-    it to complete or stop it first.
+  - `new_chat()`: A function to start a new conversation by clearing the
+    chat client's turns and chat UI, resetting the active conversation,
+    and updating the history drawer. The conversation you leave is
+    already stored; nothing extra is written. It is available only when
+    conversation history is enabled. `new_chat(greeting = TRUE)` also
+    clears the greeting and requests a new one. `new_chat()` errors
+    while a response is streaming, or before the stored conversation has
+    loaded at page start; wait for it to complete or stop it first.
 
   - `set_greeting()`: A function to set, stream, or clear the chat
     greeting. Pass a
@@ -182,7 +194,51 @@ chat_server(
   - `history`: A namespace for managing conversation-history callbacks
     and persistence. `saved <- chat_module$history$save()` saves only
     the existing active conversation and returns whether it was saved.
-    Storage and bookmark errors propagate to the caller.
+    In `restore_mode = "bookmark"`, a successful save also takes a new
+    server bookmark and updates the address bar. Storage errors
+    propagate to the caller; a failed bookmark warns instead.
+    `history$on_save(fn)` and `history$on_restore(fn)` register
+    `function(values)` callbacks. `on_save` runs when a response
+    settles, on an explicit
+    [`save()`](https://rdrr.io/r/base/save.html), and when a submission
+    is admitted before the model call. It does not run when you leave a
+    conversation. The first submission captures starting values once, on
+    the starting position if it has no children, or on the new exchange
+    otherwise. To save values, return a named, JSON-serializable list:
+    no functions, environments, `NaN`, or infinite numbers. A callback
+    that returns `NULL` is warned about and treated as returning the
+    values unchanged. At a position that already has children, an
+    explicit save still runs the callbacks, but does not validate or
+    store their return values or capture new model state. What happens
+    to a callback error depends on what triggered the capture. During
+    automatic capture — when a submission is admitted or a response
+    settles — the error is contained: the chat shows an error
+    notification, a warning is logged, and the submission or response
+    proceeds, but no app values are recorded for the affected position.
+    If values could not be captured when a response settled, or at the
+    first submission from a position with no saved model state, that
+    position is marked as having no valid checkpoint, and a settled
+    response's position cannot be continued from. An explicit
+    [`save()`](https://rdrr.io/r/base/save.html) does not contain
+    errors: callback errors, like the serialization and storage errors,
+    propagate to the caller. `on_restore` runs after a stored
+    conversation becomes active, in every restore mode, with saved
+    values. It also runs when a Retry or Edit restores the parent
+    position before a replacement attempt, receiving the app values
+    saved there. It does not run when you load or browse a position that
+    was never sent to the model, because no app values were saved for
+    it. Callbacks run in registration order. Saved values are never
+    migrated, so handle missing keys (for example,
+    `values$key %||% default`). An `on_restore` callback that errors
+    puts the conversation into read-only mode (`app_restore_failed`):
+    the restored conversation stays browsable, but new messages, Edit,
+    and Retry are blocked until a later restore of a valid position
+    succeeds. During a Retry or Edit, the replacement attempt is not
+    sent when the restore callback fails. This read-only mode is used
+    for `on_restore` callback failures, and also when the saved values
+    were written by another shinychat language (then `on_restore` is not
+    called); problems with the saved model context or the store during
+    restore are handled separately and are not caused by `on_restore`.
 
   - `last_error`: A reactive value holding the condition from the most
     recent response if it failed, and `NULL` otherwise. Both a finished
@@ -207,15 +263,14 @@ chat_server(
 
   - `history$title()`: A reactive expression returning the active
     conversation's title, mirroring `history$conversation_id()`: `NULL`
-    when history is disabled, the chat is an empty draft, or the
-    conversation has an ID but hasn't been saved yet. After the first
-    response is saved it is the fallback title derived from the first
-    user message, even with `history_options(title = NULL)`; it then
-    updates when the active conversation is renamed or automatically
-    retitled, and follows restores, conversation switches, and
-    `set_client()` calls. It is `NULL` again after a new chat or after
-    deleting the active conversation. Like any reactive, it requires a
-    reactive context; use
+    when history is disabled or the chat is an empty draft. Once the
+    first message is admitted it is the fallback title derived from that
+    message, even with `history_options(title = NULL)`; it then updates
+    when the active conversation is renamed or automatically retitled,
+    and follows restores, conversation switches, and `set_client()`
+    calls. It is `NULL` again after a new chat or after deleting the
+    active conversation. Like any reactive, it requires a reactive
+    context; use
     [`shiny::isolate()`](https://rdrr.io/pkg/shiny/man/isolate.html)
     outside one.
 
@@ -223,10 +278,14 @@ chat_server(
     by the module. When `sync` is `TRUE` (the default), the new client
     inherits conversation turns, system prompt, and tools from the
     previous client so the conversation continues seamlessly. Set
-    `sync = FALSE` to use the new client as-is. If a response is
-    currently streaming, the swap is deferred until the stream
-    completes. If called multiple times while streaming, only the most
-    recent new client is used.
+    `sync = FALSE` to use the new client as-is. With conversation
+    history enabled, the swap keeps the active conversation on screen
+    and its ID and title unchanged, runs no `on_restore` callbacks, and
+    writes nothing to the store; with `sync = FALSE` the new client is
+    detached from the stored conversation until you start or restore
+    another one. If a response is currently streaming, the swap is
+    deferred until the stream completes. If called multiple times while
+    streaming, only the most recent new client is used.
 
   - `slash_command(name, description, handler, ..., echo, force)`:
     Register a slash command. `handler` is required: pass a function
@@ -277,7 +336,13 @@ including `options`, `enableBookmarking`, `onStart`, and `uiPattern`.
 
 When `greeting` is a **function**, it is called each time the
 `greeting_requested` event fires — on first view when the chat is empty,
-and again after `clear(greeting = TRUE)`. The function should return a
+and again after `clear(greeting = TRUE)`. With conversation history
+enabled, the greeting instead waits for the history decision: it shows
+once when the chat starts empty (not when a stored conversation is
+restored) and again after `new_chat()` or after deleting the active
+conversation (a fresh chat), and the client's request does nothing.
+Deleting a different conversation does not show it again. The function
+should return a
 [`chat_greeting()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_greeting.md)
 (typically wrapping a stream). Static values (strings,
 [`chat_greeting()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_greeting.md)

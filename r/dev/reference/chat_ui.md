@@ -22,6 +22,7 @@ chat_ui(
   footer = NULL,
   toolbar_input = NULL,
   show_history = TRUE,
+  history = TRUE,
   show_thinking_after_s = 0,
   width = "min(clamp(680px, 50vw, 760px), 100%)",
   height = "auto",
@@ -86,6 +87,17 @@ chat_ui(
 
   Whether to show the built-in history selector. Defaults to `TRUE`;
   setting it to `FALSE` only hides its presentation.
+
+- history:
+
+  Whether a history-enabled
+  [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
+  will drive this chat. When `TRUE` (the default), the message box stays
+  locked until the server says history is ready. Use `FALSE` when you
+  write the chat loop yourself with
+  `observeEvent(input$<id>_user_input)` and
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md).
+  `show_history` stays as is: it only controls the drawer button.
 
 - show_thinking_after_s:
 
@@ -163,15 +175,12 @@ chat_ui(
   disable, or a character vector of MIME types to restrict what is
   accepted (each must be one of the supported types).
 
-  The shape of `input$<id>_user_input` is determined by this argument,
-  so it is predictable for a given app. When attachments are disabled
-  (the default), it is the typed text as a character string, exactly as
-  before. When attachments are enabled, it is always a list of ellmer
+  `input$<id>_user_input` is always a list of ellmer
   [ellmer::Content](https://ellmer.tidyverse.org/reference/Content.html)
-  objects (the typed text, if any, followed by one content object per
-  attachment) - a list even when no files were attached. Splice the list
-  into a chat method's `...` with `!!!`, e.g.
-  `client$stream_async(!!!input$<id>_user_input)`. (No
+  objects: the typed text (when not empty) followed by one content per
+  attachment, whatever this argument is set to - a list even when no
+  files were attached. Splice it into a chat method's `...` with `!!!`,
+  e.g. `client$stream_async(!!!input$<id>_user_input)`. (No
   [`rlang::inject()`](https://rlang.r-lib.org/reference/inject.html) is
   needed: ellmer's chat methods collect `...` with dynamic dots.)
 
@@ -456,7 +465,7 @@ library(bslib)
 library(shinychat)
 
 ui <- page_fillable(
-  chat_ui("chat", fill = TRUE)
+  chat_ui("chat", fill = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {

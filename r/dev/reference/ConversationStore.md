@@ -1,27 +1,37 @@
 # Abstract base class for conversation storage backends
 
 Subclass this to plug a custom persistence backend into
-[`chat_enable_history()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_enable_history.md)
+[`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
 via `history_options(store = )`. All methods are partitioned by a
 `conversation_partition()` (chat id + owner scope); implementations
 should not need to know about users, sessions, or Shiny beyond that.
 
-A conversation record is a list with fields `schema_version`, `id`,
-`title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
+A schema-2 conversation record is a list with fields `schema_version`
+(`2`), `id`, `title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
 `response_count`, `created_at`, `updated_at` (ISO 8601 strings),
-`client_info`, `nodes` (a named list of turn nodes forming the
-conversation tree), `current_leaf` (id of the most recent node, or
-`NULL`), `values` (the app state dict captured by `on_save`), and
-`bookmark_state_id`. A conversation meta list is the lightweight summary
+`client_info`, `nodes`, `next_node_seq`, `active_leaf` (id of the
+selected leaf node), and `bookmark_state_id`. `nodes` is a named list of
+exchange nodes forming the conversation tree. Each node has fields such
+as `parent_id`, `children`, `selected_child`, `status`, `checkpoint`,
+`not_sent`, and `state`. App values captured by `on_save` are stored in
+a node's `state` under the `"shinychat:values"` entry, not in a
+record-level field. A conversation meta list is the lightweight summary
 returned by [`list()`](https://rdrr.io/r/base/list.html): `id`, `title`,
 `created_at`, `updated_at`, and `size_bytes` (the backend's storage
 footprint for that conversation, e.g. on-disk bytes).
 
-`schema_version` compatibility is enforced by the framework's
-`HistoryController`, not by this class – it calls
+`schema_version` compatibility is enforced by the framework's history
+owner (`hist_v2_attach_owner()` in `chat_history_v2.R`), not by this
+class – its read gate, which lazily imports a v1-shaped record through
+the v1 importer (`chat_history_v1_import.R`), calls
 `check_schema_version()` on every record it reads from a store and every
 record it is about to write, so a custom store doesn't need to check it
-itself.
+itself. Records come in two shapes:
+[`get()`](https://rdrr.io/r/base/get.html) may return either a v1-shaped
+plain list (written by shinychat 0.5.0; the framework upgrades it on
+read) or a detached schema-2 plain list, while `put()` only ever
+receives detached schema-2 plain lists – a store never needs to convert
+between the two schemas.
 
 ## Methods
 
@@ -107,8 +117,9 @@ rename is just mutating `record$title` and calling `put()` again.
 
 - `record`:
 
-  A conversation record, in the same shape returned by
-  [`get()`](https://rdrr.io/r/base/get.html).
+  A detached schema-2 conversation record (a plain list). `put()` never
+  receives v1-shaped records, although
+  [`get()`](https://rdrr.io/r/base/get.html) may return them.
 
 #### Returns
 

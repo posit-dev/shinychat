@@ -43,7 +43,7 @@ library(shiny)
 library(bslib)
 
 ui <- page_fillable(
-  chat_ui("chat", fill = TRUE),
+  chat_ui("chat", fill = TRUE, history = FALSE),
   actionButton("clear", "Clear chat")
 )
 
@@ -68,7 +68,7 @@ library(shinychat)
 
 # Regenerate greeting on clear
 ui <- page_fillable(
-  chat_ui("chat"),
+  chat_ui("chat", history = FALSE),
   actionButton("new_chat", "New chat")
 )
 

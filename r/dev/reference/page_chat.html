@@ -24,7 +24,7 @@ composes page_chat() with chat_server()."><meta property="og:image" content="htt
 
     <a class="navbar-brand me-2" href="../index.html">shinychat</a>
 
-    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.0.9000</small>
+    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.1.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -101,6 +101,7 @@ composes <code>page_chat()</code> with <code><a href="chat_app.html">chat_server
 <span>  allow_attachments <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  footer <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  drawer <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  history <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  window_title <span class="op">=</span> <span class="cn">NA</span>,</span>
 <span>  lang <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  theme <span class="op">=</span> <span class="fu"><a href="page_chat_theme.html">page_chat_theme</a></span><span class="op">(</span><span class="op">)</span></span>
@@ -180,6 +181,15 @@ defaults to <code>TRUE</code> here.</p></dd>
 
 <dt id="arg-messages-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer">messages, greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer<a class="anchor" aria-label="anchor" href="#arg-messages-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer"></a></dt>
 <dd><p>Common arguments passed to <code><a href="chat_ui.html">chat_ui()</a></code>.</p></dd>
+
+
+<dt id="arg-history">history<a class="anchor" aria-label="anchor" href="#arg-history"></a></dt>
+<dd><p>Whether a history-enabled <code><a href="chat_app.html">chat_server()</a></code> will drive this
+chat. When <code>TRUE</code> (the default), the message box stays locked until the
+server says history is ready. Use <code>FALSE</code> when you write the chat loop
+yourself with <code>observeEvent(input$&lt;id&gt;_user_input)</code> and <code><a href="chat_append.html">chat_append()</a></code>.
+This is distinct from the <code>history</code> setting of <code><a href="chat_sidebar.html">chat_sidebar()</a></code>, which
+only controls the history selector's presentation.</p></dd>
 
 
 <dt id="arg-window-title">window_title<a class="anchor" aria-label="anchor" href="#arg-window-title"></a></dt>
@@ -277,6 +287,9 @@ layouts should continue using <code><a href="chat_ui.html">chat_ui()</a></code> 
 <span class="r-in"><span><span class="va">ui</span> <span class="op">&lt;-</span> <span class="fu">page_chat</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="st">"Assistant"</span>,</span></span>
 <span class="r-in"><span>  messages <span class="op">=</span> <span class="st">"Welcome! Ask a question to get started."</span>,</span></span>
+<span class="r-in"><span>  <span class="co"># This example answers with a hand-written loop, so unlock the composer</span></span></span>
+<span class="r-in"><span>  <span class="co"># at startup rather than waiting for a history-enabled chat_server().</span></span></span>
+<span class="r-in"><span>  history <span class="op">=</span> <span class="cn">FALSE</span>,</span></span>
 <span class="r-in"><span>  toolbar <span class="op">=</span> <span class="fu">bslib</span><span class="fu">::</span><span class="fu"><a href="https://rstudio.github.io/bslib/reference/toolbar.html" class="external-link">toolbar</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/pkg/shiny/man/actionButton.html" class="external-link">actionButton</a></span><span class="op">(</span><span class="st">"show_preview"</span>, <span class="st">"Show preview"</span><span class="op">)</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  toolbar_global <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/pkg/shiny/man/actionButton.html" class="external-link">actionButton</a></span><span class="op">(</span><span class="st">"help"</span>, <span class="st">"Help"</span><span class="op">)</span>,</span></span>
 <span class="r-in"><span>  sidebar <span class="op">=</span> <span class="fu"><a href="chat_sidebar.html">chat_sidebar</a></span><span class="op">(</span></span></span>

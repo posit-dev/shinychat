@@ -20,7 +20,7 @@ sure to create a new chat client for each user session."><meta property="og:imag
 
     <a class="navbar-brand me-2" href="../index.html">shinychat</a>
 
-    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.0.9000</small>
+    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.1.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -139,7 +139,14 @@ dynamically. See the <strong>Greeting</strong> section below for details.</p></d
 <dt id="arg-history">history<a class="anchor" aria-label="anchor" href="#arg-history"></a></dt>
 <dd><p>Conversation history configuration. <code>TRUE</code> (default) enables
 history with default settings; <code>FALSE</code> disables it; pass a <code><a href="history_options.html">history_options()</a></code>
-object to customise storage, identity, titling, or hooks.</p></dd>
+object to customise storage, identity, titling, or restore behaviour.</p>
+<p>With history on, messages and history actions (switching, renaming,
+deleting, new chat) wait until the stored conversation has loaded, so the
+message box stays locked briefly at page start. By default, conversations
+are scoped to <code>session$user</code> when the session is authenticated and
+otherwise to a per-browser token. Apps that run their own chat loop with
+<code><a href="chat_ui.html">chat_ui()</a></code> and <code><a href="chat_append.html">chat_append()</a></code> instead of <code>chat_server()</code> should pass
+<code>chat_ui(history = FALSE)</code>.</p></dd>
 
 
 <dt id="arg-bookmark-store">bookmark_store<a class="anchor" aria-label="anchor" href="#arg-bookmark-store"></a></dt>
@@ -190,15 +197,16 @@ message is a list with <code>role</code> and <code>content</code> fields. The
 updated after clearing. It can be one of: <code>"clear"</code> the chat history;
 <code>"set"</code> the chat history to <code>messages</code>; <code>"append"</code> <code>messages</code> to the
 existing chat history; or <code>"keep"</code> the existing chat history.
-<code>clear()</code> is unavailable when conversation history is enabled; use
-<code>new_chat()</code> instead.</p></li>
-<li><p><code>new_chat()</code>: A function to save the current conversation and start a
-new one by clearing the chat client's turns and chat UI, resetting the
-active conversation, and updating the history drawer. It is available
-only when conversation history is enabled. <code>new_chat(greeting = TRUE)</code>
-also clears the greeting and requests a new one. <code>new_chat()</code> errors
-while a response is streaming; wait for it to complete or stop it
-first.</p></li>
+<code>clear()</code> always errors when conversation history is enabled, even
+on an empty chat; use <code>new_chat()</code> instead.</p></li>
+<li><p><code>new_chat()</code>: A function to start a new conversation by clearing the
+chat client's turns and chat UI, resetting the active conversation,
+and updating the history drawer. The conversation you leave is
+already stored; nothing extra is written. It is available only when
+conversation history is enabled. <code>new_chat(greeting = TRUE)</code> also
+clears the greeting and requests a new one. <code>new_chat()</code> errors
+while a response is streaming, or before the stored conversation has
+loaded at page start; wait for it to complete or stop it first.</p></li>
 <li><p><code>set_greeting()</code>: A function to set, stream, or clear the chat
 greeting. Pass a <code><a href="chat_greeting.html">chat_greeting()</a></code> object, a plain string, or
 <code>NULL</code> to clear. Streaming greetings run inside an
@@ -212,8 +220,52 @@ state. Returns <code>"idle"</code> when no response is in progress, or
 <code>"streaming"</code> while a response is actively being received.</p></li>
 <li><p><code>history</code>: A namespace for managing conversation-history callbacks and
 persistence. <code>saved &lt;- chat_module$history$save()</code> saves only the
-existing active conversation and returns whether it was saved. Storage
-and bookmark errors propagate to the caller.</p></li>
+existing active conversation and returns whether it was saved. In
+<code>restore_mode = "bookmark"</code>, a successful save also takes a new server
+bookmark and updates the address bar. Storage errors propagate to the
+caller; a failed bookmark warns instead.
+<code>history$on_save(fn)</code> and <code>history$on_restore(fn)</code> register
+<code>function(values)</code> callbacks. <code>on_save</code> runs when a response settles,
+on an explicit <code><a href="https://rdrr.io/r/base/save.html" class="external-link">save()</a></code>, and when a submission is admitted before the
+model call. It does not run when you leave a conversation. The first
+submission captures starting values once, on the starting position if
+it has no children, or on the new exchange otherwise.
+To save values, return a named, JSON-serializable list: no functions,
+environments, <code>NaN</code>, or infinite numbers. A callback that returns
+<code>NULL</code> is warned about and treated as returning the values unchanged.
+At a position that already has children, an explicit save still runs
+the callbacks, but does not validate or store their return values or
+capture new model state. What happens to a callback error depends on
+what triggered the capture. During automatic capture — when a
+submission is admitted or a response settles — the error is
+contained: the chat shows an error notification, a warning is logged,
+and the submission or response proceeds, but no app values are
+recorded for the affected position. If values could not be captured
+when a response settled, or at the first submission from a position
+with no saved model state, that position is marked as having no
+valid checkpoint, and a settled response's position cannot be
+continued from. An explicit
+<code><a href="https://rdrr.io/r/base/save.html" class="external-link">save()</a></code> does not contain errors: callback errors, like the
+serialization and storage errors, propagate to the caller.
+<code>on_restore</code> runs after a stored
+conversation becomes active, in every restore mode, with saved values. It
+also runs when a Retry or Edit restores the parent position before
+a replacement attempt, receiving the app values saved there. It does
+not run when you load or browse a position that was never sent to
+the model, because no app values were saved for it.
+Callbacks run in registration order. Saved values are never
+migrated, so handle missing keys (for example,
+<code>values$key %||% default</code>).
+An <code>on_restore</code> callback that errors puts the conversation into
+read-only mode (<code>app_restore_failed</code>): the restored conversation
+stays browsable, but new messages, Edit, and Retry are blocked until
+a later restore of a valid position succeeds. During a Retry or
+Edit, the replacement attempt is not sent when the restore callback
+fails. This read-only mode is used for <code>on_restore</code> callback
+failures, and also when the saved values were written by another
+shinychat language (then <code>on_restore</code> is not called); problems with
+the saved model context or the store during restore are handled
+separately and are not caused by <code>on_restore</code>.</p></li>
 <li><p><code>last_error</code>: A reactive value holding the condition from the most
 recent response if it failed, and <code>NULL</code> otherwise. Both a finished
 and a failed response read as <code>"idle"</code> in <code>status</code>, so this is what
@@ -234,10 +286,9 @@ when supported), which records it as the <code>gen_ai.conversation.id</code>
 attribute on its own OpenTelemetry spans.</p></li>
 <li><p><code>history$title()</code>: A reactive expression returning the active
 conversation's title, mirroring <code>history$conversation_id()</code>: <code>NULL</code>
-when history is disabled, the chat is an empty draft, or the
-conversation has an ID but hasn't been saved yet. After the first
-response is saved it is the fallback title derived from the first
-user message, even with <code>history_options(title = NULL)</code>; it then
+when history is disabled or the chat is an empty draft. Once the
+first message is admitted it is the fallback title derived from that
+message, even with <code>history_options(title = NULL)</code>; it then
 updates when the active conversation is renamed or automatically
 retitled, and follows restores, conversation switches, and
 <code>set_client()</code> calls. It is <code>NULL</code> again after a new chat or after
@@ -247,9 +298,14 @@ reactive context; use <code><a href="https://rdrr.io/pkg/shiny/man/isolate.html"
 the module. When <code>sync</code> is <code>TRUE</code> (the default), the new client
 inherits conversation turns, system prompt, and tools from the previous
 client so the conversation continues seamlessly. Set <code>sync = FALSE</code> to
-use the new client as-is. If a response is currently streaming, the
-swap is deferred until the stream completes. If called multiple times
-while streaming, only the most recent new client is used.</p></li>
+use the new client as-is. With conversation history enabled, the swap
+keeps the active conversation on screen and its ID and title
+unchanged, runs no <code>on_restore</code> callbacks, and writes nothing to the
+store; with <code>sync = FALSE</code> the new client is detached from the stored
+conversation until you start or restore another one. If a response
+is currently streaming, the swap is deferred until the stream
+completes. If called multiple times while streaming, only the most
+recent new client is used.</p></li>
 <li><p><code>slash_command(name, description, handler, ..., echo, force)</code>: Register
 a slash command. <code>handler</code> is required: pass a function (taking 0 or 1
 argument), or <code>NULL</code> for a client-side command handled in JavaScript via
@@ -295,8 +351,13 @@ and <code>uiPattern</code>.</p>
 
 <p>When <code>greeting</code> is a <strong>function</strong>, it is called each time the
 <code>greeting_requested</code> event fires — on first view when the chat is empty,
-and again after <code>clear(greeting = TRUE)</code>. The function should return a
-<code><a href="chat_greeting.html">chat_greeting()</a></code> (typically wrapping a stream). Static values (strings,
+and again after <code>clear(greeting = TRUE)</code>. With conversation history
+enabled, the greeting instead waits for the history decision: it shows
+once when the chat starts empty (not when a stored conversation is
+restored) and again after <code>new_chat()</code> or after deleting the active
+conversation (a fresh chat), and the client's request does nothing.
+Deleting a different conversation does not show it again. The function
+should return a <code><a href="chat_greeting.html">chat_greeting()</a></code> (typically wrapping a stream). Static values (strings,
 <code><a href="chat_greeting.html">chat_greeting()</a></code> objects) are set once at init and do not regenerate.</p>
 <p>The function signature determines what is passed. Currently the only
 recognized argument is <code>client</code>.</p>

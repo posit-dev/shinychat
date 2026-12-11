@@ -39,6 +39,7 @@ page_chat(
   allow_attachments = NULL,
   footer = NULL,
   drawer = TRUE,
+  history = TRUE,
   window_title = NA,
   lang = NULL,
   theme = page_chat_theme()
@@ -138,6 +139,19 @@ page_chat(
 
   Common arguments passed to
   [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md).
+
+- history:
+
+  Whether a history-enabled
+  [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
+  will drive this chat. When `TRUE` (the default), the message box stays
+  locked until the server says history is ready. Use `FALSE` when you
+  write the chat loop yourself with
+  `observeEvent(input$<id>_user_input)` and
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md).
+  This is distinct from the `history` setting of
+  [`chat_sidebar()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_sidebar.md),
+  which only controls the history selector's presentation.
 
 - window_title:
 
@@ -263,6 +277,9 @@ artifact_content <- function(label) {
 ui <- page_chat(
   "Assistant",
   messages = "Welcome! Ask a question to get started.",
+  # This example answers with a hand-written loop, so unlock the composer
+  # at startup rather than waiting for a history-enabled chat_server().
+  history = FALSE,
   toolbar = bslib::toolbar(actionButton("show_preview", "Show preview")),
   toolbar_global = actionButton("help", "Help"),
   sidebar = chat_sidebar(

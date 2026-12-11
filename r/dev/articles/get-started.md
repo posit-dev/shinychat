@@ -79,7 +79,7 @@ library(shiny)
 library(shinychat)
 
 ui <- bslib::page_fluid(
-  chat_ui("chat")
+  chat_ui("chat", history = FALSE)
 )
 
 server <- function(input, output, session) {
@@ -112,8 +112,9 @@ library(shiny)
 library(shinychat)
 
 ui <- bslib::page_fluid(
-  # Add a chat UI element
-  chat_ui("chat")
+  # Add a chat UI element. `history = FALSE` unlocks the message box at
+  # startup because this app builds its chat loop by hand (no chat_server()).
+  chat_ui("chat", history = FALSE)
 )
 
 server <- function(input, output, session) {
@@ -288,6 +289,10 @@ artifact_content <- function(label) {
 ui <- page_chat(
   "Assistant",
   greeting = "Welcome! Ask a question to get started.",
+  # This app answers with a hand-written loop, so unlock the composer at
+  # startup; connect chat_server() instead to keep the message box locked
+  # until history is ready.
+  history = FALSE,
   toolbar = bslib::toolbar(
     actionButton("show_preview", "Show preview")
   ),
@@ -357,9 +362,7 @@ inside an existing `bslib` layout.
 Set `history = TRUE` in a
 [`chat_sidebar()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_sidebar.md)
 when the chat is connected to
-[`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
-or
-[`chat_enable_history()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_enable_history.md).
+[`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md).
 Use
 [`chat_drawer_update()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_drawer_update.md),
 [`chat_drawer_hide()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_drawer_hide.md),
@@ -453,7 +456,8 @@ ui <- bslib::page_sidebar(
     chat_ui(
       "chat",
       greeting = "Welcome! Here is a <span class='suggestion'>suggestion</span>.",
-      height = "100%"
+      height = "100%",
+      history = FALSE
     ),
     width = 300,
     style = "height: 100%;"
@@ -506,7 +510,8 @@ ui <- page_fillable(
     ),
     chat_ui(
       id = "chat",
-      greeting = "Hello! How can I help you today?"
+      greeting = "Hello! How can I help you today?",
+      history = FALSE
     )
   ),
   fillable_mobile = TRUE
@@ -675,7 +680,14 @@ shinychat supports cancelling an in-progress AI response. When
 cancellation is enabled, a stop button appears in the chat input area
 during streaming. Users can also press Escape while the chat has focus
 to cancel the current response. Any partial response already received is
-preserved in the chat history.
+preserved in the chat history. With
+[`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
+history, the stopped exchange is saved as cancelled with what it
+displayed. After an ordinary ellmer response is stopped, you can keep
+chatting from the partial reply, and Retry starts it again once the
+stopped response has finished. A stopped slash command or
+[`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+stream cannot be continued, but Retry or Edit starts it again.
 
 ### Using `chat_server()` (recommended)
 
@@ -729,7 +741,7 @@ The key steps are:
 ``` r
 
 ui <- page_fillable(
-  chat_ui("chat", enable_cancel = TRUE)
+  chat_ui("chat", enable_cancel = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {
@@ -807,7 +819,7 @@ string to a list of ellmer `Content` objects. Use the splice operator
 ``` r
 
 ui <- page_fillable(
-  chat_ui("chat", allow_attachments = TRUE)
+  chat_ui("chat", allow_attachments = TRUE, history = FALSE)
 )
 
 server <- function(input, output, session) {

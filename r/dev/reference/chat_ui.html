@@ -20,7 +20,7 @@ chat_append() to append messages to the chat."><meta property="og:image" content
 
     <a class="navbar-brand me-2" href="../index.html">shinychat</a>
 
-    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.0.9000</small>
+    <small class="nav-text text-danger me-auto" data-bs-toggle="tooltip" data-bs-placement="bottom" title="In-development version">0.5.1.9000</small>
 
 
     <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar" aria-controls="navbar" aria-expanded="false" aria-label="Toggle navigation">
@@ -83,6 +83,7 @@ enter new messages.</p>
 <span>  footer <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  toolbar_input <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  show_history <span class="op">=</span> <span class="cn">TRUE</span>,</span>
+<span>  history <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  show_thinking_after_s <span class="op">=</span> <span class="fl">0</span>,</span>
 <span>  width <span class="op">=</span> <span class="st">"min(clamp(680px, 50vw, 760px), 100%)"</span>,</span>
 <span>  height <span class="op">=</span> <span class="st">"auto"</span>,</span>
@@ -144,6 +145,14 @@ input. Use <code><a href="https://rstudio.github.io/bslib/reference/toolbar.html
 <dt id="arg-show-history">show_history<a class="anchor" aria-label="anchor" href="#arg-show-history"></a></dt>
 <dd><p>Whether to show the built-in history selector. Defaults
 to <code>TRUE</code>; setting it to <code>FALSE</code> only hides its presentation.</p></dd>
+
+
+<dt id="arg-history">history<a class="anchor" aria-label="anchor" href="#arg-history"></a></dt>
+<dd><p>Whether a history-enabled <code><a href="chat_app.html">chat_server()</a></code> will drive this
+chat. When <code>TRUE</code> (the default), the message box stays locked until the
+server says history is ready. Use <code>FALSE</code> when you write the chat loop
+yourself with <code>observeEvent(input$&lt;id&gt;_user_input)</code> and <code><a href="chat_append.html">chat_append()</a></code>.
+<code>show_history</code> stays as is: it only controls the drawer button.</p></dd>
 
 
 <dt id="arg-show-thinking-after-s">show_thinking_after_s<a class="anchor" aria-label="anchor" href="#arg-show-thinking-after-s"></a></dt>
@@ -212,13 +221,10 @@ WebP, PDF, and common text/code files such as Markdown, plain text, CSV,
 JSON, and source files), <code>FALSE</code> to disable, or a character vector of MIME
 types to restrict what is accepted (each must be one of the supported
 types).</p>
-<p>The shape of <code>input$&lt;id&gt;_user_input</code> is determined by this argument, so it
-is predictable for a given app. When attachments are disabled (the
-default), it is the typed text as a character string, exactly as before.
-When attachments are enabled, it is always a list of ellmer
-<a href="https://ellmer.tidyverse.org/reference/Content.html" class="external-link">ellmer::Content</a> objects (the typed text, if any, followed by one content
-object per attachment) - a list even when no files were attached. Splice
-the list into a chat method's <code>...</code> with <code>!!!</code>, e.g.
+<p><code>input$&lt;id&gt;_user_input</code> is always a list of ellmer <a href="https://ellmer.tidyverse.org/reference/Content.html" class="external-link">ellmer::Content</a>
+objects: the typed text (when not empty) followed by one content per
+attachment, whatever this argument is set to - a list even when no files
+were attached. Splice it into a chat method's <code>...</code> with <code>!!!</code>, e.g.
 <code>client$stream_async(!!!input$&lt;id&gt;_user_input)</code>. (No <code><a href="https://rlang.r-lib.org/reference/inject.html" class="external-link">rlang::inject()</a></code> is
 needed: ellmer's chat methods collect <code>...</code> with dynamic dots.)</p>
 <p>The maximum combined size of all attachments in a single message is
@@ -443,7 +449,7 @@ variable resolves on the button itself:</p>
 <span class="r-in"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://posit-dev.github.io/shinychat/r/">shinychat</a></span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="va">ui</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rstudio.github.io/bslib/reference/page_fillable.html" class="external-link">page_fillable</a></span><span class="op">(</span></span></span>
-<span class="r-in"><span>  <span class="fu">chat_ui</span><span class="op">(</span><span class="st">"chat"</span>, fill <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
+<span class="r-in"><span>  <span class="fu">chat_ui</span><span class="op">(</span><span class="st">"chat"</span>, fill <span class="op">=</span> <span class="cn">TRUE</span>, history <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="va">server</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">input</span>, <span class="va">output</span>, <span class="va">session</span><span class="op">)</span> <span class="op">{</span></span></span>
