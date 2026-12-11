@@ -1,84 +1,48 @@
 # Shared driver for the public end-to-end history tests: the chain in
 # test-chat_history_public_browser.R and the per-producer proofs that build on
-# it. Everything here goes through public surfaces only: real keyboard
-# events, button clicks, `Shiny.setInputValue()` for app-level controls, and
-# the stored record parsed from SHINYCHAT_HISTORY_TEST_DIR.
-#
-# shinytest2 0.5.1 pitfalls (see test-chat_history_v2_bookmark_browser.R):
-# `AppDriver$new()` has no URL argument; after a page reload the tracer is
-# not re-injected, so `app$wait_for_idle()` and `app$get_value()` must not be
-# used past a reload. This driver therefore reads outputs from the DOM and
-# waits on the `shiny-busy` class, which work before and after a reload.
+# it. Everything here goes through public surfaces only: real paparazzi
+# keyboard and pointer actions, `Shiny.setInputValue()` for unbound app-level
+# test controls, and the stored record parsed from SHINYCHAT_HISTORY_TEST_DIR.
 
 pub_composer <- "document.querySelector('#chat [role=textbox]')"
 # Null-safe: waits poll it while a navigated page is still loading.
 pub_log_text <- "(document.querySelector('#chat [role=log]')?.textContent ?? '')"
 
-pub_wait_for <- function(app, js, timeout = 15000) {
-  app$wait_for_js(js, timeout = timeout)
+pub_wait_for <- function(page, js, timeout = 15000) {
+  paparazzi::pz_wait_for_js(page, js, timeout = timeout / 1000)
 }
 
-pub_wait_idle <- function(app) {
-  pub_wait_for(
-    app,
-    "!document.documentElement.classList.contains('shiny-busy')"
-  )
+pub_wait_idle <- function(page) {
+  paparazzi::pz_wait_for_shiny_idle(page)
 }
 
 # Composer unlocked: the first history_update has been applied.
-pub_wait_unlocked <- function(app) {
+pub_wait_unlocked <- function(page) {
   pub_wait_for(
-    app,
+    page,
     paste0(pub_composer, "?.getAttribute('aria-readonly') === null")
   )
 }
 
-pub_key <- function(app, type, key, code, vk, text = NULL) {
-  args <- list(
-    type = type,
-    key = key,
-    code = code,
-    windowsVirtualKeyCode = vk,
-    nativeVirtualKeyCode = vk
-  )
-  args$text <- text
-  do.call(app$get_chromote_session()$Input$dispatchKeyEvent, args)
-}
-
-pub_press_enter <- function(app) {
-  pub_key(app, "keyDown", "Enter", "Enter", 13L, text = "\r")
-  pub_key(app, "keyUp", "Enter", "Enter", 13L)
-}
-
 # Type `text` into the composer and press Enter; waits for the echo.
-pub_send <- function(app, text) {
-  app$run_js(sprintf(
-    "const box = %s; box.focus(); document.execCommand('insertText', false, %s);",
-    pub_composer,
-    jsonlite::toJSON(text, auto_unbox = TRUE)
-  ))
-  pub_press_enter(app)
-  pub_wait_settled(app, paste0("echo: ", text))
+pub_send <- function(page, text) {
+  page |>
+    history_pz_enter(text) |>
+    pub_wait_settled(paste0("echo: ", text))
 }
 
 # The transcript shows `text` and the response has fully settled.
-pub_wait_settled <- function(app, text) {
-  pub_wait_for(
-    app,
-    sprintf(
-      "%s.includes(%s)",
-      pub_log_text,
-      jsonlite::toJSON(text, auto_unbox = TRUE)
-    )
-  )
-  pub_wait_idle(app)
-  pub_wait_unlocked_or_readonly(app)
+pub_wait_settled <- function(page, text) {
+  page |>
+    history_pz_expect_log(text) |>
+    pub_wait_idle() |>
+    pub_wait_unlocked_or_readonly()
 }
 
 # A settled page is either writable or showing the read-only block.
-pub_wait_unlocked_or_readonly <- function(app) {
+pub_wait_unlocked_or_readonly <- function(page) {
   pub_wait_for(
-    app,
+    page,
     paste0(
       "document.querySelector('#chat .shiny-chat-readonly-message') !== null || ",
       pub_composer,
@@ -89,36 +53,37 @@ pub_wait_unlocked_or_readonly <- function(app) {
 
 # The first line of each message: a user message that has siblings also
 # carries its sibling control's text.
-pub_messages <- function(app) {
+pub_messages <- function(page) {
   unlist(
-    app$get_js(
+    paparazzi::pz_evaluate(
+      page,
       "Array.from(document.querySelectorAll('#chat [role=log]')[0].children, el => el.innerText.split('\\n')[0].trim())"
     ),
     use.names = FALSE
   )
 }
 
-pub_output <- function(app, id) {
-  app$get_js(sprintf(
-    "document.getElementById(%s).textContent",
-    jsonlite::toJSON(id, auto_unbox = TRUE)
-  ))
+pub_output <- function(page, id) {
+  paparazzi::pz_evaluate(
+    page,
+    sprintf(
+      "document.getElementById(%s).textContent",
+      jsonlite::toJSON(id, auto_unbox = TRUE)
+    )
+  )
 }
 
-# Reload the tab with CDP `Page.reload` (the only navigation that also ends
-# the outgoing Shiny session) and wait for the new page's session.
-pub_reload <- function(app) {
-  app$get_chromote_session()$Page$reload()
-  pub_wait_for(
-    app,
-    "window.Shiny?.shinyapp?.isConnected() === true && document.querySelector('#chat [role=textbox]') !== null"
-  )
+# Reload the tab and wait for the new page's Shiny session. Callers assign the
+# returned page context.
+pub_reload <- function(page) {
+  paparazzi::pz_nav_reload(page)
 }
 
 # Record `shiny:message` chat actions on the current page (installed again
 # after each reload, since a reload discards the page's JavaScript).
-pub_track_actions <- function(app) {
-  app$run_js(
+pub_track_actions <- function(page) {
+  paparazzi::pz_evaluate(
+    page,
     "
     window.actions = [];
     $(document).on('shiny:message', event => {
@@ -129,71 +94,71 @@ pub_track_actions <- function(app) {
   )
 }
 
-pub_set_fault <- function(app, mode) {
-  app$run_js(sprintf("Shiny.setInputValue('fault', '%s')", mode))
+pub_set_fault <- function(page, mode) {
+  paparazzi::pz_evaluate(
+    page,
+    sprintf("Shiny.setInputValue('fault', '%s')", mode)
+  )
   pub_wait_for(
-    app,
+    page,
     sprintf("document.getElementById('fault_mode').textContent === '%s'", mode)
   )
-  pub_wait_idle(app)
+  pub_wait_idle(page)
 }
 
 # Edit the last user message: open the editor, replace its text, and click
 # Save and resend.
-pub_edit_last <- function(app, text) {
-  app$run_js(
-    "Array.from(document.querySelectorAll('#chat button[aria-label=\"Edit message\"]')).at(-1).click()"
+pub_edit_last <- function(page, text) {
+  user_message <- paparazzi::pz_loc(
+    "#chat .shiny-chat-user-message",
+    which = "last"
   )
-  pub_wait_for(
-    app,
-    "document.querySelector('#chat button[aria-label=\"Save and resend\"]') !== null"
+  edit_button <- paparazzi::pz_loc(
+    "button[aria-label='Edit message']",
+    within = user_message
   )
-  app$run_js(sprintf(
-    "
-    const box = document.querySelector('#chat button[aria-label=\"Save and resend\"]').parentElement.querySelector('[role=textbox]');
-    box.focus();
-    const range = document.createRange();
-    range.selectNodeContents(box);
-    window.getSelection().removeAllRanges();
-    window.getSelection().addRange(range);
-    document.execCommand('insertText', false, %s);
-  ",
-    jsonlite::toJSON(text, auto_unbox = TRUE)
-  ))
-  app$run_js(
-    "document.querySelector('#chat button[aria-label=\"Save and resend\"]').click()"
-  )
+  edit_box <- "#chat .shiny-chat-edit-box [role=textbox]"
+
+  page |>
+    paparazzi::pz_act_hover(user_message) |>
+    paparazzi::pz_act_click(edit_button) |>
+    paparazzi::pz_expect_visible(edit_box) |>
+    paparazzi::pz_act_click(edit_box) |>
+    paparazzi::pz_act_press("Mod+a") |>
+    paparazzi::pz_act_type(text) |>
+    paparazzi::pz_act_click('#chat button[aria-label="Save and resend"]')
 }
 
 # Operate a sibling button from the keyboard: focus it, then press Enter.
-pub_sibling_key <- function(app, label) {
+pub_sibling_key <- function(page, label) {
   selector <- sprintf("#chat button[aria-label=\"%s version\"]", label)
   pub_wait_for(
-    app,
+    page,
     sprintf(
       "document.querySelector('%s') && !document.querySelector('%s').disabled",
       selector,
       selector
     )
   )
-  app$run_js(sprintf("document.querySelector('%s').focus()", selector))
-  expect_true(app$get_js(sprintf(
-    "document.activeElement === document.querySelector('%s')",
-    selector
-  )))
-  pub_press_enter(app)
+  paparazzi::pz_act_focus(page, selector)
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    sprintf("document.activeElement === document.querySelector('%s')", selector)
+  ))
+  paparazzi::pz_act_press(page, "Enter")
 }
 
 # The `n / m` label of the sibling control on the latest user message.
-pub_sibling_label <- function(app) {
-  app$get_js(
+pub_sibling_label <- function(page) {
+  paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat .shiny-chat-sibling-nav span')?.textContent.trim() ?? null"
   )
 }
 
-pub_wait_sibling_label <- function(app, label) {
+pub_wait_sibling_label <- function(page, label) {
   pub_wait_for(
-    app,
+    page,
     sprintf(
       "document.querySelector('#chat .shiny-chat-sibling-nav span')?.textContent.trim() === '%s'",
       label
@@ -201,42 +166,46 @@ pub_wait_sibling_label <- function(app, label) {
   )
 }
 
-pub_not_sent_count <- function(app) {
-  app$get_js(
+pub_not_sent_count <- function(page) {
+  paparazzi::pz_evaluate(
+    page,
     "document.querySelectorAll('.shiny-chat-message-not-sent').length"
   )
 }
 
-pub_wait_not_sent <- function(app, count = 1L) {
+pub_wait_not_sent <- function(page, count = 1L) {
   pub_wait_for(
-    app,
+    page,
     sprintf(
       "document.querySelectorAll('.shiny-chat-message-not-sent').length === %d",
       count
     )
   )
-  pub_wait_idle(app)
+  pub_wait_idle(page)
 }
 
-pub_has_button <- function(app, label) {
-  app$get_js(sprintf(
-    "document.querySelector('#chat button[aria-label=\"%s\"]') !== null",
-    label
-  ))
-}
-
-pub_click_button <- function(app, label) {
-  pub_wait_for(
-    app,
+pub_has_button <- function(page, label) {
+  paparazzi::pz_evaluate(
+    page,
     sprintf(
       "document.querySelector('#chat button[aria-label=\"%s\"]') !== null",
       label
     )
   )
-  app$run_js(sprintf(
-    "document.querySelector('#chat button[aria-label=\"%s\"]').click()",
-    label
-  ))
+}
+
+pub_click_button <- function(page, label) {
+  pub_wait_for(
+    page,
+    sprintf(
+      "document.querySelector('#chat button[aria-label=\"%s\"]') !== null",
+      label
+    )
+  )
+  paparazzi::pz_act_click(
+    page,
+    sprintf("#chat button[aria-label=\"%s\"]", label)
+  )
 }
 
 # The stored record under `history_dir`, parsed from its file. There is one
@@ -279,7 +248,7 @@ pub_wait_for_node <- function(history_dir, node_id, checkpoint = "valid") {
 # deterministic client, with the restore mode left to the app's default
 # unless given.
 pub_setup <- function(restore_mode = NULL, env = parent.frame()) {
-  skip_if_shinytest2_unavailable()
+  skip_if_paparazzi_unavailable()
   history_dir <- withr::local_tempdir(.local_envir = env)
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,

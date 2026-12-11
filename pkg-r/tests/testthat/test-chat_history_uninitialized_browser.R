@@ -14,20 +14,20 @@
 # app) is proven not to warn through the same window.
 
 test_that("public history: uninitialized expected history warns in the client console and Send stays blocked", {
-  skip_if_shinytest2_unavailable()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-uninitialized"))
-  withr::defer(app$stop())
+  page <- history_pz_open(test_path("apps/history-uninitialized"))
 
   # Shiny only feeds the client console in client dev mode; enable it
   # before the five-second diagnostic can fire.
-  app$run_js("window.__SHINY_DEV_MODE__ = true")
+  paparazzi::pz_evaluate(page, "window.__SHINY_DEV_MODE__ = true")
 
   # While the chat waits for the server, the draft stays editable and
   # Send stays blocked.
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat .shiny-chat-btn-send').disabled === true"
   ))
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
   ))
 
@@ -36,7 +36,7 @@ test_that("public history: uninitialized expected history warns in the client co
   # condition, so this wait adds no wall-clock time beyond it. Console
   # messages are shiny-error-message elements in the console's light DOM.
   pub_wait_for(
-    app,
+    page,
     "Array.from(
       document.querySelectorAll('shiny-error-console shiny-error-message'),
     ).some(el => (el.getAttribute('message') ?? '').includes(
@@ -46,7 +46,8 @@ test_that("public history: uninitialized expected history warns in the client co
 
   # Exactly one warning, with the chat element id and the history-off
   # suggestion for both languages.
-  console_text <- app$get_js(
+  console_text <- paparazzi::pz_evaluate(
+    page,
     "Array.from(
       document.querySelectorAll('shiny-error-console shiny-error-message'),
       el => el.getAttribute('message') ?? ''
@@ -65,38 +66,43 @@ test_that("public history: uninitialized expected history warns in the client co
 
   # The warning changed nothing: Send is still blocked and the draft is
   # still editable.
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat .shiny-chat-btn-send').disabled === true"
   ))
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
   ))
 })
 
 test_that("public history: an initialized history chat never warns", {
   pub_setup()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-public"))
-  withr::defer(app$stop())
+  page <- history_pz_open(test_path("apps/history-public"))
 
-  app$run_js("window.__SHINY_DEV_MODE__ = true")
+  paparazzi::pz_evaluate(page, "window.__SHINY_DEV_MODE__ = true")
 
   # The public app attaches its history owner immediately: the first
   # history_update unlocks the composer well inside the diagnostic window.
-  pub_wait_unlocked(app)
+  pub_wait_unlocked(page)
 
   # Sit through the whole five-second diagnostic window and prove no
   # warning appeared. The marker fires exactly when the window closes, so
   # the wait is the timeout condition itself, with no extra wall-clock
   # wait.
-  app$run_js(
+  paparazzi::pz_evaluate(
+    page,
     "
     window.__diagnosticWindowClosed = false;
     setTimeout(() => { window.__diagnosticWindowClosed = true; }, 5000);
     "
   )
   pub_wait_for(
-    app,
+    page,
     "window.__diagnosticWindowClosed === true && document.querySelector('shiny-error-console') === null"
   )
-  expect_null(app$get_js("document.querySelector('shiny-error-console')"))
+  expect_null(paparazzi::pz_evaluate(
+    page,
+    "document.querySelector('shiny-error-console')"
+  ))
 })

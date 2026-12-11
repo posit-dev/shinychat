@@ -1,12 +1,23 @@
 library(bslib)
 library(htmltools)
 library(shiny)
+# Load development sources in the app process when the test supplies a root.
+# During R CMD check the root is empty, so this tests the installed package.
+dev_package <- Sys.getenv("SHINYCHAT_TEST_DEV_PACKAGE")
+if (nzchar(dev_package)) {
+  pkgload::load_all(
+    dev_package,
+    export_all = FALSE,
+    attach_testthat = FALSE,
+    quiet = TRUE
+  )
+}
 library(shinychat)
 
 # Fixture app for testing programmatic navigation visibility:
 #   bslib::nav_select(), nav_hide(), nav_show(), and nav_show(select = TRUE)
 # on a page_chat() root element. The server wires action buttons to each
-# operation so shinytest2 can trigger them and read DOM + Shiny input state.
+# operation so browser tests can trigger them and read DOM + Shiny input state.
 
 nav_action_buttons <- function(ctor) {
   list(

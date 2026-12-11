@@ -16,42 +16,76 @@
 #
 # The first two both need code running before the app connects: to hold
 # the first history_update open-ended, and to catch the startup update a
-# marked page receives with the first Shiny flush. AppDriver$run_js() is
-# too late for both, so each installs a script with CDP
+# marked page receives with the first Shiny flush. Evaluating JavaScript in
+# the loaded page is too late for both, so each installs a script with CDP
 # Page$addScriptToEvaluateOnNewDocument() and reboots the page with the
-# helper's pub_reload() (CDP Page$reload; a JS navigation would not end
-# the outgoing session). The marked-chat hold wraps window.WebSocket before the
-# page scripts run and queues every frame carrying a shinyChatMessage
-# envelope until window.__releaseChatFrames() replays them on the socket,
-# so the rest of Shiny (connect, outputs, busy state) behaves normally.
+# helper's pub_reload() (paparazzi's paparazzi::pz_nav_reload(), a real Page$reload
+# that ends the outgoing session). The marked-chat hold wraps
+# window.WebSocket before the page scripts run and queues every frame
+# carrying a shinyChatMessage envelope until window.__releaseChatFrames()
+# replays them on the socket, so the rest of Shiny (connect, outputs, busy
+# state) behaves normally.
+
+pub_box <- "#chat [role=textbox]"
+pub_send_button <- '#chat button[aria-label="Send message"]'
 
 # Type `text` into the composer without submitting (the shared helper's
-# pub_send types and submits in one step).
-pub_type <- function(app, text) {
-  app$run_js(sprintf(
-    "const box = %s; box.focus(); document.execCommand('insertText', false, %s);",
-    pub_composer,
-    jsonlite::toJSON(text, auto_unbox = TRUE)
-  ))
+# pub_send types and submits in one step), using real pointer and keyboard
+# actions.
+pub_type <- function(page, text) {
+  page |>
+    paparazzi::pz_act_click(pub_box) |>
+    paparazzi::pz_act_type(text)
 }
 
 # The composer's startup block is visible on the send button: while the
 # first history_update is outstanding it keeps its native `disabled`
 # attribute even with text staged (see test-chat-ui-history-browser.R).
-pub_send_disabled <- "(() => {
-  const button = document.querySelector('#chat button[aria-label=\"Send message\"]');
-  return button !== null && button.disabled;
-})()"
+pub_expect_send_disabled <- function(page) {
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    sprintf(
+      "document.querySelector('%s')?.disabled === true",
+      pub_send_button
+    )
+  ))
+}
+
+pub_expect_send_enabled <- function(page) {
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    sprintf(
+      "document.querySelector('%s')?.disabled === false",
+      pub_send_button
+    )
+  ))
+}
+
+# The composer's text contains `text`.
+pub_expect_draft <- function(page, text) {
+  paparazzi::pz_expect_js(
+    page,
+    sprintf(
+      "el => el.textContent.includes(%s)",
+      jsonlite::toJSON(text, auto_unbox = TRUE)
+    ),
+    target = pub_box
+  )
+}
 
 # No chat message control anywhere: neither the Edit affordance nor the
 # sibling navigation of a history-enabled chat.
-pub_no_history_controls <- "(() => {
-  if (document.querySelector('#chat button[aria-label=\"Edit message\"]') !== null) return false;
-  if (document.querySelector('#chat .shiny-chat-sibling-nav') !== null) return false;
-  if (document.querySelector('#chat button[aria-label=\"Previous version\"]') !== null) return false;
-  if (document.querySelector('#chat button[aria-label=\"Next version\"]') !== null) return false;
-  return true;
-})()"
+pub_expect_no_history_controls <- function(page) {
+  for (target in c(
+    '#chat button[aria-label="Edit message"]',
+    "#chat .shiny-chat-sibling-nav",
+    '#chat button[aria-label="Previous version"]',
+    '#chat button[aria-label="Next version"]'
+  )) {
+    expect_identical(paparazzi::pz_get_count(page, target = target), 0L)
+  }
+  invisible(page)
+}
 
 # Run `script` in every new document of the app's page, and return a
 # cleanup function that removes it again. The Page domain must be enabled
@@ -59,8 +93,8 @@ pub_no_history_controls <- "(() => {
 # command (it returns an identifier) but silently never runs the script on
 # a reload, so a hold built on it would be an unnoticed no-op and its test
 # would pass only by racing the startup update.
-pub_on_new_document <- function(app, script) {
-  session <- app$get_chromote_session()
+pub_on_new_document <- function(page, script) {
+  session <- paparazzi::pz_chromote(page)
   session$Page$enable()
   identifier <- session$Page$addScriptToEvaluateOnNewDocument(
     source = script
@@ -122,86 +156,89 @@ pub_count_history_updates <- "(() => {
 
 test_that("startup: a marked chat holds the composer until history is ready, and an early message is not lost", {
   history_dir <- pub_setup()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-public"))
-  withr::defer(app$stop())
+  page <- history_pz_open(test_path("apps/history-public"))
 
   # Reboot with every chat frame held, so the page boots as a marked
   # composer with no history_update in sight.
-  remove_hold <- pub_on_new_document(app, pub_hold_chat_frames)
-  pub_reload(app)
+  remove_hold <- pub_on_new_document(page, pub_hold_chat_frames)
+  page <- pub_reload(page)
 
   # The composer takes the draft, but the send button keeps its native
   # `disabled` attribute: the page is blocked before the first
   # history_update. The greeting is gated behind the same update.
-  pub_type(app, "early bird")
-  pub_wait_for(
-    app,
-    sprintf("%s.textContent.includes('early bird')", pub_composer)
-  )
-  expect_true(app$get_js(pub_send_disabled))
-  expect_false(app$get_js(
+  page <- pub_type(page, "early bird")
+  pub_expect_draft(page, "early bird")
+  pub_expect_send_disabled(page)
+  expect_false(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat').textContent.includes('Welcome')"
   ))
 
   # Enter against the blocked composer submits nothing: the draft stays in
   # the composer, nothing is rendered, and the provider is never called.
-  pub_track_actions(app)
-  pub_press_enter(app)
-  pub_wait_idle(app)
-  expect_true(app$get_js(sprintf(
-    "%s.textContent.includes('early bird')",
-    pub_composer
-  )))
-  expect_true(app$get_js(pub_send_disabled))
+  pub_track_actions(page)
+  paparazzi::pz_act_press(page, "Enter")
+  pub_wait_idle(page)
+  pub_expect_draft(page, "early bird")
+  pub_expect_send_disabled(page)
   # The hold is genuinely intercepting: the startup history_update and the
   # greeting arrive from the reloaded session's boot and sit in the queue,
   # not lost.
-  pub_wait_for(app, "window.__heldChatFrames.length >= 1")
+  pub_wait_for(page, "window.__heldChatFrames.length >= 1")
   expect_identical(
-    app$get_js(paste0(
+    paparazzi::pz_evaluate(
+      page,
       "document.querySelectorAll('#chat [role=log]')[0].children.length"
-    )),
+    ),
     0L
   )
-  expect_false(app$get_js(paste0(pub_log_text, ".includes('early bird')")))
+  expect_false(paparazzi::pz_evaluate(
+    page,
+    paste0(pub_log_text, ".includes('early bird')")
+  ))
   pub_wait_for(
-    app,
+    page,
     "document.getElementById('provider_calls').textContent === '0'"
   )
-  expect_identical(pub_output(app, "provider_calls"), "0")
+  expect_identical(pub_output(page, "provider_calls"), "0")
 
   # Release the held frames: the first history_update unlocks the page,
   # the greeting arrives, and the held draft survives in the composer.
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "typeof window.__releaseChatFrames === 'function'"
   ))
-  app$run_js("window.__releaseChatFrames()")
+  paparazzi::pz_evaluate(page, "window.__releaseChatFrames()")
   remove_hold()
-  pub_wait_for(app, paste0("!", pub_send_disabled))
-  expect_true(app$get_js(sprintf(
-    "%s.getAttribute('aria-readonly') === null",
-    pub_composer
-  )))
-  expect_true(app$get_js(sprintf(
-    "%s.textContent.includes('early bird')",
-    pub_composer
-  )))
-  expect_true(app$get_js(
-    "document.querySelector('#chat').textContent.includes('Welcome')"
-  ))
-  expect_true(app$get_js(
+  pub_expect_send_enabled(page)
+  paparazzi::pz_expect_js(
+    page,
+    "el => el.getAttribute('aria-readonly') === null",
+    target = pub_box
+  )
+  pub_expect_draft(page, "early bird")
+  paparazzi::pz_expect_text(
+    page,
+    paparazzi::pz_regex("Welcome", fixed = TRUE),
+    target = "#chat"
+  )
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "actions.some(a => a.type === 'history_update')"
   ))
 
   # The same draft is submitted now, admitted once, and answered.
-  pub_press_enter(app)
-  pub_wait_settled(app, "echo: early bird")
-  expect_identical(pub_messages(app), c("early bird", "echo: early bird"))
+  paparazzi::pz_act_press(page, "Enter")
+  pub_wait_settled(page, "echo: early bird")
+  expect_identical(pub_messages(page), c("early bird", "echo: early bird"))
   expect_identical(
-    app$get_js("actions.filter(a => a.type === 'input_received').length"),
+    paparazzi::pz_evaluate(
+      page,
+      "actions.filter(a => a.type === 'input_received').length"
+    ),
     1L
   )
-  expect_identical(pub_output(app, "provider_calls"), "1")
+  expect_identical(pub_output(page, "provider_calls"), "1")
   record <- pub_wait_for_node(history_dir, "n_0001")
   expect_named(record$nodes, c("n_0000", "n_0001"))
   expect_identical(record$active_leaf, "n_0001")
@@ -215,60 +252,70 @@ test_that("startup: a marked chat holds the composer until history is ready, and
 
 test_that("startup: a history-off chat_server() sends exactly one history_update and answers with no edit controls", {
   pub_setup()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-off-echo"))
-  withr::defer(app$stop())
+  page <- history_pz_open(test_path("apps/history-off-echo"))
 
   # The counter must be in place before the app connects: the marked page
   # receives its startup history_update with the first Shiny flush.
-  remove_counter <- pub_on_new_document(app, pub_count_history_updates)
-  pub_reload(app)
+  remove_counter <- pub_on_new_document(page, pub_count_history_updates)
+  page <- pub_reload(page)
 
-  pub_wait_for(app, "window.__historyUpdates.length === 1")
-  expect_true(app$get_js("window.__historyUpdates[0].enabled === false"))
-  expect_true(app$get_js("window.__historyUpdates[0].active_id === null"))
+  pub_wait_for(page, "window.__historyUpdates.length === 1")
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    "window.__historyUpdates[0].enabled === false"
+  ))
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    "window.__historyUpdates[0].active_id === null"
+  ))
   remove_counter()
 
   # The startup update unlocks the composer: with text staged the send
   # button is enabled and the composer is not locked.
-  pub_type(app, "hello")
-  expect_false(app$get_js(pub_send_disabled))
-  pub_wait_unlocked(app)
+  page <- pub_type(page, "hello")
+  pub_expect_send_enabled(page)
+  pub_wait_unlocked(page)
 
-  pub_press_enter(app)
-  pub_wait_settled(app, "echo: hello")
-  expect_identical(pub_messages(app), c("hello", "echo: hello"))
+  paparazzi::pz_act_press(page, "Enter")
+  pub_wait_settled(page, "echo: hello")
+  expect_identical(pub_messages(page), c("hello", "echo: hello"))
 
   # Still exactly one history_update, and no Edit or sibling controls.
-  expect_identical(app$get_js("window.__historyUpdates.length"), 1L)
-  expect_true(app$get_js(pub_no_history_controls))
+  expect_identical(
+    paparazzi::pz_evaluate(page, "window.__historyUpdates.length"),
+    1L
+  )
+  pub_expect_no_history_controls(page)
 })
 
 test_that("startup: a hand-built chat loop with chat_ui(history = FALSE) answers right after load", {
   pub_setup()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-public-manual"))
-  withr::defer(app$stop())
-  pub_wait_for(app, sprintf("%s !== null", pub_composer))
+  page <- history_pz_open(test_path("apps/history-public-manual"))
+  paparazzi::pz_expect_exists(page, pub_box)
 
-  pub_track_actions(app)
+  pub_track_actions(page)
   # No history_update is coming for this page: chat_ui(history = FALSE)
   # carries no mark, so the composer accepts input immediately.
-  pub_type(app, "manual one")
-  expect_false(app$get_js(pub_send_disabled))
-  pub_press_enter(app)
-  pub_wait_settled(app, "echo: manual one")
-  expect_identical(pub_messages(app), c("manual one", "echo: manual one"))
-  expect_true(app$get_js(pub_no_history_controls))
+  page <- pub_type(page, "manual one")
+  pub_expect_send_enabled(page)
+  paparazzi::pz_act_press(page, "Enter")
+  pub_wait_settled(page, "echo: manual one")
+  expect_identical(pub_messages(page), c("manual one", "echo: manual one"))
+  pub_expect_no_history_controls(page)
 
   # The observeEvent() loop keeps answering, and no history machinery
   # ever announces itself.
-  pub_send(app, "manual two")
+  pub_send(page, "manual two")
   expect_identical(
-    pub_messages(app),
+    pub_messages(page),
     c("manual one", "echo: manual one", "manual two", "echo: manual two")
   )
   expect_identical(
-    app$get_js("actions.filter(a => a.type === 'history_update').length"),
+    paparazzi::pz_evaluate(
+      page,
+      "actions.filter(a => a.type === 'history_update').length"
+    ),
     0L
   )
-  expect_true(app$get_js(pub_no_history_controls))
+  pub_expect_no_history_controls(page)
 })

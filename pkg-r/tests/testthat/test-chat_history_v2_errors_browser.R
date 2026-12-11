@@ -1,31 +1,33 @@
 # Real Chrome proof that a provider error is a durable, retryable checkpoint:
 # the error footer and Retry are offered live and again after a fresh reload,
 # and Retry against a healthy provider streams once into a new sibling. The
-# file is parsed at each step.
+# file is parsed at each step. Driven through paparazzi; raw JavaScript is
+# reserved for the unbound fault inputs and for counting transcript text.
 
-test_that("browser records a provider error, restores its footer and retries it once", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
+errors_browser_setup <- function(env = parent.frame()) {
+  history_dir <- withr::local_tempdir(.local_envir = env)
   withr::local_envvar(
     SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    # A fresh AppDriver reopens the stored conversation through the public
-    # url restore (?shinychat_conversation_id), not a boot-time restore_id.
+    # A fresh page reopens the stored conversation through the public url
+    # restore (?shinychat_conversation_id), not a boot-time restore_id.
     SHINYCHAT_TEST_RESTORE_MODE = "url",
     SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
       "helper-deterministic-chat.R"
-    ))
+    )),
+    .local_envir = env
   )
-  app_dir <- test_path("apps/history-v2-recovery")
-  ready <- "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
-  log_text <- "document.querySelector('#chat [role=log]').textContent"
-  footer <- "document.querySelector('#chat .shiny-chat-message-footer-error')"
-  retry_button <- "document.querySelector('#chat button[aria-label=\"Retry message\"]')"
-  visible <- function(element) {
-    sprintf(
-      "(function(el) { return el !== null && !el.disabled && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none'; })(%s)",
-      element
-    )
-  }
+
+  box <- "#chat [role=textbox]"
+  footer <- paparazzi::pz_loc(
+    "#chat .shiny-chat-message-footer-error",
+    which = "first"
+  )
+  retry_button <- '#chat button[aria-label="Retry message"]'
+  sibling_nav <- paparazzi::pz_loc(
+    "#chat .shiny-chat-sibling-nav span",
+    which = "first"
+  )
+
   files <- function() {
     list.files(
       history_dir,
@@ -34,78 +36,85 @@ test_that("browser records a provider error, restores its footer and retries it 
       full.names = TRUE
     )
   }
-  parsed <- function() {
-    expect_length(files(), 1L)
-    jsonlite::fromJSON(files(), simplifyVector = FALSE)
-  }
-  bytes <- function() readBin(files(), "raw", n = file.info(files())$size)
-  key <- function(app, type) {
-    app$get_chromote_session()$Input$dispatchKeyEvent(
-      type = type,
-      key = "Enter",
-      code = "Enter",
-      windowsVirtualKeyCode = 13L,
-      nativeVirtualKeyCode = 13L,
-      text = if (type == "keyDown") "\r"
-    )
-  }
-  send <- function(app, text) {
-    app$run_js(sprintf(
-      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, '%s');",
-      text
-    ))
-    key(app, "keyDown")
-    key(app, "keyUp")
-  }
-  count_of <- function(app, text) {
-    app$get_js(sprintf(
-      "%s.split('%s').length - 1",
-      log_text,
-      text
-    ))
-  }
-  fault <- function(app, on) {
-    app$run_js(sprintf(
-      "Shiny.setInputValue('provider_fault', %s)",
-      tolower(on)
-    ))
-    app$wait_for_idle()
-  }
+  helpers <- list(
+    history_dir = history_dir,
+    app_dir = test_path("apps/history-v2-recovery"),
+    box = box,
+    footer = footer,
+    retry_button = retry_button,
+    sibling_nav = sibling_nav,
+    ready = function(page) {
+      paparazzi::pz_expect_js(
+        page,
+        "el => el.getAttribute('aria-readonly') === null",
+        target = box
+      )
+    },
+    # Flip an unbound provider input and wait for the app to absorb it.
+    fault = function(page, input, on) {
+      paparazzi::pz_evaluate(
+        page,
+        sprintf("Shiny.setInputValue('%s', %s)", input, tolower(on))
+      )
+      paparazzi::pz_wait_for_shiny_idle(page)
+    },
+    count_of = function(page, text) {
+      as.integer(paparazzi::pz_evaluate(
+        page,
+        sprintf(
+          "document.querySelector('#chat [role=log]').textContent.split(%s).length - 1",
+          jsonlite::toJSON(text, auto_unbox = TRUE)
+        )
+      ))
+    },
+    parsed = function() {
+      expect_length(files(), 1L)
+      jsonlite::fromJSON(files(), simplifyVector = FALSE)
+    },
+    bytes = function() readBin(files(), "raw", n = file.info(files())$size),
+    expect_counter = function(page, output, value) {
+      paparazzi::pz_expect_shiny_value(
+        page,
+        value,
+        output = output,
+        compare = identical
+      )
+    }
+  )
+  list2env(helpers, envir = env)
+  invisible(env)
+}
+
+test_that("browser records a provider error, restores its footer and retries it once", {
+  errors_browser_setup()
   error_text <- "The response stream could not be started."
 
   # An answered exchange, then a provider that rejects the second.
-  seed <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(seed$stop())
-  seed$wait_for_js(ready)
-  send(seed, "first")
-  seed$wait_for_js(sprintf("%s.includes('echo: first')", log_text))
-  seed$wait_for_idle()
-  fault(seed, TRUE)
-  send(seed, "second")
+  seed <- history_pz_open(app_dir)
+  ready(seed)
+  history_pz_submit(seed, "first")
+  fault(seed, "provider_fault", TRUE)
+  history_pz_enter(seed, "second")
   # The error footer and Retry are offered live, without a reload.
-  seed$wait_for_js(visible(footer))
-  seed$wait_for_js(visible(retry_button))
-  expect_identical(seed$get_value(output = "provider_calls"), "2")
-  expect_true(seed$get_js(sprintf("%s.includes('second')", log_text)))
-  expect_false(seed$get_js(sprintf("%s.includes('echo: second')", log_text)))
+  paparazzi::pz_expect_visible(seed, footer)
+  paparazzi::pz_expect_visible(seed, retry_button)
+  paparazzi::pz_expect_enabled(seed, retry_button)
   expect_identical(
-    seed$get_js(sprintf("%s.textContent", footer)),
-    error_text
+    paparazzi::pz_get_shiny_value(seed, output = "provider_calls"),
+    "2"
   )
+  history_pz_expect_log(seed, "second")
+  history_pz_expect_log(seed, "echo: second", not = TRUE)
+  paparazzi::pz_expect_text(seed, error_text, target = footer)
   # The failure is reported by an error notification, not as inline assistant
   # markdown in the transcript.
-  seed$wait_for_js(
-    "document.querySelector('#shiny-notification-panel .shiny-notification-error') !== null"
+  paparazzi::pz_expect_exists(
+    seed,
+    "#shiny-notification-panel .shiny-notification-error"
   )
-  expect_false(seed$get_js(sprintf(
-    "%s.includes('An error occurred')",
-    log_text
-  )))
-  expect_false(seed$get_js(sprintf(
-    "%s.includes('private-detail-4711')",
-    log_text
-  )))
-  seed$wait_for_idle()
+  history_pz_expect_log(seed, "An error occurred", not = TRUE)
+  history_pz_expect_log(seed, "private-detail-4711", not = TRUE)
+  paparazzi::pz_wait_for_shiny_idle(seed)
   failed <- parsed()
   expect_identical(failed$active_leaf, "n_0002")
   expect_identical(failed$nodes$n_0002$status, "error")
@@ -114,43 +123,38 @@ test_that("browser records a provider error, restores its footer and retries it 
   # The input is the node's only row: no assistant row is fabricated.
   expect_length(failed$nodes$n_0002$messages, 0L)
   expect_false(grepl("private-detail-4711", rawToChar(bytes()), fixed = TRUE))
-  seed$stop()
+  paparazzi::pz_close(seed)
   on_disk <- bytes()
 
   # A fresh page shows the user bubble and the error affordance, not ordinary
   # content, and the provider is not called.
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
+  app <- history_pz_open(app_dir)
   # Mechanism change: the conversation is reached through the public url
   # restore instead of the boot-time restore_id.
-  open_conversation(app, failed$id)
-  app$wait_for_js(sprintf("%s.includes('second')", log_text))
-  app$wait_for_js(visible(footer))
-  app$wait_for_js(visible(retry_button))
-  app$wait_for_idle()
+  app <- open_conversation(app, failed$id)
+  history_pz_expect_log(app, "second")
+  paparazzi::pz_expect_visible(app, footer)
+  paparazzi::pz_expect_visible(app, retry_button)
+  paparazzi::pz_wait_for_shiny_idle(app)
+  paparazzi::pz_expect_text(app, error_text, target = footer)
+  history_pz_expect_log(app, "echo: second", not = TRUE)
   expect_identical(
-    app$get_js(sprintf("%s.textContent", footer)),
-    error_text
+    paparazzi::pz_get_shiny_value(app, output = "provider_calls"),
+    "0"
   )
-  expect_false(app$get_js(sprintf("%s.includes('echo: second')", log_text)))
-  expect_identical(app$get_value(output = "provider_calls"), "0")
   expect_identical(bytes(), on_disk)
 
   # With a healthy provider, Retry streams once into a new sibling.
-  fault(app, FALSE)
-  app$run_js(paste0(retry_button, ".click()"))
-  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
-  app$wait_for_idle()
-  expect_identical(app$get_value(output = "provider_calls"), "1")
+  fault(app, "provider_fault", FALSE)
+  paparazzi::pz_expect_enabled(app, retry_button)
+  paparazzi::pz_act_click(app, retry_button)
+  history_pz_expect_log(app, "echo: second")
+  paparazzi::pz_wait_for_shiny_idle(app)
+  expect_counter(app, "provider_calls", "1")
   expect_identical(count_of(app, "echo: second"), 1L)
-  expect_identical(
-    app$get_js(
-      "document.querySelector('#chat .shiny-chat-sibling-nav span').textContent"
-    ),
-    "2 / 2"
-  )
-  expect_false(app$get_js(sprintf("%s !== null", footer)))
-  app$stop()
+  paparazzi::pz_expect_text(app, "2 / 2", target = sibling_nav)
+  paparazzi::pz_expect_count(app, 0L, target = footer)
+  paparazzi::pz_close(app)
 
   retried <- parsed()
   expect_identical(retried$active_leaf, "n_0003")
@@ -165,71 +169,19 @@ test_that("browser records a provider error, restores its footer and retries it 
 })
 
 test_that("browser keeps the partial reply of a failed stream live and after reload", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
-  withr::local_envvar(
-    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    SHINYCHAT_TEST_RESTORE_MODE = "url",
-    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
-      "helper-deterministic-chat.R"
-    ))
-  )
-  app_dir <- test_path("apps/history-v2-recovery")
-  ready <- "document.querySelector('#chat [role=textbox]')?.getAttribute('aria-readonly') === null"
-  log_text <- "document.querySelector('#chat [role=log]').textContent"
-  footer <- "document.querySelector('#chat .shiny-chat-message-footer-error')"
-  files <- function() {
-    list.files(
-      history_dir,
-      "^record\\.json$",
-      recursive = TRUE,
-      full.names = TRUE
-    )
-  }
-  parsed <- function() {
-    expect_length(files(), 1L)
-    jsonlite::fromJSON(files(), simplifyVector = FALSE)
-  }
-  key <- function(app, type) {
-    app$get_chromote_session()$Input$dispatchKeyEvent(
-      type = type,
-      key = "Enter",
-      code = "Enter",
-      windowsVirtualKeyCode = 13L,
-      nativeVirtualKeyCode = 13L,
-      text = if (type == "keyDown") "\r"
-    )
-  }
-  send <- function(app, text) {
-    app$run_js(sprintf(
-      "const box = document.querySelector('#chat [role=textbox]'); box.focus(); document.execCommand('insertText', false, '%s');",
-      text
-    ))
-    key(app, "keyDown")
-    key(app, "keyUp")
-  }
-  count_of <- function(app, text) {
-    app$get_js(sprintf("%s.split('%s').length - 1", log_text, text))
-  }
+  errors_browser_setup()
 
-  seed <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(seed$stop())
-  seed$wait_for_js(ready)
-  send(seed, "first")
-  seed$wait_for_js(sprintf("%s.includes('echo: first')", log_text))
-  seed$wait_for_idle()
-  seed$run_js("Shiny.setInputValue('stream_fault', true)")
-  seed$wait_for_idle()
-  send(seed, "second")
-  seed$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
-  seed$wait_for_js(sprintf("%s !== null", footer))
-  seed$wait_for_idle()
+  seed <- history_pz_open(app_dir)
+  ready(seed)
+  history_pz_submit(seed, "first")
+  fault(seed, "stream_fault", TRUE)
+  history_pz_enter(seed, "second")
+  history_pz_expect_log(seed, "echo: second")
+  paparazzi::pz_expect_exists(seed, footer)
+  paparazzi::pz_wait_for_shiny_idle(seed)
   # The partial reply is displayed once, and the failure is not inline text.
   expect_identical(count_of(seed, "echo: second"), 1L)
-  expect_false(seed$get_js(sprintf(
-    "%s.includes('private-detail-4711')",
-    log_text
-  )))
+  history_pz_expect_log(seed, "private-detail-4711", not = TRUE)
 
   failed <- parsed()
   node <- failed$nodes$n_0002
@@ -241,15 +193,18 @@ test_that("browser keeps the partial reply of a failed stream live and after rel
   )
   expect_identical(node$messages[[1]]$segments[[1]]$content, "echo: second")
   expect_false(grepl("private-detail-4711", jsonlite::toJSON(failed)))
-  seed$stop()
+  paparazzi::pz_close(seed)
 
   # The same display, once, from the file.
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  open_conversation(app, failed$id)
-  app$wait_for_js(sprintf("%s.includes('echo: second')", log_text))
-  app$wait_for_js(sprintf("%s !== null", footer))
-  app$wait_for_idle()
+  app <- history_pz_open(app_dir)
+  app <- open_conversation(app, failed$id)
+  history_pz_expect_log(app, "echo: second")
+  paparazzi::pz_expect_exists(app, footer)
+  paparazzi::pz_wait_for_shiny_idle(app)
   expect_identical(count_of(app, "echo: second"), 1L)
-  expect_identical(app$get_value(output = "provider_calls"), "0")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(app, output = "provider_calls"),
+    "0"
+  )
+  paparazzi::pz_close(app)
 })

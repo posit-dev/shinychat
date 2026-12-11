@@ -256,63 +256,10 @@ seed_saved_conversation <- function(
 }
 
 # Reach a stored conversation from a browser page that has just opened
-# (public url-mode restore). shinytest2 0.5.1's AppDriver has no URL
-# argument, so the page is navigated to `?shinychat_conversation_id=<id>`;
-# that assignment is a full page load, so the new Shiny session restores
-# through the public url input. Two things shinytest2 caches at
-# AppDriver$new() do not survive the navigation, so they are refreshed
-# here: the one-shot tracer (wait_for_idle() needs window.shinytest2) is
-# re-injected once the new page is connected, and the test-snapshot URL
-# (get_value() reads it over HTTP) names the new session id. The
-# __shinychat_nav marker keeps the old page's session from winning the
-# poll.
-open_conversation <- function(app, id) {
-  app$run_js(sprintf(
-    "window.__shinychat_nav = true; window.location.search = '?shinychat_conversation_id=%s'",
-    id
-  ))
-  deadline <- Sys.time() + 30
-  poll <- function(js) {
-    tryCatch(app$get_js(js), error = function(e) NULL)
-  }
-  repeat {
-    url <- poll(paste(
-      "(!window.__shinychat_nav && window.Shiny?.shinyapp?.getTestSnapshotBaseUrl)",
-      "? window.Shiny.shinyapp.getTestSnapshotBaseUrl({fullUrl: true}) : null"
-    ))
-    if (is.character(url) && nzchar(url)) {
-      break
-    }
-    if (Sys.time() > deadline) {
-      stop("The navigated page did not open a Shiny session")
-    }
-    Sys.sleep(0.1)
-  }
-  private_env <- app$.__enclos_env__$private
-  if (bindingIsLocked("shiny_test_url", private_env)) {
-    unlockBinding("shiny_test_url", private_env)
-  }
-  private_env$shiny_test_url <- url
-  # The page is connected, so the tracer takes its already-connected path
-  # and reports ready immediately.
-  app$run_js(paste(
-    readLines(system.file(
-      "internal",
-      "js",
-      "shiny-tracer.js",
-      package = "shinytest2"
-    )),
-    collapse = "\n"
-  ))
-  repeat {
-    if (identical(poll("window.shinytest2?.ready === true"), TRUE)) {
-      break
-    }
-    if (Sys.time() > deadline) {
-      stop("The shinytest2 tracer did not load on the navigated page")
-    }
-    Sys.sleep(0.1)
-  }
+# (public url-mode restore). Paparazzi owns navigation and waits for the new
+# Shiny session; callers assign the returned page context.
+open_conversation <- function(page, id) {
+  history_pz_open_conversation(page, id)
 }
 
 # The rows an exchange node displays, as `role: text` strings, in replay

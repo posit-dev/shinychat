@@ -1,5 +1,4 @@
-Sys.setenv(SHINYTEST2_APP_DRIVER_TEST_ON_CRAN = "true")
-library(shinytest2)
+library(paparazzi)
 
 args <- commandArgs(trailingOnly = FALSE)
 file_arg <- grep("^--file=", args, value = TRUE)
@@ -25,38 +24,30 @@ if (length(only)) {
   states <- Filter(function(x) x$state %in% only, states)
 }
 
-app <- AppDriver$new(
-  app_dir,
-  name = "tool-ui-screenshots",
-  width = 900,
-  height = 700
-)
+page <- pz_open(app_dir, timeout = 20)
+on.exit(pz_close(page), add = TRUE)
+pz_device(page, width = 900, height = 700, scale = 2)
 
-cs <- app$get_chromote_session()
-
-tool_row_js <- "!!document.querySelector('.shiny-chat-tool-group, .shiny-chat-tool-call-row')"
-drilldown_open_js <- paste(
-  "!!document.querySelector(",
-  "'.shiny-chat-tool-call-row__detail:not([hidden]) .shiny-tool-card'",
-  ")"
-)
+tool_row <- ".shiny-chat-tool-group, .shiny-chat-tool-call-row"
+drilldown_open <- ".shiny-chat-tool-call-row__detail:not([hidden]) .shiny-tool-card"
+base_url <- sub("[?#].*$", "", pz_get_url(page))
 
 for (st in states) {
   message("State: ", st$state)
-  cs$go_to(paste0(app$get_url(), "?state=", st$state), delay = 2)
-  app$wait_for_js(tool_row_js, timeout = 20000)
+  pz_nav_goto(page, paste0(base_url, "?state=", st$state))
+  pz_expect_exists(page, tool_row)
 
   if (!is.null(st$click)) {
-    app$click(selector = st$click)
-    app$wait_for_js(drilldown_open_js, timeout = 5000)
-    Sys.sleep(0.5)
-  } else {
-    Sys.sleep(0.5)
+    pz_act_click(page, st$click)
+    pz_expect_exists(page, drilldown_open)
   }
 
-  out_file <- file.path(out_dir, paste0(st$state, ".png"))
-  cs$screenshot(out_file, selector = ".shiny-chat-messages-content", scale = 2)
+  pz_wait_for_shiny_idle(page)
+  pz_screenshot(
+    page,
+    file.path(out_dir, paste0(st$state, ".png")),
+    frame = pz_frame(".shiny-chat-messages-content", target_box = "content")
+  )
 }
 
-app$stop()
 message("Screenshots written to ", normalizePath(out_dir))

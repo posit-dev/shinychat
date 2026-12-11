@@ -1,0 +1,59 @@
+# Browser tests (paparazzi + headless Chrome). These are excluded from the
+# package tarball via .Rbuildignore (paparazzi is not on CRAN), so they do not
+# run under R-CMD-check.yaml; this workflow runs them from the source tree.
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "pkg-r/**"
+      - "js/dist/**"
+      - ".github/workflows/R-browser-tests.yaml"
+  pull_request:
+    paths:
+      - "pkg-r/**"
+      - "js/dist/**"
+      - ".github/workflows/R-browser-tests.yaml"
+
+name: R-browser-tests.yaml
+
+permissions: read-all
+
+jobs:
+  R-browser-tests:
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      R_KEEP_PKG_SOURCE: yes
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      # `needs: browser-tests` installs Config/Needs/browser-tests (posit-dev/paparazzi).
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::devtools, local::.
+          needs: browser-tests
+          working-directory: pkg-r
+
+      # chromote ships with paparazzi, so this reuses the installed chromote
+      # and sets CHROMOTE_CHROME to a Chrome for Testing build it downloads
+      # and caches (see
+      # https://rstudio.github.io/chromote/dev/articles/github-actions.md).
+      # latest-stable (the default chrome-version) is a deliberate choice:
+      # browser tests should track new Chrome releases rather than pin.
+      - uses: rstudio/chromote/setup-chromote@actions/v1
+
+      - name: Run browser tests
+        working-directory: pkg-r
+        shell: Rscript {0}
+        run: |
+          devtools::test(
+            filter = "browser",
+            reporter = "check",
+            stop_on_failure = TRUE
+          )

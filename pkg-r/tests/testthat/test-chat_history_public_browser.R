@@ -3,18 +3,18 @@
 # Everything here goes through package-served assets and public
 # `chat_server(history = history_options(...))` registration. The chain test
 # drives apps/history-public (steps 1-5) and apps/history-v2-bookmark
-# (step 6) with real keyboard events and button clicks, and parses the store
-# file with jsonlite::read_json() under SHINYCHAT_HISTORY_TEST_DIR at each
-# step. The driver lives in helper-history-public.R (shinytest2 0.5.1
-# pitfalls are recorded there and in test-chat_history_v2_bookmark_browser.R).
+# (step 6) with real paparazzi keyboard and pointer actions, and parses the
+# store file with jsonlite::read_json() under SHINYCHAT_HISTORY_TEST_DIR at
+# each step. The driver lives in helper-history-public.R and
+# helper-history-paparazzi.R.
 #
 # Recorded harness facts the chain relies on:
 # - A mid-pending reload cannot resume through localStorage: the active
 #   conversation id is announced only at terminal capture, so every reload
 #   here happens at a settled node. `restore_mode = "url"` is the public way
 #   to resume a pending conversation (see open_conversation()).
-# - JS navigation never ends the outgoing Shiny session; only CDP
-#   Page$reload() does, which is why pub_reload() uses it.
+# - Reloads and navigations return a fresh page context, so every
+#   pub_reload() and history_pz_goto_query() result is reassigned.
 #
 # PRODUCER COVERAGE MAP. For every message the producer sends and every
 # legacy-wire case, the passing public browser test that asserts it, or
@@ -22,7 +22,7 @@
 # in its own file named `test-chat_history_public_<topic>_browser.R`, using
 # helper-history-public.R. Files: B = test-chat_history_v2_browser.R
 # (admission app), F = test-chat_history_v2_failed_browser.R, H =
-# test-chat_history_v2_held_browser.R, S = test-history-shinytest2.R,
+# test-chat_history_v2_held_browser.R, S = test-chat_history_restore_on_reload_browser.R,
 # R = test-chat_history_v2_recovery_browser.R, U = test-chat-ui-history-browser.R,
 # P = this file.
 #
@@ -120,58 +120,74 @@
 
 test_that("public history: send, reload, edit, fail, browse and retry", {
   history_dir <- pub_setup()
-  app <- shinytest2::AppDriver$new(test_path("apps/history-public"))
-  withr::defer(app$stop())
+  page <- history_pz_open(test_path("apps/history-public"))
 
   # 1. Fresh session: the greeting shows, "one" is answered, one exchange is
   # stored, and the composer unlocks.
-  pub_wait_unlocked(app)
-  pub_wait_for(
-    app,
-    "document.querySelector('#chat').textContent.includes('Welcome')"
-  )
-  pub_send(app, "one")
-  expect_identical(pub_messages(app), c("one", "echo: one"))
+  pub_wait_unlocked(page)
+  page |>
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("Welcome", fixed = TRUE),
+      target = "#chat"
+    )
+  pub_send(page, "one")
+  expect_identical(pub_messages(page), c("one", "echo: one"))
   step1 <- pub_wait_for_node(history_dir, "n_0001")
   expect_named(step1$nodes, c("n_0000", "n_0001"))
   expect_identical(step1$active_leaf, "n_0001")
   expect_identical(step1$response_count, 1L)
   expect_identical(step1$nodes$n_0001$input$segments[[1]]$content, "one")
   expect_identical(step1$nodes$n_0001$status, "ok")
-  expect_true(app$get_js(paste0(
-    pub_composer,
-    ".getAttribute('aria-readonly') === null"
-  )))
-  expect_identical(pub_output(app, "provider_calls"), "1")
+  expect_true(paparazzi::pz_evaluate(
+    page,
+    paste0(pub_composer, ".getAttribute('aria-readonly') === null")
+  ))
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
+  )
 
   # 2. Reload the tab: the transcript comes back from the file, with no
   # greeting. "two" reaches the provider with "one" in its context.
   bytes1 <- pub_record_bytes(history_dir)
-  pub_reload(app)
-  pub_wait_for(app, paste0(pub_log_text, ".includes('echo: one')"))
-  pub_wait_unlocked(app)
-  pub_wait_idle(app)
-  expect_identical(pub_messages(app), c("one", "echo: one"))
-  expect_false(app$get_js(
+  page <- pub_reload(page)
+  page |> history_pz_expect_log("echo: one")
+  pub_wait_unlocked(page)
+  pub_wait_idle(page)
+  expect_identical(pub_messages(page), c("one", "echo: one"))
+  expect_false(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('#chat').textContent.includes('Welcome')"
   ))
-  expect_identical(pub_output(app, "provider_calls"), "0")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "0"
+  )
   expect_identical(pub_record_bytes(history_dir), bytes1)
-  pub_track_actions(app)
-  pub_send(app, "two")
-  expect_identical(pub_messages(app), c("one", "echo: one", "two", "echo: two"))
+  pub_track_actions(page)
+  pub_send(page, "two")
+  expect_identical(
+    pub_messages(page),
+    c("one", "echo: one", "two", "echo: two")
+  )
   # The server acknowledged the one submission with input_received.
   expect_identical(
-    app$get_js(
+    paparazzi::pz_evaluate(
+      page,
       "actions.filter(a => a.type === 'input_received').length"
     ),
     1L
   )
-  expect_identical(pub_output(app, "provider_calls"), "1")
   expect_identical(
-    pub_output(app, "provider_context"),
-    "user:one|assistant:echo: one"
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
   )
+  page |>
+    paparazzi::pz_expect_shiny_value(
+      "user:one|assistant:echo: one",
+      output = "provider_context",
+      compare = identical
+    )
   step2 <- pub_wait_for_node(history_dir, "n_0002")
   # The first exchange is unchanged except for its new child.
   expect_identical(step2$nodes$n_0001$children, list("n_0002"))
@@ -183,18 +199,20 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
 
   # 3. Edit "two" to "two prime": a sibling appears with 2 / 2 controls, and
   # the original branch stays in the file.
-  pub_edit_last(app, "two prime")
-  pub_wait_settled(app, "echo: two prime")
-  pub_wait_sibling_label(app, "2 / 2")
+  pub_edit_last(page, "two prime")
+  pub_wait_settled(page, "echo: two prime")
+  pub_wait_sibling_label(page, "2 / 2")
   expect_identical(
-    pub_messages(app),
+    pub_messages(page),
     c("one", "echo: one", "two prime", "echo: two prime")
   )
   # The provider saw only the edited exchange's parent context.
-  expect_identical(
-    pub_output(app, "provider_context"),
-    "user:one|assistant:echo: one"
-  )
+  page |>
+    paparazzi::pz_expect_shiny_value(
+      "user:one|assistant:echo: one",
+      output = "provider_context",
+      compare = identical
+    )
   step3 <- pub_wait_for_node(history_dir, "n_0003")
   expect_identical(step3$nodes$n_0001$children, list("n_0002", "n_0003"))
   expect_identical(step3$nodes$n_0001$selected_child, "n_0003")
@@ -203,7 +221,8 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   expect_identical(step3$nodes$n_0003$input$segments[[1]]$content, "two prime")
   # The edit projection names the staged replacement.
   expect_identical(
-    app$get_js(
+    paparazzi::pz_evaluate(
+      page,
       "actions.filter(a => a.type === 'history_edit_projection').map(a => a.exchange_id)"
     ),
     list("n_0003")
@@ -212,29 +231,33 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
   # 4. With the restore callback throwing, editing again fails before the
   # provider: the attempt shows as not sent, no provider call is made, and
   # the file holds a not_sent node.
-  calls_before <- pub_output(app, "provider_calls")
-  pub_set_fault(app, "throw")
-  pub_edit_last(app, "two failed")
-  pub_wait_not_sent(app)
-  expect_identical(pub_not_sent_count(app), 1L)
+  calls_before <- paparazzi::pz_get_shiny_value(page, output = "provider_calls")
+  pub_set_fault(page, "throw")
+  pub_edit_last(page, "two failed")
+  pub_wait_not_sent(page)
+  expect_identical(pub_not_sent_count(page), 1L)
   expect_identical(
-    pub_messages(app)[3],
+    pub_messages(page)[3],
     "two failed"
   )
-  expect_false(app$get_js(paste0(
-    pub_log_text,
-    ".includes('echo: two failed')"
-  )))
-  expect_identical(pub_output(app, "provider_calls"), calls_before)
-  expect_identical(pub_sibling_label(app), "3 / 3")
+  expect_false(paparazzi::pz_evaluate(
+    page,
+    paste0(pub_log_text, ".includes('echo: two failed')")
+  ))
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    calls_before
+  )
+  expect_identical(pub_sibling_label(page), "3 / 3")
   pub_wait_for(
-    app,
+    page,
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  expect_true(app$get_js(
+  expect_true(paparazzi::pz_evaluate(
+    page,
     "document.querySelector('.shiny-chat-readonly-message').textContent.includes('This message was not sent')"
   ))
-  expect_true(pub_has_button(app, "Retry message"))
+  expect_true(pub_has_button(page, "Retry message"))
   step4 <- pub_record(history_dir)
   expect_identical(
     step4$nodes$n_0001$children,
@@ -253,46 +276,64 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
 
   # 5. The sibling buttons walk between the original, the edit and the
   # failed attempt; each displays correctly.
-  pub_sibling_key(app, "Previous")
-  pub_wait_settled(app, "echo: two prime")
-  pub_wait_sibling_label(app, "2 / 3")
-  expect_identical(pub_not_sent_count(app), 0L)
-  pub_sibling_key(app, "Previous")
-  pub_wait_settled(app, "echo: two")
-  pub_wait_sibling_label(app, "1 / 3")
-  expect_false(app$get_js(paste0(pub_log_text, ".includes('two prime')")))
-  pub_sibling_key(app, "Next")
-  pub_sibling_key(app, "Next")
-  pub_wait_not_sent(app)
-  pub_wait_sibling_label(app, "3 / 3")
-  expect_identical(pub_messages(app)[3], "two failed")
-  expect_identical(pub_output(app, "provider_calls"), calls_before)
+  pub_sibling_key(page, "Previous")
+  pub_wait_settled(page, "echo: two prime")
+  pub_wait_sibling_label(page, "2 / 3")
+  expect_identical(pub_not_sent_count(page), 0L)
+  pub_sibling_key(page, "Previous")
+  page |>
+    history_pz_expect_last_log("echo: two") |>
+    pub_wait_idle() |>
+    pub_wait_unlocked_or_readonly()
+  pub_wait_sibling_label(page, "1 / 3")
+  expect_false(paparazzi::pz_evaluate(
+    page,
+    paste0(pub_log_text, ".includes('two prime')")
+  ))
+  pub_sibling_key(page, "Next")
+  pub_sibling_key(page, "Next")
+  pub_wait_not_sent(page)
+  pub_wait_sibling_label(page, "3 / 3")
+  expect_identical(pub_messages(page)[3], "two failed")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    calls_before
+  )
   step5 <- pub_record(history_dir)
   expect_identical(step5$active_leaf, "n_0004")
   expect_identical(step5$nodes$n_0004, step4$nodes$n_0004)
 
   # Reload: the failed position comes back faithfully, with no provider call.
   bytes5 <- pub_record_bytes(history_dir)
-  pub_reload(app)
-  pub_wait_not_sent(app)
+  page <- pub_reload(page)
+  pub_wait_not_sent(page)
   pub_wait_for(
-    app,
+    page,
     "document.querySelector('#chat .shiny-chat-readonly-message') !== null"
   )
-  expect_identical(pub_messages(app)[3], "two failed")
-  expect_identical(pub_sibling_label(app), "3 / 3")
-  expect_true(pub_has_button(app, "Retry message"))
-  expect_identical(pub_output(app, "provider_calls"), "0")
+  expect_identical(pub_messages(page)[3], "two failed")
+  expect_identical(pub_sibling_label(page), "3 / 3")
+  expect_true(pub_has_button(page, "Retry message"))
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "0"
+  )
   expect_identical(pub_record_bytes(history_dir), bytes5)
 
   # Retry with the fault cleared (the new session starts healthy) recovers
   # the position as a new sibling and keeps the failed attempt on file.
-  expect_identical(pub_output(app, "fault_mode"), "none")
-  pub_click_button(app, "Retry message")
-  pub_wait_settled(app, "echo: two failed")
-  pub_wait_sibling_label(app, "4 / 4")
-  expect_identical(pub_not_sent_count(app), 0L)
-  expect_identical(pub_output(app, "provider_calls"), "1")
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "fault_mode"),
+    "none"
+  )
+  pub_click_button(page, "Retry message")
+  pub_wait_settled(page, "echo: two failed")
+  pub_wait_sibling_label(page, "4 / 4")
+  expect_identical(pub_not_sent_count(page), 0L)
+  expect_identical(
+    paparazzi::pz_get_shiny_value(page, output = "provider_calls"),
+    "1"
+  )
   step5b <- pub_wait_for_node(history_dir, "n_0005")
   expect_identical(
     step5b$nodes$n_0001$children,
@@ -310,30 +351,21 @@ test_that("public history: send, reload, edit, fail, browse and retry", {
 })
 
 test_that("public history: a settled response's bookmark restores the same node", {
-  skip_if_shinytest2_unavailable()
-  history_dir <- withr::local_tempdir()
+  history_dir <- pub_setup("bookmark")
   bookmark_dir <- withr::local_tempdir()
-  withr::local_envvar(
-    SHINYCHAT_HISTORY_TEST_DIR = history_dir,
-    SHINYCHAT_BOOKMARK_DIR = bookmark_dir,
-    SHINYCHAT_TEST_RESTORE_MODE = "bookmark",
-    SHINYCHAT_DETERMINISTIC_CHAT = normalizePath(test_path(
-      "helper-deterministic-chat.R"
-    ))
-  )
+  withr::local_envvar(SHINYCHAT_BOOKMARK_DIR = bookmark_dir)
   app_dir <- test_path("apps/history-v2-bookmark")
-  state_id_in_url <- "new URLSearchParams(window.location.search).get('_state_id_')"
 
   # 6. A settled response puts ?_state_id_= in window.location.search.
-  app <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(app$stop())
-  pub_wait_unlocked(app)
-  pub_wait_for(
-    app,
-    "document.querySelector('#chat').textContent.includes('Welcome')"
-  )
-  expect_identical(app$get_js("window.location.search"), "")
-  pub_send(app, "A")
+  page <- history_pz_open(app_dir)
+  pub_wait_unlocked(page)
+  page |>
+    paparazzi::pz_expect_text(
+      paparazzi::pz_regex("Welcome", fixed = TRUE),
+      target = "#chat"
+    )
+  expect_identical(paparazzi::pz_evaluate(page, "window.location.search"), "")
+  pub_send(page, "A")
   state_a <- NULL
   deadline <- Sys.time() + 15
   while (is.null(state_a) && Sys.time() < deadline) {
@@ -341,7 +373,7 @@ test_that("public history: a settled response's bookmark restores the same node"
     Sys.sleep(0.05)
   }
   expect_type(state_a, "character")
-  pub_send(app, "B")
+  pub_send(page, "B")
   # The bookmark is minted after the node is saved: wait for B's own state
   # id in the file, then for the address bar to carry it.
   stored <- NULL
@@ -358,7 +390,7 @@ test_that("public history: a settled response's bookmark restores the same node"
   expect_false(identical(state_id, state_a))
   search <- paste0("?_state_id_=", state_id)
   pub_wait_for(
-    app,
+    page,
     sprintf("window.location.search === '%s'", search)
   )
   expect_match(state_id, "^[A-Za-z0-9]+$")
@@ -368,20 +400,25 @@ test_that("public history: a settled response's bookmark restores the same node"
   # Assigning that search in a new load restores the same node: the whole
   # transcript, no greeting, and the record unchanged.
   bytes <- pub_record_bytes(history_dir)
-  fresh <- shinytest2::AppDriver$new(app_dir)
-  withr::defer(fresh$stop())
-  fresh$run_js(sprintf("window.location.search = '%s'", search))
-  pub_wait_for(fresh, paste0(pub_log_text, ".includes('echo: B')"))
+  fresh <- history_pz_open(app_dir)
+  fresh <- history_pz_goto_query(fresh, paste0("_state_id_=", state_id))
+  fresh |> history_pz_expect_log("echo: B")
   pub_wait_unlocked(fresh)
   pub_wait_idle(fresh)
   expect_identical(pub_messages(fresh), c("A", "echo: A", "B", "echo: B"))
-  expect_false(fresh$get_js(
+  expect_false(paparazzi::pz_evaluate(
+    fresh,
     "document.querySelector('#chat').textContent.includes('Welcome')"
   ))
-  expect_identical(fresh$get_js("window.location.search"), search)
-  expect_identical(pub_record_bytes(history_dir), bytes)
   expect_identical(
-    pub_output(fresh, "active"),
-    paste(stored$id, stored$title, sep = ":")
+    paparazzi::pz_evaluate(fresh, "window.location.search"),
+    search
   )
+  expect_identical(pub_record_bytes(history_dir), bytes)
+  fresh |>
+    paparazzi::pz_expect_shiny_value(
+      paste(stored$id, stored$title, sep = ":"),
+      output = "active",
+      compare = identical
+    )
 })

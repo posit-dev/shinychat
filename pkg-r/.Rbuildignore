@@ -17,3 +17,8 @@
 ^vignettes/scripts$
 ^inst/lib/shiny/.*\.map$
 ^\.shinychat$
+# Browser tests need paparazzi (not on CRAN); run them from a source checkout.
+^tests/testthat/test-.*[-_]browser\.R$
+^tests/testthat/helper-history-paparazzi\.R$
+^tests/testthat/helper-history-public\.R$
+^tests/testthat/apps$
