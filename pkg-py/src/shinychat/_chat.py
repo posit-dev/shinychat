@@ -506,8 +506,6 @@ class Chat:
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
             self._user_submit_effects: list[Effect_] = []
-            # Keyed by submission sequence; an entry is removed when its
-            # last participant finishes.
             self._submit_barriers: dict[int, _SubmitBarrier] = {}
 
             @reactive.extended_task
@@ -914,11 +912,8 @@ class Chat:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
                 except Exception as e:
-                    # A handler that raised has finished: its failure makes
-                    # the exchange an error outcome (as R's
-                    # on_response_error does), settled now if it was the last
-                    # participant. A conclusion failure is not a handler
-                    # failure and never replaces this error.
+                    # A raised handler marks its exchange an error outcome,
+                    # as R's on_response_error does.
                     if participating is not None:
                         await self._finish_submit_handler(
                             participating,
@@ -2456,10 +2451,7 @@ class Chat:
         Concluding waits for every participant, whatever order Shiny ran or
         finished them in, so an earlier notice-only handler cannot settle
         the exchange ahead of a later streaming one. A participant destroyed
-        before its run started never runs, so it is not waited for. Any
-        participant's failure makes the conclusion an error outcome.
-        ``interrupted`` (the handler raised or was cancelled) keeps a
-        conclusion failure from replacing the handler's own error.
+        before its run started never runs, so it is not waited for.
         """
         barrier = self._submit_barriers.get(sequence)
         if barrier is None or handler not in barrier.pending:
