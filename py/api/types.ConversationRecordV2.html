@@ -438,6 +438,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   <li><a href="#attributes" id="toc-attributes" class="nav-link" data-scroll-target="#attributes">Attributes</a></li>
   <li><a href="#methods" id="toc-methods" class="nav-link" data-scroll-target="#methods">Methods</a>
   <ul class="collapse">
+  <li><a href="#shinychat.types.ConversationRecordV2.append_message" id="toc-shinychat.types.ConversationRecordV2.append_message" class="nav-link" data-scroll-target="#shinychat.types.ConversationRecordV2.append_message">append_message</a></li>
   <li><a href="#shinychat.types.ConversationRecordV2.checkpoint_leaf" id="toc-shinychat.types.ConversationRecordV2.checkpoint_leaf" class="nav-link" data-scroll-target="#shinychat.types.ConversationRecordV2.checkpoint_leaf">checkpoint_leaf</a></li>
   <li><a href="#shinychat.types.ConversationRecordV2.iter_visible_inputs" id="toc-shinychat.types.ConversationRecordV2.iter_visible_inputs" class="nav-link" data-scroll-target="#shinychat.types.ConversationRecordV2.iter_visible_inputs">iter_visible_inputs</a></li>
   <li><a href="#shinychat.types.ConversationRecordV2.newest_child" id="toc-shinychat.types.ConversationRecordV2.newest_child" class="nav-link" data-scroll-target="#shinychat.types.ConversationRecordV2.newest_child">newest_child</a></li>
@@ -485,47 +486,57 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </thead>
 <tbody>
 <tr class="odd">
+<td><a href="#shinychat.types.ConversationRecordV2.append_message">append_message</a></td>
+<td>Append a complete message in commit order.</td>
+</tr>
+<tr class="even">
 <td><a href="#shinychat.types.ConversationRecordV2.checkpoint_leaf">checkpoint_leaf</a></td>
 <td>Remembered coherent destination within a subtree, never its parent.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><a href="#shinychat.types.ConversationRecordV2.iter_visible_inputs">iter_visible_inputs</a></td>
 <td>Yield <code>(exchange id, display index)</code> for each input-bearing</td>
 </tr>
-<tr class="odd">
+<tr class="even">
 <td><a href="#shinychat.types.ConversationRecordV2.newest_child">newest_child</a></td>
 <td>Newest eligible child; insertion order breaks timestamp ties.</td>
 </tr>
-<tr class="even">
+<tr class="odd">
 <td><a href="#shinychat.types.ConversationRecordV2.open_exchange">open_exchange</a></td>
 <td>Open one ordinary input-bearing exchange and select it.</td>
 </tr>
 </tbody>
 </table>
+<section id="shinychat.types.ConversationRecordV2.append_message" class="level3">
+<h3 class="anchored" data-anchor-id="shinychat.types.ConversationRecordV2.append_message">append_message</h3>
+<div class="sourceCode" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.append_message(exchange_id, message, <span class="op">*</span>, settles<span class="op">=</span><span class="va">True</span>)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
+<p>Append a complete message in commit order.</p>
+<p>A complete assistant message settles its node unless <code>settles</code> is false, which retains it as display inside a pending exchange that a later response will settle.</p>
+</section>
 <section id="shinychat.types.ConversationRecordV2.checkpoint_leaf" class="level3">
 <h3 class="anchored" data-anchor-id="shinychat.types.ConversationRecordV2.checkpoint_leaf">checkpoint_leaf</h3>
-<div class="sourceCode" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.checkpoint_leaf(node_id)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
+<div class="sourceCode" id="cb3"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.checkpoint_leaf(node_id)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 <p>Remembered coherent destination within a subtree, never its parent.</p>
 </section>
 <section id="shinychat.types.ConversationRecordV2.iter_visible_inputs" class="level3">
 <h3 class="anchored" data-anchor-id="shinychat.types.ConversationRecordV2.iter_visible_inputs">iter_visible_inputs</h3>
-<div class="sourceCode" id="cb3"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.iter_visible_inputs()</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
+<div class="sourceCode" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.iter_visible_inputs()</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 <p>Yield <code>(exchange id, display index)</code> for each input-bearing exchange on the active path, in display order.</p>
 <p>The display index is the position of the exchange’s input message in the rendered transcript: an input occupies one slot, and each of the exchange’s messages occupies one.</p>
 </section>
 <section id="shinychat.types.ConversationRecordV2.newest_child" class="level3">
 <h3 class="anchored" data-anchor-id="shinychat.types.ConversationRecordV2.newest_child">newest_child</h3>
-<div class="sourceCode" id="cb4"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.newest_child(children)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
+<div class="sourceCode" id="cb5"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.newest_child(children)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 <p>Newest eligible child; insertion order breaks timestamp ties.</p>
 </section>
 <section id="shinychat.types.ConversationRecordV2.open_exchange" class="level3">
 <h3 class="anchored" data-anchor-id="shinychat.types.ConversationRecordV2.open_exchange">open_exchange</h3>
-<div class="sourceCode" id="cb5"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.open_exchange(</span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    exchange_id,</span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    message,</span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>    <span class="op">*</span>,</span>
-<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    parent_id<span class="op">=</span><span class="va">None</span>,</span>
-<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>types.ConversationRecordV2.open_exchange(</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    exchange_id,</span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    message,</span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    <span class="op">*</span>,</span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>    parent_id<span class="op">=</span><span class="va">None</span>,</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>)</span></code><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></pre></div>
 <p>Open one ordinary input-bearing exchange and select it.</p>
 <p><code>parent_id</code> defaults to the active leaf (ordinary acceptance). A staged edit/retry passes its target’s valid parent explicitly: the node is recorded and selected before any fallible preparation, so the attempt survives preparation failure and is never silently lost — while sharing this one construction and linking lifecycle with ordinary exchanges. Either way the whole ancestor path’s selection pointers move to the new node, which for the default case is exactly the prior active path.</p>
 

@@ -275,7 +275,7 @@ Back up history before upgrading, if possible
 <li><code>append_message_stream()</code>, and the root <code>message_stream_context()</code>, raise <code>RuntimeError</code> before they consume the message iterable. The caller still owns that iterable and should close or skip it.</li>
 <li>The composer holds submissions until history initializes.</li>
 </ul>
-<p>Use <code>Chat(greeting=...)</code> for welcome text. A greeting can be a string, or a callable that returns content. <code>chat_greeting()</code> accepts streamed content. A restored conversation does not show its greeting; a fresh chat shows it after the decision.</p>
+<p>Use <code>Chat(greeting=...)</code> for welcome text. A greeting can be a string, or a callable that returns content. <code>chat_greeting()</code> accepts streamed content. A restored conversation does not show its greeting; a fresh chat shows it after the decision. Starting a new chat and deleting the active conversation both start a fresh chat, so each shows the greeting again. Deleting a different conversation does not. If a callable greeting raises, shinychat warns and the chat, New chat, or delete still completes without a greeting.</p>
 <div class="sourceCode" id="cb2"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="im">from</span> shinychat <span class="im">import</span> Chat</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="co"># Inside your server function:</span></span>

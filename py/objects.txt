@@ -158,6 +158,8 @@ shinychat.types.ConversationRecord py:class 1 api/types.ConversationRecord.html#
 shinychat._history_types.ConversationRecord py:class 1 api/types.ConversationRecord.html#shinychat.types.ConversationRecord shinychat.types.ConversationRecord
 shinychat.types.ConversationRecordV1 py:class 1 api/types.ConversationRecordV1.html#shinychat.types.ConversationRecordV1 -
 shinychat._history_types.ConversationRecordV1 py:class 1 api/types.ConversationRecordV1.html#shinychat.types.ConversationRecordV1 shinychat.types.ConversationRecordV1
+shinychat.types.ConversationRecordV2.append_message py:function 1 api/types.ConversationRecordV2.html#shinychat.types.ConversationRecordV2.append_message -
+shinychat._history_types.ConversationRecordV2.append_message py:function 1 api/types.ConversationRecordV2.html#shinychat.types.ConversationRecordV2.append_message shinychat.types.ConversationRecordV2.append_message
 shinychat.types.ConversationRecordV2.checkpoint_leaf py:function 1 api/types.ConversationRecordV2.html#shinychat.types.ConversationRecordV2.checkpoint_leaf -
 shinychat._history_types.ConversationRecordV2.checkpoint_leaf py:function 1 api/types.ConversationRecordV2.html#shinychat.types.ConversationRecordV2.checkpoint_leaf shinychat.types.ConversationRecordV2.checkpoint_leaf
 shinychat.types.ConversationRecordV2.iter_visible_inputs py:function 1 api/types.ConversationRecordV2.html#shinychat.types.ConversationRecordV2.iter_visible_inputs -
