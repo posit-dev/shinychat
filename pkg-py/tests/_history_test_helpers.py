@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
+from shiny import reactive
+
 if TYPE_CHECKING:
+    from shinychat import Chat
     from shinychat._history_controller import HistoryController
 from shinychat._history_types import (
     ConversationNode,
@@ -133,3 +137,34 @@ async def append_reply(chat: Any, content: str) -> None:
         if status != "running" and chat._transcript.active_stream_id is None:
             return
         await asyncio.sleep(0.005)
+
+
+async def settle_chat(chat: Chat, *, timeout: float = 5) -> None:
+    """Wait until `chat` has no stream running and its settlement is delivered.
+
+    Shared by the harness `settled()` methods in the history tests.
+    """
+    # A submission or retry can publish its accepted input without flushing,
+    # so the handler that starts the provider stream has not run yet. Flush
+    # first, or the wait below sees an idle chat and returns early while the
+    # new node is still pending.
+    await reactive.flush()
+
+    async def wait() -> None:
+        while True:
+            with reactive.isolate():
+                status = chat.latest_message_stream.status()
+            if (
+                status != "running"
+                and chat._transcript.active_stream_id is None
+            ):
+                return
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait(), timeout=timeout)
+    await reactive.flush()
+    # Deliver the response settlement the stream's end scheduled; the
+    # production wake-up needs a real server flush.
+    await asyncio.wait_for(
+        chat._join_response_settlement_pump(), timeout=timeout
+    )
