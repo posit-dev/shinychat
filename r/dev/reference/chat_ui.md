@@ -33,7 +33,7 @@ chat_ui(
   submit_key = c("enter", "enter+modifier"),
   allow_attachments = NULL,
   tool_grouping = c("tool", "none", "all"),
-  messages = NULL
+  messages = deprecated()
 )
 ```
 
@@ -218,39 +218,10 @@ chat_ui(
 
 - messages:
 
-  Deprecated. A list of messages to prepopulate the chat with. Startup
-  messages can't be recorded by the conversation-history feature. Use
-  `greeting` for a startup message,
+  **\[deprecated\]** Removed; supplying `messages` is an error. Use
+  `greeting` for a startup message, or
   [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
-  to replay messages from the server, or set `history = FALSE` in
-  [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
-  if you're managing conversation state yourself. Each message can be
-  one of the following:
-
-  - A string, which is interpreted as markdown and rendered to HTML on
-    the client.
-
-    - To prevent interpreting as markdown, mark the string as
-      [`htmltools::HTML()`](https://rstudio.github.io/htmltools/reference/HTML.html).
-
-  - A UI element.
-
-    - This includes
-      [`htmltools::tagList()`](https://rstudio.github.io/htmltools/reference/tagList.html),
-      which takes UI elements (including strings) as children. Strings
-      inside a tagList are literal text (HTML-escaped), not markdown.
-      Use
-      [`htmltools::HTML()`](https://rstudio.github.io/htmltools/reference/HTML.html)
-      for trusted raw HTML strings.
-
-  - A named list of `content` and `role`. The `content` can contain
-    content as described above, and the `role` can be "assistant" or
-    "user".
-
-  - Advanced: a [`list()`](https://rdrr.io/r/base/list.html) mixing bare
-    strings and UI elements interleaves markdown and HTML in one
-    message, in order. This API is provisional and may change in a
-    future release.
+  to add messages from the server.
 
 ## Value
 

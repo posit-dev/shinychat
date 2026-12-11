@@ -18,7 +18,7 @@ chat_mod_ui(
   id,
   ...,
   client = deprecated(),
-  messages = NULL,
+  messages = deprecated(),
   allow_attachments = TRUE
 )
 
@@ -49,9 +49,10 @@ chat_mod_server(
 
 - messages:
 
-  Initial messages shown in the chat, used only when `client` doesn't
-  already contain turns. Passed to `messages` in
-  [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md).
+  **\[deprecated\]** Removed; supplying `messages` is an error. Use
+  `greeting` for a startup message, or
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+  to add messages from the server.
 
 - allow_attachments:
 

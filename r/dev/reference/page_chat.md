@@ -29,7 +29,7 @@ page_chat(
   toolbar_input = NULL,
   navbar_options = NULL,
   sidebar = TRUE,
-  messages = NULL,
+  messages = deprecated(),
   greeting = NULL,
   placeholder = "Enter a message...",
   width = "min(clamp(680px, 50vw, 760px), 100%)",
@@ -134,7 +134,14 @@ page_chat(
   [`chat_sidebar()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_sidebar.md)
   with `history = NULL` defaults to `TRUE` here.
 
-- messages, greeting, placeholder, width, icon_assistant, icon_send,
+- messages:
+
+  **\[deprecated\]** Removed; supplying `messages` is an error. Use
+  `greeting` for a startup message, or
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+  to add messages from the server.
+
+- greeting, placeholder, width, icon_assistant, icon_send,
   enable_cancel, allow_attachments, footer, drawer:
 
   Common arguments passed to
@@ -276,7 +283,7 @@ artifact_content <- function(label) {
 
 ui <- page_chat(
   "Assistant",
-  messages = "Welcome! Ask a question to get started.",
+  greeting = "Welcome! Ask a question to get started.",
   # This example answers with a hand-written loop, so unlock the composer
   # at startup rather than waiting for a history-enabled chat_server().
   history = FALSE,

@@ -37,6 +37,21 @@
   An app with its own chat loop has no history to wire up: pass
   `chat_ui(history = FALSE)` instead.
 
+- The deprecated `messages` argument is removed from
+  [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md),
+  [`page_chat()`](https://posit-dev.github.io/shinychat/r/dev/reference/page_chat.md),
+  [`chat_mod_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_mod_ui.md),
+  and
+  [`chat_app()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md).
+  Supplying it now errors. Use `greeting` for a startup message, or
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+  to add messages from the server. Replace
+  `chat_ui("chat", messages = "Hello!")` with
+  `chat_ui("chat", greeting = "Hello!")`. A greeting is dismissed when
+  the conversation starts, including when the server appends or streams
+  a message, so use `chat_greeting("Hello!", persistent = TRUE)` to keep
+  it on screen.
+
 ### New features and improvements
 
 - [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)

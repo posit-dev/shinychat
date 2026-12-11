@@ -7,20 +7,16 @@ which takes the same
 [`history_options()`](https://posit-dev.github.io/shinychat/r/dev/reference/history_options.md):
 `chat_server(id, client, history = history_options(...))`.
 
-History must be configured when
+History can't be attached after `chat_server(history = FALSE)`, and
+there is no dynamic attach or withdraw API. Apps that attached history
+mid-session, or withdrew it with the returned `cancel()`, must decide up
+front: call
 [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
-runs. A chat that was announced to the browser as history-off by
-`chat_server(history = FALSE)` can't have history attached afterwards,
-and there is no replacement dynamic-attachment or withdrawal API. Code
-that attached history conditionally in mid-session, or called the
-returned `cancel()` function to withdraw it, must be restructured:
-decide up front and call
+with `history = history_options(...)` or `history = FALSE`. Register
+`on_save` and `on_restore` callbacks with `chat$history$on_save()` and
+`chat$history$on_restore()` on the object
 [`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md)
-with `history = history_options(...)` or `history = FALSE`. To keep
-`on_save` and `on_restore` callbacks, register them with
-`chat$history$on_save()` and `chat$history$on_restore()` on the object
-returned by
-[`chat_server()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_app.md).
+returns.
 
 Apps that run their own chat loop with
 [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md)
@@ -38,7 +34,7 @@ chat_enable_history(...)
 
 - ...:
 
-  Ignored. Any call errors.
+  Ignored.
 
 ## Value
 

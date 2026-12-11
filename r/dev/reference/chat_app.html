@@ -84,7 +84,8 @@ sure to create a new chat client for each user session.</p>
 <span>  greeting <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  history <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>  bookmark_store <span class="op">=</span> <span class="st">"url"</span>,</span>
-<span>  app_options <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span></span>
+<span>  app_options <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
+<span>  messages <span class="op">=</span> <span class="fu">deprecated</span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="fu">chat_server</span><span class="op">(</span></span>
@@ -160,6 +161,12 @@ limitations; or disable bookmarking by setting this to <code>"disable"</code>.</
 <dt id="arg-app-options">app_options<a class="anchor" aria-label="anchor" href="#arg-app-options"></a></dt>
 <dd><p>A list passed to the <code>options</code> argument of
 <code><a href="https://rdrr.io/pkg/shiny/man/shinyApp.html" class="external-link">shiny::shinyApp()</a></code>.</p></dd>
+
+
+<dt id="arg-messages">messages<a class="anchor" aria-label="anchor" href="#arg-messages"></a></dt>
+<dd><p><a href="https://lifecycle.r-lib.org/articles/stages.html#deprecated" class="external-link"><img src="figures/lifecycle-deprecated.svg" alt="[Deprecated]"></a> Removed; supplying
+<code>messages</code> is an error. Use <code>greeting</code> for a startup message, or
+<code><a href="chat_append.html">chat_append()</a></code> to add messages from the server.</p></dd>
 
 
 <dt id="arg-bookmark-on-input">bookmark_on_input<a class="anchor" aria-label="anchor" href="#arg-bookmark-on-input"></a></dt>

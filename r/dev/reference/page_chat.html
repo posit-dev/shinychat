@@ -91,7 +91,7 @@ composes <code>page_chat()</code> with <code><a href="chat_app.html">chat_server
 <span>  toolbar_input <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  navbar_options <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  sidebar <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  messages <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  messages <span class="op">=</span> <span class="fu">deprecated</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  greeting <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  placeholder <span class="op">=</span> <span class="st">"Enter a message..."</span>,</span>
 <span>  width <span class="op">=</span> <span class="st">"min(clamp(680px, 50vw, 760px), 100%)"</span>,</span>
@@ -179,7 +179,12 @@ its history defaults to <code>FALSE</code>. A <code><a href="chat_sidebar.html">
 defaults to <code>TRUE</code> here.</p></dd>
 
 
-<dt id="arg-messages-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer">messages, greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer<a class="anchor" aria-label="anchor" href="#arg-messages-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer"></a></dt>
+<dt id="arg-messages">messages<a class="anchor" aria-label="anchor" href="#arg-messages"></a></dt>
+<dd><p><a href="https://lifecycle.r-lib.org/articles/stages.html#deprecated" class="external-link"><img src="figures/lifecycle-deprecated.svg" alt="[Deprecated]"></a> Removed; supplying <code>messages</code> is an error. Use <code>greeting</code>
+for a startup message, or <code><a href="chat_append.html">chat_append()</a></code> to add messages from the server.</p></dd>
+
+
+<dt id="arg-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer">greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer<a class="anchor" aria-label="anchor" href="#arg-greeting-placeholder-width-icon-assistant-icon-send-enable-cancel-allow-attachments-footer-drawer"></a></dt>
 <dd><p>Common arguments passed to <code><a href="chat_ui.html">chat_ui()</a></code>.</p></dd>
 
 
@@ -286,7 +291,7 @@ layouts should continue using <code><a href="chat_ui.html">chat_ui()</a></code> 
 <span class="r-in"><span></span></span>
 <span class="r-in"><span><span class="va">ui</span> <span class="op">&lt;-</span> <span class="fu">page_chat</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="st">"Assistant"</span>,</span></span>
-<span class="r-in"><span>  messages <span class="op">=</span> <span class="st">"Welcome! Ask a question to get started."</span>,</span></span>
+<span class="r-in"><span>  greeting <span class="op">=</span> <span class="st">"Welcome! Ask a question to get started."</span>,</span></span>
 <span class="r-in"><span>  <span class="co"># This example answers with a hand-written loop, so unlock the composer</span></span></span>
 <span class="r-in"><span>  <span class="co"># at startup rather than waiting for a history-enabled chat_server().</span></span></span>
 <span class="r-in"><span>  history <span class="op">=</span> <span class="cn">FALSE</span>,</span></span>

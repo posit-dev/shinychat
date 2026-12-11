@@ -24,7 +24,8 @@ chat_app(
   greeting = NULL,
   history = TRUE,
   bookmark_store = "url",
-  app_options = list()
+  app_options = list(),
+  messages = deprecated()
 )
 
 chat_server(
@@ -115,6 +116,13 @@ chat_server(
 
   A list passed to the `options` argument of
   [`shiny::shinyApp()`](https://rdrr.io/pkg/shiny/man/shinyApp.html).
+
+- messages:
+
+  **\[deprecated\]** Removed; supplying `messages` is an error. Use
+  `greeting` for a startup message, or
+  [`chat_append()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_append.md)
+  to add messages from the server.
 
 - bookmark_on_input:
 

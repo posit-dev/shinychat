@@ -72,7 +72,7 @@ chat_server() in chat_ui()."><meta property="og:image" content="https://posit-de
 <span>  <span class="va">id</span>,</span>
 <span>  <span class="va">...</span>,</span>
 <span>  client <span class="op">=</span> <span class="fu">deprecated</span><span class="op">(</span><span class="op">)</span>,</span>
-<span>  messages <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  messages <span class="op">=</span> <span class="fu">deprecated</span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  allow_attachments <span class="op">=</span> <span class="cn">TRUE</span></span>
 <span><span class="op">)</span></span>
 <span></span>
@@ -103,8 +103,8 @@ chat_server() in chat_ui()."><meta property="og:image" content="https://posit-de
 
 
 <dt id="arg-messages">messages<a class="anchor" aria-label="anchor" href="#arg-messages"></a></dt>
-<dd><p>Initial messages shown in the chat, used only when <code>client</code>
-doesn't already contain turns. Passed to <code>messages</code> in <code><a href="chat_ui.html">chat_ui()</a></code>.</p></dd>
+<dd><p><a href="https://lifecycle.r-lib.org/articles/stages.html#deprecated" class="external-link"><img src="figures/lifecycle-deprecated.svg" alt="[Deprecated]"></a> Removed; supplying <code>messages</code> is an error. Use <code>greeting</code>
+for a startup message, or <code><a href="chat_append.html">chat_append()</a></code> to add messages from the server.</p></dd>
 
 
 <dt id="arg-allow-attachments">allow_attachments<a class="anchor" aria-label="anchor" href="#arg-allow-attachments"></a></dt>

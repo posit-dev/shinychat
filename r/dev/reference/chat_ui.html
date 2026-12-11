@@ -94,7 +94,7 @@ enter new messages.</p>
 <span>  submit_key <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"enter"</span>, <span class="st">"enter+modifier"</span><span class="op">)</span>,</span>
 <span>  allow_attachments <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  tool_grouping <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"tool"</span>, <span class="st">"none"</span>, <span class="st">"all"</span><span class="op">)</span>,</span>
-<span>  messages <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  messages <span class="op">=</span> <span class="fu">deprecated</span><span class="op">(</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -255,25 +255,8 @@ chat.</p></dd>
 
 
 <dt id="arg-messages">messages<a class="anchor" aria-label="anchor" href="#arg-messages"></a></dt>
-<dd><p>Deprecated. A list of messages to prepopulate the chat with.
-Startup messages can't be recorded by the conversation-history feature.
-Use <code>greeting</code> for a startup message, <code><a href="chat_append.html">chat_append()</a></code> to replay messages
-from the server, or set <code>history = FALSE</code> in <code><a href="chat_app.html">chat_server()</a></code> if you're
-managing conversation state yourself. Each message can be one of the following:</p><ul><li><p>A string, which is interpreted as markdown and rendered to HTML on the
-client.</p><ul><li><p>To prevent interpreting as markdown, mark the string as
-<code><a href="https://rstudio.github.io/htmltools/reference/HTML.html" class="external-link">htmltools::HTML()</a></code>.</p></li>
-</ul></li>
-<li><p>A UI element.</p><ul><li><p>This includes <code><a href="https://rstudio.github.io/htmltools/reference/tagList.html" class="external-link">htmltools::tagList()</a></code>, which takes UI elements
-(including strings) as children. Strings inside a tagList are
-literal text (HTML-escaped), not markdown. Use
-<code><a href="https://rstudio.github.io/htmltools/reference/HTML.html" class="external-link">htmltools::HTML()</a></code> for trusted raw HTML strings.</p></li>
-</ul></li>
-<li><p>A named list of <code>content</code> and <code>role</code>. The <code>content</code> can contain content
-as described above, and the <code>role</code> can be "assistant" or "user".</p></li>
-<li><p>Advanced: a <code><a href="https://rdrr.io/r/base/list.html" class="external-link">list()</a></code> mixing bare strings and UI elements interleaves
-markdown and HTML in one message, in order. This API is provisional
-and may change in a future release.</p></li>
-</ul></dd>
+<dd><p><a href="https://lifecycle.r-lib.org/articles/stages.html#deprecated" class="external-link"><img src="figures/lifecycle-deprecated.svg" alt="[Deprecated]"></a> Removed; supplying <code>messages</code> is an error. Use <code>greeting</code>
+for a startup message, or <code><a href="chat_append.html">chat_append()</a></code> to add messages from the server.</p></dd>
 
 </dl></div>
     <div class="section level2">
