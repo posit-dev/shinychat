@@ -118,7 +118,7 @@ HOME_PAGE_VALUE <- "__home__"
 #'   yourself with `observeEvent(input$<id>_user_input)` and [chat_append()].
 #'   This is distinct from the `history` setting of [chat_sidebar()], which
 #'   only controls the history selector's presentation.
-#' @param messages,greeting,placeholder,width,icon_assistant,icon_send,enable_cancel,allow_attachments,footer,drawer
+#' @param greeting,placeholder,width,icon_assistant,icon_send,enable_cancel,allow_attachments,footer,drawer
 #'   Common arguments passed to [chat_ui()].
 #' @param window_title A static browser-window title. The default, `NA`,
 #'   derives the window title from `title` when `title` is a scalar string.
@@ -143,7 +143,7 @@ HOME_PAGE_VALUE <- "__home__"
 #'
 #' ui <- page_chat(
 #'   "Assistant",
-#'   messages = "Welcome! Ask a question to get started.",
+#'   greeting = "Welcome! Ask a question to get started.",
 #'   # This example answers with a hand-written loop, so unlock the composer
 #'   # at startup rather than waiting for a history-enabled chat_server().
 #'   history = FALSE,
@@ -205,7 +205,6 @@ page_chat <- function(
   toolbar_input = NULL,
   navbar_options = NULL,
   sidebar = TRUE,
-  messages = NULL,
   greeting = NULL,
   placeholder = "Enter a message...",
   width = "min(clamp(680px, 50vw, 760px), 100%)",
@@ -267,7 +266,6 @@ page_chat <- function(
     chat_ui,
     resolved_id,
     !!!dots,
-    messages = messages,
     greeting = greeting,
     placeholder = placeholder,
     width = width,
