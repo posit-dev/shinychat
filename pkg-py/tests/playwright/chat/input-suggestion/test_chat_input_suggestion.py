@@ -15,11 +15,13 @@ def test_validate_chat_input_suggestion(
     expect(chat.loc_input_button).to_be_disabled()
 
     # Locate input suggestions
-    first = chat.loc.locator("#first", has_text="1st input suggestion")
-    second = chat.loc.locator("#second")
-    third = chat.loc.locator("#third")
-    fourth = chat.loc.locator("#fourth")
-    fifth = chat.loc.locator("#fifth")
+    first = chat.loc.get_by_test_id("first").filter(
+        has_text="1st input suggestion"
+    )
+    second = chat.loc.get_by_test_id("second")
+    third = chat.loc.get_by_test_id("third")
+    fourth = chat.loc.get_by_test_id("fourth")
+    fifth = chat.loc.get_by_test_id("fifth")
 
     # Click on each suggestion and verify the input
     first.click()

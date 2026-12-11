@@ -43,6 +43,12 @@
     * With no exchange open (for example, before the first user message or after a response ends), complete and streamed appends are saved in order as separate positions with no user input. The message box cannot send while a standalone stream runs.
     * History saves stream content only when the stream ends. A reload mid-stream shows no partial message, and a stream that would start a new conversation saves nothing until it ends. If a stream fails, history keeps any displayed content it can save. A failed standalone `role = "user"` stream still leaves a position you can continue from.
 
+# shinychat 0.5.1
+
+## New features and improvements
+
+* `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first response is saved, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)
+
 * Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
 
 * Text file attachments are now sent to the model via `ellmer::content_document_url()` rather than a hand-assembled `<file-attachment>` text wrapper, so providers that handle documents natively receive a real document. This raises the minimum required ellmer version to 0.5.0. (#415)
@@ -50,6 +56,10 @@
 * Streamed responses now reveal smoothly at a typing-like pace instead of in abrupt server-sized chunks, with far fewer re-renders along the way. Bursts of text catch up quickly, the reveal never flashes a partial HTML tag, and stopping a response reveals any buffered text immediately. The trailing dot now appears only once a stream has stalled (or before any text has arrived), rather than hopping along with every update. (#411)
 
 ## Bug fixes
+
+* Raw HTML in plain-string message content, including model output, is now sanitized. Embedded content such as frames, scripts, and event-handler attributes is removed, and styles in message content can no longer cover or reposition parts of the chat interface. Content you author on the server is not affected: to render a string as trusted HTML, wrap it in `htmltools::HTML()`, or pass a tag or `tagList()`. Only do this for content your app generates, never for model output.
+
+* Improved compatibility with S7 1.0.0: `ContentSlashCommand()` now documents its forwarded `...` correctly, and S7 load/unload/build hooks are used when available. (#429)
 
 * A multi-call tool group now keeps the tool's definition title after its calls finish, instead of switching to the first call's result title. (#457)
 

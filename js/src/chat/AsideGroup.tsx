@@ -371,6 +371,7 @@ export const AsideGroupView = memo(function AsideGroupView({
                   <MarkdownContent
                     content={current.body}
                     contentType="html"
+                    trusted={!untrusted}
                     streaming={false}
                     tagToComponentMap={
                       untrusted ? trustGatedEscapes : undefined

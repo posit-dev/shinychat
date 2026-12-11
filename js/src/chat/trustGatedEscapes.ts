@@ -1,15 +1,10 @@
 import type { ComponentType } from "react"
 import { EscapedIsland } from "../markdown/EscapedIsland"
+import { trustGatedTagNames } from "../markdown/plugins/rehypeNeutralizeIslands"
 
 // Trust-gated tags that must never resolve to live components in untrusted
 // (model-authored) content. They render as visible inert text instead.
-export const trustGatedEscapes: Record<string, ComponentType<unknown>> = {
-  "shiny-chat-raw-html": EscapedIsland,
-  "shinychat-raw-html": EscapedIsland,
-  "shiny-tool-request": EscapedIsland,
-  "shiny-tool-result": EscapedIsland,
-  "shiny-web-activity": EscapedIsland,
-  "shiny-web-search": EscapedIsland,
-  "shiny-web-search-results": EscapedIsland,
-  "shiny-web-fetch": EscapedIsland,
-}
+export const trustGatedEscapes: Record<
+  string,
+  ComponentType<unknown>
+> = Object.fromEntries(trustGatedTagNames.map((tag) => [tag, EscapedIsland]))

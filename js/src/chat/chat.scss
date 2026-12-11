@@ -438,7 +438,11 @@ shiny-chat-container:not([fill]) {
   }
 }
 
-.shiny-chat-message-content > .shiny-chat-message-body > hr:first-child {
+.shiny-chat-message-content > .shiny-chat-message-body > hr:first-child,
+.shiny-chat-message-content
+  > .shiny-chat-message-body
+  > .shiny-chat-untrusted-content:first-child
+  > hr:first-child {
   display: none;
 }
 
