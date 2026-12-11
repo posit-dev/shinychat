@@ -10,19 +10,17 @@ the original `/command user_text` is shown in the UI instead of the
 ## Usage
 
 ``` r
-ContentSlashCommand(
-  text = stop("Required"),
-  command = character(0),
-  user_text = ""
-)
+ContentSlashCommand(..., command = character(0), user_text = "")
 ```
 
 ## Arguments
 
-- text:
+- ...:
 
-  The text sent to the LLM. When constructed by the chat module, this
-  defaults to a descriptive string like
+  Arguments passed on to
+  [ellmer::ContentText](https://ellmer.tidyverse.org/reference/Content.html),
+  including `text`, the text sent to the LLM. When constructed by the
+  chat module, this defaults to a descriptive string like
   `"The user entered the /greet slash command with arguments: world"`.
   Set it in the handler to control what the LLM actually sees.
 

@@ -1,5 +1,76 @@
 # Changelog
 
+## shinychat 0.5.1
+
+CRAN release: 2026-12-11
+
+### New features and improvements
+
+- [`chat_server()`](https://posit-dev.github.io/shinychat/r/reference/chat_app.md)
+  now exposes the active conversation’s title as `chat$history$title()`,
+  a reactive that mirrors `chat$history$conversation_id()`. It is `NULL`
+  until the first response is saved, then follows the stored title
+  across automatic titling, renames, restores, and conversation
+  switches. ([\#471](https://github.com/posit-dev/shinychat/issues/471))
+
+- Tool call results that render HTML now syntax-highlight code blocks,
+  matching how code looks elsewhere in the chat.
+  ([\#455](https://github.com/posit-dev/shinychat/issues/455))
+
+- Text file attachments are now sent to the model via
+  [`ellmer::content_document_url()`](https://ellmer.tidyverse.org/reference/content_document_file.html)
+  rather than a hand-assembled `<file-attachment>` text wrapper, so
+  providers that handle documents natively receive a real document. This
+  raises the minimum required ellmer version to 0.5.0.
+  ([\#415](https://github.com/posit-dev/shinychat/issues/415))
+
+- Streamed responses now reveal smoothly at a typing-like pace instead
+  of in abrupt server-sized chunks, with far fewer re-renders along the
+  way. Bursts of text catch up quickly, the reveal never flashes a
+  partial HTML tag, and stopping a response reveals any buffered text
+  immediately. The trailing dot now appears only once a stream has
+  stalled (or before any text has arrived), rather than hopping along
+  with every update.
+  ([\#411](https://github.com/posit-dev/shinychat/issues/411))
+
+### Bug fixes
+
+- Raw HTML in plain-string message content, including model output, is
+  now sanitized. Embedded content such as frames, scripts, and
+  event-handler attributes is removed, and styles in message content can
+  no longer cover or reposition parts of the chat interface. Content you
+  author on the server is not affected: to render a string as trusted
+  HTML, wrap it in
+  [`htmltools::HTML()`](https://rstudio.github.io/htmltools/reference/HTML.html),
+  or pass a tag or
+  [`tagList()`](https://rstudio.github.io/htmltools/reference/tagList.html).
+  Only do this for content your app generates, never for model output.
+
+- Improved compatibility with S7 1.0.0:
+  [`ContentSlashCommand()`](https://posit-dev.github.io/shinychat/r/reference/ContentSlashCommand.md)
+  now documents its forwarded `...` correctly, and S7 load/unload/build
+  hooks are used when available.
+  ([\#429](https://github.com/posit-dev/shinychat/issues/429))
+
+- A multi-call tool group now keeps the tool’s definition title after
+  its calls finish, instead of switching to the first call’s result
+  title. ([\#457](https://github.com/posit-dev/shinychat/issues/457))
+
+- Expanding a running tool call’s row in a tool group now shows its
+  arguments. Previously the panel stayed empty until the call finished.
+  ([\#424](https://github.com/posit-dev/shinychat/issues/424))
+
+- Stopping an in-progress response now returns focus to the chat input,
+  even inside a Shiny modal. During streaming, Escape dismisses an open
+  slash-command menu or history drawer first; a subsequent Escape
+  cancels the response without closing the modal. (thanks
+  [@taekop](https://github.com/taekop),
+  [\#416](https://github.com/posit-dev/shinychat/issues/416))
+
+- Fixed conversation history being silently lost on redeploy on Posit
+  Connect when `CONNECT_CONTENT_DATA_DIR` is unavailable; it now
+  correctly persists to Connect’s bookmark storage instead.
+
 ## shinychat 0.5.0
 
 CRAN release: 2026-09-09
