@@ -146,6 +146,32 @@ def node_is_terminal_incomplete(node: "ExchangeNode") -> bool:
     )
 
 
+def node_is_restorable_invalid_terminal(node: "ExchangeNode") -> bool:
+    """A finished exchange whose required capture failed (``ok``/``error``).
+
+    An accepted input whose response finished (``ok``, or ``error`` after
+    a displayed reply) but whose checkpoint is explicitly ``invalid`` (for
+    example a failed ``on_save`` or model capture). Restore treats it like
+    a terminal incomplete position: it stays selected and visible in a
+    fresh session, without source isolation and without ``on_restore``.
+    Typed follow-up stays denied (:func:`node_denies_typed_followup`) and
+    Retry/Edit go through the valid parent. It is not a sibling-navigation
+    destination, and an isolated view still drops it.
+    """
+    return (
+        node.input is not None
+        and node.status in ("ok", "error")
+        and node.checkpoint == "invalid"
+    )
+
+
+def node_is_restore_terminal(node: "ExchangeNode") -> bool:
+    """A non-checkpoint leaf restore selects as-is (browse, never continue)."""
+    return node_is_terminal_incomplete(
+        node
+    ) or node_is_restorable_invalid_terminal(node)
+
+
 def node_denies_typed_followup(node: "ExchangeNode") -> bool:
     """Whether ordinary typed input may not continue from this position.
 

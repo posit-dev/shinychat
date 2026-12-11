@@ -3,7 +3,7 @@
 # one derived from turns), takes the same terminal model-only capture
 # as a success, settles to a valid checkpoint and carries one projected error
 # string (never the raw message). A valid error leaf reloads, offers Retry and
-# can be continued; an invalid one reloads as an interrupted viewer.
+# can be continued; an invalid one reloads selectable but cannot be continued.
 
 PeStore <- R6::R6Class(
   "PeStore",
@@ -726,39 +726,66 @@ test_that("An error node is a candidate until settlement and then valid with val
   )
 })
 
-pe_assert_interrupted_reload <- function(fx, id, ancestor = "n_0001") {
-  before <- pe_bytes(fx)
-  puts <- fx$store$puts
+# A stored `error` + `invalid` leaf with accepted input reloads as a selectable
+# position (shinychat#wsxa), like an `ok` + `invalid` one (shinychat#5c5j):
+# selected and visible without isolation or `on_restore`, typed follow-up
+# refused, Retry offered and creating a sibling from the valid parent.
+pe_assert_selectable_reload <- function(fx, id, parent = "n_0001") {
   stored <- hist_v2_record_from_list(pe_raw(fx))
   expect_identical(stored@nodes$n_0002@status, "error")
   expect_identical(stored@nodes$n_0002@checkpoint, "invalid")
-  expect_true(hist_v2_record_requires_isolation(stored))
+  expect_false(hist_v2_record_requires_isolation(stored))
+  denied <- stored@nodes$n_0002
   pe_reset_client(fx)
+  restores <- 0L
   pe_session(
     fx,
     {
-      expect_identical(owner$record@active_leaf, ancestor)
-      expect_false("n_0002" %in% names(owner$record@nodes))
-      expect_identical(
-        pe_last(spy, "history_update")$active_read_only_reason,
-        "interrupted"
+      expect_identical(owner$record@active_leaf, "n_0002")
+      expect_false(pe_private(owner)$isolated)
+      expect_null(pe_private(owner)$restriction)
+      expect_identical(pe_displayed(spy), c("X", "echo: X", "B", "echo: B"))
+      session$flushReact()
+      expect_identical(restores, 0L)
+      update <- pe_last(spy, "history_update")
+      expect_true(update$active_read_only)
+      expect_null(update$active_read_only_reason)
+      expect_true(update$active_can_resubmit)
+      row <- pe_meta(spy, 2)
+      expect_true(row$follow_up_denied)
+      expect_true(row$retryable)
+      expect_true(row$parent_editable)
+      expect_error(owner$on_user_input("more"), "Cannot continue")
+      expect_identical(fx$provider, 0L)
+
+      session$setInputs(
+        chat_message_resubmit = list(
+          index = 2L,
+          kind = "retry",
+          requestId = "r"
+        )
       )
-      expect_false(pe_last(spy, "history_update")$active_can_resubmit)
-      expect_true(pe_private(owner)$isolated)
-      expect_identical(pe_displayed(spy), c("X", "echo: X"))
-      expect_error(owner$on_user_input("more"), "interrupted conversation")
-      owner$save()
-      owner$save_on_disconnect()
+      wait_for(session, function() {
+        !identical(owner$record@active_leaf, "n_0002") &&
+          identical(owner$record@nodes[[owner$record@active_leaf]]@status, "ok")
+      })
+      expect_identical(fx$provider, 1L)
+      attempt <- owner$record@nodes[[owner$record@active_leaf]]
+      expect_identical(attempt@parent_id, parent)
+      expect_identical(attempt@checkpoint, "valid")
+      expect_identical(owner$record@nodes$n_0002, denied)
     },
     id = id,
-    restore = "switch"
+    restore = "switch",
+    on_restore = function(values) restores <<- restores + 1L
   )
-  expect_identical(pe_bytes(fx), before)
-  expect_identical(fx$store$puts, puts)
-  expect_identical(fx$provider, 0L)
+  # The source holds both siblings; the denied branch is kept.
+  after <- hist_v2_record_from_list(pe_raw(fx))
+  expect_identical(after@nodes$n_0002, denied)
+  expect_false(identical(after@active_leaf, "n_0002"))
 }
 
-test_that("An on_save raise on the error node leaves it invalid and reloads as an interrupted viewer", {
+test_that("An on_save raise on the error node leaves it invalid and reloads selectable", {
   fx <- pe_fixture()
   seen <- pe_notifications()
   id <- NULL
@@ -781,10 +808,10 @@ test_that("An on_save raise on the error node leaves it invalid and reloads as a
     },
     on_save = pe_save_callback(fx)
   )
-  pe_assert_interrupted_reload(fx, id)
+  pe_assert_selectable_reload(fx, id)
 })
 
-test_that("A capture failure leaves the error node invalid and reloads as an interrupted viewer", {
+test_that("A capture failure leaves the error node invalid and reloads selectable", {
   fx <- pe_fixture()
   seen <- pe_notifications()
   id <- NULL
@@ -819,7 +846,7 @@ test_that("A capture failure leaves the error node invalid and reloads as an int
     HIST_V2_ERROR_STREAM_TERMINAL
   )
   expect_false(grepl(fx$marker, rawToChar(pe_bytes(fx)), fixed = TRUE))
-  pe_assert_interrupted_reload(fx, id)
+  pe_assert_selectable_reload(fx, id)
 })
 
 test_that("An error exchange whose client dropped its turns records the live context as a snapshot", {

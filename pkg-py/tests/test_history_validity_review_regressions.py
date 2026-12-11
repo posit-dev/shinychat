@@ -656,8 +656,9 @@ async def test_first_input_onsave_failure_reopen_semantics(
     """Reopening a first-input ``on_save`` failure stays browsable.
 
     When only the first capture failed, the recovered first exchange is
-    the writable landing position. When every capture fails, the
-    unresolved leaf keeps the reopen read-only with reason ``interrupted``.
+    the writable landing position. When every capture fails, the finished
+    invalid leaf reopens selected but denies continuation, and with no
+    valid parent it offers no Retry.
     """
     captures = 0
 
@@ -702,9 +703,15 @@ async def test_first_input_onsave_failure_reopen_semantics(
     viewer_recorder = viewer._exchange_recorder
     assert viewer_recorder.record is not None
     if always_failing:
-        assert viewer_recorder.read_only
-        assert viewer_recorder.read_only_reason == "interrupted"
-        assert viewer_recorder.source_isolated
+        # The finished `ok` + `invalid` first exchange is a selectable,
+        # non-isolated position (shinychat#5c5j), but its root parent is
+        # invalid too: typed follow-up is denied and no Retry is offered.
+        assert viewer_recorder.record.active_leaf == first
+        assert not viewer_recorder.source_isolated
+        assert viewer_recorder.read_only_reason is None
+        assert viewer_recorder.selected_invalid_input
+        assert not viewer_recorder.continuation_allowed
+        assert not viewer._can_resubmit_active()
     else:
         assert not viewer_recorder.read_only
         assert not viewer_recorder.source_isolated

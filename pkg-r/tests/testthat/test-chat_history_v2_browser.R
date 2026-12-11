@@ -1663,6 +1663,12 @@ exercise_claimed_slash_swap <- function(mode) {
       ),
       list("input_received", "chunk_end")
     )
+    # The error footer renders from the exchange metadata that follows
+    # `chunk_end`, so wait for it rather than reading the log once.
+    paparazzi::pz_wait_for_js(
+      app,
+      "document.querySelector('#chat [role=log]').innerText.includes('The response stream could not be completed.')"
+    )
     display <- paparazzi::pz_evaluate(
       app,
       "document.querySelector('#chat [role=log]').innerText"

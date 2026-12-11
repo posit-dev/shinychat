@@ -706,6 +706,15 @@ sb_good_v2_list <- function(id = "c_good", title = "Good v2") {
     "n_0001",
     new_hist_v2_state_entry("shinychat:turns", 1L, "delta", list())
   )
+  # The constructors stamp utcnow_iso() defaults, so two builds of this
+  # helper can straddle a second boundary and differ by 1s on every
+  # timestamp. Pin them so builds are identical().
+  stamp <- "2026-10-15T12:00:00Z"
+  record@created_at <- stamp
+  record@updated_at <- stamp
+  for (node_id in names(record@nodes)) {
+    record@nodes[[node_id]]@created_at <- stamp
+  }
   hist_v2_detach_record(record)
 }
 
