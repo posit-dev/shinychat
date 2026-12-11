@@ -105,11 +105,6 @@
 #   no observeEvent loop, so it asserts the typed message appears but not an
 #   answer. UNCOVERED: an app with the hand-built loop that answers.
 #
-# Counts: 18 rows (9 v2 + 6 legacy + 3 startup). COVERED 8 (input_received,
-# history_edit_projection, transition pair, preparation_failed, active_can_resubmit, held drafts, legacy ordinary,
-# legacy edit submit); PARTIAL 5 (input_rejected, attachments, legacy draft/staging,
-# startup history-off server, startup hand-built loop); UNCOVERED 5 (parent_editable,
-# legacy programmatic submit, legacy edit/cancel, legacy prev/next, startup locked/held).
 # The PARTIAL rows' missing halves are UNCOVERED work.
 
 test_that("public history: send, reload, edit, fail, browse and retry", {

@@ -797,7 +797,7 @@ test_that("An imported v1 record is an ordinary resolved record", {
   writeLines(b2_future_json, file.path(bad_dir, "record.json"))
   before <- b2_bytes(fx$cdir)
 
-  # through public registration the owner is correlated, so the boot
+  # Through public registration the owner is correlated, so the boot
   # restore sends a navigation update that lists the partition, and the
   # schema-3 fixture is skipped with the designed warning (an incompatible
   # conversation never hides the others). A read error does not prevent

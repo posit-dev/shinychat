@@ -384,13 +384,11 @@ FileConversationStore <- R6::R6Class(
 
     ws_key = function(partition, id) paste0(partition_key(partition), ":", id),
 
-    # Keep the partition's metadata cache in step with a committed write of
-    # `record` into `cdir` (schema v1 and v2 alike). Touched-record work
-    # only: sum that one directory's files and re-sort the cached metas,
-    # never re-read another conversation's record.json. A cold cache stays
-    # cold -- list() builds it on first use -- so a write never pays a
-    # partition-wide rebuild. Call it only after the write and any side-file
-    # cleanup are done, so the size matches what a cold list() would sum.
+    # Update a warm meta cache for one committed write of `record` into
+    # `cdir` (schema v1 and v2 alike). A cold cache stays cold -- list()
+    # builds it on first use -- so a write never pays a partition-wide
+    # rebuild. Call it only after the write and any side-file cleanup are
+    # done, so the size matches what a cold list() would sum.
     refresh_cached_meta = function(key, cdir, record) {
       cache <- private$meta_cache[[key]]
       if (is.null(cache)) {
@@ -752,9 +750,6 @@ FileConversationStore <- R6::R6Class(
           # no future put() of this conversation can use it.
           private$write_state[[private$ws_key(partition, record$id)]] <- NULL
         }
-        # Same cache invariant as the v1 path below: a warm cache is updated
-        # for this one conversation (after the side-file cleanup above, so
-        # the size excludes removed files); a cold cache stays cold.
         private$refresh_cached_meta(key, cdir, record)
         return(invisible(NULL))
       }

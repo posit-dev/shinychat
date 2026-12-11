@@ -701,8 +701,6 @@ test_that("FileConversationStore: v2 put updates a warm cache without reparsing 
     c("conv-c", "conv-b", "conv-a")
   )
 
-  # Rewrite the oldest conversation so it is now the newest, with a new
-  # title and a bigger file.
   a2 <- store_v2_record("conv-a", "A renamed", "2026-04-01T00:00:00Z", 5000L)
   parses <- count_record_json_parses({
     store$put(partition, a2)
@@ -742,8 +740,7 @@ test_that("FileConversationStore: warm v2 metadata stays in step across repeated
   }
   store$list(partition) # warm
 
-  # An admission/settlement-style sweep: write, list, write, list. Nothing
-  # but the written conversation may be reparsed.
+  # An admission/settlement-style sweep: write, list, write, list.
   parses <- count_record_json_parses({
     for (round in 1:3) {
       records[[2]]$title <- paste0("B round ", round, strrep("y", round * 100))
@@ -837,7 +834,7 @@ test_that("FileConversationStore: an external delete is still picked up after a 
   expect_length(store$list(partition), 2L) # warm
 
   # Another process removes conv-b. A put of conv-a keeps the warm cache
-  # (cross-process edits are only noticed on a get() miss, as before) ...
+  # (cross-process edits are only noticed on a get() miss) ...
   unlink(store_conv_dir(dir, partition, b), recursive = TRUE)
   a$title <- "A edited"
   store$put(partition, a)
@@ -855,6 +852,7 @@ test_that("FileConversationStore: an external delete is still picked up after a 
   # and correct.
   store$put(partition, a)
   store$delete(partition, "conv-a")
+  expect_false(is.null(store_cache(store, partition)))
   expect_length(store$list(partition), 0L)
 })
 

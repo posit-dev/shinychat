@@ -1,6 +1,6 @@
-# Public history boot: chat_server() registers the v2 owner (and
-# chat_enable_history() is defunct). Every test runs
-# through the real public entry points, with a wire spy on the session.
+# Public history boot: chat_server() registers the v2 owner
+# (chat_enable_history() is defunct). Every test runs through the real
+# public entry points, with a wire spy on the session.
 
 # Run `code` inside a testServer whose session records every custom message
 # in `spy$messages`. `server` receives the (spied) session and must return the
@@ -657,8 +657,7 @@ test_that("chat_enable_history() is defunct and points to chat_server(history =)
   )
 
   # The old compatibility setup, chat_server(history = FALSE) followed by
-  # chat_enable_history(), errors too. The history-off announcement stays the
-  # only history_update, and no owner is ever attached.
+  # chat_enable_history(), errors too.
   with_public_chat(
     function(session) {
       chat <- chat_server("chat", client, history = FALSE, session = session)

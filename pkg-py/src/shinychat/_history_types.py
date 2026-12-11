@@ -147,16 +147,16 @@ def node_is_terminal_incomplete(node: "ExchangeNode") -> bool:
 
 
 def node_is_restorable_invalid_terminal(node: "ExchangeNode") -> bool:
-    """A finished exchange whose required capture failed (``ok``/``error``).
-
-    An accepted input whose response finished (``ok``, or ``error`` after
-    a displayed reply) but whose checkpoint is explicitly ``invalid`` (for
-    example a failed ``on_save`` or model capture). Restore treats it like
-    a terminal incomplete position: it stays selected and visible in a
+    """An input whose response finished (``ok`` or ``error``) but whose
+    checkpoint is explicitly ``invalid`` (for example a failed ``on_save``
+    or model capture). Overlaps :func:`node_is_terminal_incomplete` for
+    admission failures, which is harmless. Restore treats it like a
+    terminal incomplete position: it stays selected and visible in a
     fresh session, without source isolation and without ``on_restore``.
     Typed follow-up stays denied (:func:`node_denies_typed_followup`) and
     Retry/Edit go through the valid parent. It is not a sibling-navigation
-    destination, and an isolated view still drops it.
+    destination, and an isolated view keeps it only as an ancestor of a
+    checkpoint.
     """
     return (
         node.input is not None

@@ -7,7 +7,7 @@
 chat_enable_history(...)
 }
 \arguments{
-\item{...}{Ignored. Any call errors.}
+\item{...}{Ignored.}
 }
 \value{
 Never returns; always signals an error.
@@ -17,16 +17,13 @@ Never returns; always signals an error.
 by default in \code{\link[=chat_server]{chat_server()}}, which takes the same \code{\link[=history_options]{history_options()}}:
 \code{chat_server(id, client, history = history_options(...))}.
 
-History must be configured when \code{\link[=chat_server]{chat_server()}} runs. A chat that was
-announced to the browser as history-off by \code{chat_server(history = FALSE)}
-can't have history attached afterwards, and there is no replacement
-dynamic-attachment or withdrawal API. Code that attached history
-conditionally in mid-session, or called the returned \code{cancel()} function to
-withdraw it, must be restructured: decide up front and call
-\code{\link[=chat_server]{chat_server()}} with \code{history = history_options(...)} or \code{history = FALSE}.
-To keep \code{on_save} and \code{on_restore} callbacks, register them with
+History can't be attached after \code{chat_server(history = FALSE)}, and there
+is no dynamic attach or withdraw API. Apps that attached history
+mid-session, or withdrew it with the returned \code{cancel()}, must decide up
+front: call \code{\link[=chat_server]{chat_server()}} with \code{history = history_options(...)} or
+\code{history = FALSE}. Register \code{on_save} and \code{on_restore} callbacks with
 \code{chat$history$on_save()} and \code{chat$history$on_restore()} on the object
-returned by \code{\link[=chat_server]{chat_server()}}.
+\code{\link[=chat_server]{chat_server()}} returns.
 
 Apps that run their own chat loop with \code{\link[=chat_ui]{chat_ui()}} and \code{\link[=chat_append]{chat_append()}} have
 no history to wire up: pass \code{chat_ui(history = FALSE)} there.

@@ -811,7 +811,7 @@ class _ExchangeRecorder:
     async def _persist_invalid_terminal_locked(self, node_id: str) -> bool:
         """Best-effort write of a terminal whose model capture just failed.
 
-        The display already reached the browser, so the store keeps the
+        Any display already reached the browser, so the store keeps the
         finished outcome, the retained reply and the ``invalid`` checkpoint
         rather than a ``pending`` shell whose messages persistence drops.
         The caller re-raises its capture error afterwards: a failure here
@@ -868,9 +868,9 @@ class _ExchangeRecorder:
         A capture failure still finishes the exchange (``ok``, or ``error``
         for a failed handler) and marks its checkpoint ``invalid`` before
         re-raising, so the outcome stays truthful and the caller can publish
-        the denial through the usual response settlement. An ordinary
-        capture error also persists that terminal with its retained
-        display, best-effort, before it propagates.
+        the denial through the usual response settlement. A capture
+        ``Exception`` (not cancellation) also persists that terminal with
+        its retained display, best-effort, before it propagates.
         """
         async with self.lock:
             if (
@@ -1421,8 +1421,6 @@ class _ExchangeRecorder:
                                 exchange_id, "stream_finish", model_only=True
                             )
                 except Exception:
-                    # The reply was displayed: keep it as an invalid
-                    # terminal, durably when the store allows.
                     self.record.finish_exchange(exchange_id, status, error)
                     node.checkpoint = "invalid"
                     self._admitted_turns.pop(exchange_id, None)

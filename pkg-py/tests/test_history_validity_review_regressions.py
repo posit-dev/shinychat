@@ -703,9 +703,6 @@ async def test_first_input_onsave_failure_reopen_semantics(
     viewer_recorder = viewer._exchange_recorder
     assert viewer_recorder.record is not None
     if always_failing:
-        # The finished `ok` + `invalid` first exchange is a selectable,
-        # non-isolated position (shinychat#5c5j), but its root parent is
-        # invalid too: typed follow-up is denied and no Retry is offered.
         assert viewer_recorder.record.active_leaf == first
         assert not viewer_recorder.source_isolated
         assert viewer_recorder.read_only_reason is None

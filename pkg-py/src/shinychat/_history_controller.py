@@ -784,9 +784,8 @@ class HistoryController:
             leaf is not None
             and leaf in record.nodes
             and not record.nodes[leaf].is_checkpoint
-            # A known terminal incomplete position, or a finished (`ok` or
-            # `error`) exchange whose capture failed, is resolvable (browse,
-            # explicit Retry), never an unfinished producer to isolate.
+            # A restore terminal is resolvable (browse, explicit Retry),
+            # never an unfinished producer to isolate.
             and not node_is_restore_terminal(record.nodes[leaf])
         )
 
@@ -813,10 +812,9 @@ class HistoryController:
         assert target.active_leaf is not None
         active_node = target.nodes.get(target.active_leaf)
         if active_node is None or not node_is_restore_terminal(active_node):
-            # A known terminal incomplete leaf, or a finished leaf whose
-            # capture failed, stays selected: it is the position the
-            # person saved, browsable but never silently promoted to a
-            # checkpoint ancestor.
+            # A restore-terminal leaf stays selected: it is the position
+            # the person saved, browsable but never silently promoted to
+            # a checkpoint ancestor.
             target.active_leaf = self._coherent_leaf(target, target.active_leaf)
         if source_isolated:
             # Keep safe display paths, including known terminal failures;
@@ -908,8 +906,9 @@ class HistoryController:
             # conversation-wide object. An ordinary failure marks the
             # record view-only inside the helper; the metadata below still
             # runs so the client learns the read-only state.
-            # A not-sent position, or a finished-but-invalid terminal, is
-            # display-only for app state: it never invokes on_restore.
+            # A restore terminal's checkpoint is not known to match its
+            # display, so it is display-only for app state: on_restore
+            # never runs.
             if not node_is_restore_terminal(active_node):
                 self._restore_app_state(
                     _history_plan.resolve_path_values(target, active_leaf)

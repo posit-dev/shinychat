@@ -1,8 +1,9 @@
 # Interrupted sources: a record whose active leaf is neither a valid
-# checkpoint, a not-sent position nor a finished (`ok` or `error`) exchange
-# whose capture failed (a Stop, a crash, a producer still running elsewhere) is
-# shown through an in-memory view at its coherent ancestor, and no path of this session writes it back. Every
-# scenario starts from a record a real producer session wrote to a real
+# checkpoint, a not-sent position nor a finished (`ok` or `error`)
+# exchange whose capture failed (a Stop, a crash, a producer still
+# running elsewhere) is shown through an in-memory view at its coherent
+# ancestor, and no path of this session writes it back. Every scenario
+# starts from a record a real producer session wrote to a real
 # FileConversationStore and asserts on the parsed file.
 
 CountingStore <- R6::R6Class(
@@ -559,7 +560,6 @@ for (status in c("ok", "error")) {
               c("B", "echo: B")
             }
             expect_identical(ri_displayed(spy), displayed)
-            # Restoring the invalid leaf never runs `on_restore`.
             session$flushReact()
             expect_identical(fx$restore_calls, 0L)
             update <- ri_last(spy, "history_update")
@@ -573,7 +573,6 @@ for (status in c("ok", "error")) {
             expect_true(row$retryable)
             expect_true(row$parent_editable)
 
-            # Ordinary typed follow-up from the restored leaf is refused.
             expect_error(owner$on_user_input("follow up"), "Cannot continue")
             expect_identical(fx$provider, 0L)
 
@@ -592,7 +591,6 @@ for (status in c("ok", "error")) {
             expect_identical(owner$record@nodes[[leaf]], denied)
             expect_false(ri_last(spy, "history_update")$active_read_only)
           })
-          # The source now holds both siblings; the denied branch is kept.
           stored <- ri_parsed(fx, id)
           expect_identical(stored@nodes[[leaf]], denied)
           expect_false(identical(stored@active_leaf, leaf))
@@ -626,10 +624,10 @@ for (status in c("ok", "error")) {
   })
 }
 
-# Mirrors Python's test_bookmark_to_denied_leaf_in_unresolved_record_is_refused
-# (roborev 2802): the isolated view of an unresolved source drops invalid-only
-# branches, so a pointer naming one aborts rather than landing elsewhere. This
-# also holds when the denied leaf survives in the view as the ancestor of a
+# Mirrors Python's test_bookmark_to_denied_leaf_in_unresolved_record_is_refused:
+# the isolated view of an unresolved source drops invalid-only branches,
+# so a pointer naming one aborts rather than landing elsewhere. This also
+# holds when the denied leaf survives in the view as the ancestor of a
 # checkpoint.
 for (status in c("ok", "error")) {
   for (with_child in c(FALSE, TRUE)) {

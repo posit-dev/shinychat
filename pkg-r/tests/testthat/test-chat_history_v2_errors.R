@@ -779,7 +779,6 @@ pe_assert_selectable_reload <- function(fx, id, parent = "n_0001") {
     restore = "switch",
     on_restore = function(values) restores <<- restores + 1L
   )
-  # The source holds both siblings; the denied branch is kept.
   after <- hist_v2_record_from_list(pe_raw(fx))
   expect_identical(after@nodes$n_0002, denied)
   expect_false(identical(after@active_leaf, "n_0002"))

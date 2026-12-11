@@ -815,7 +815,6 @@ async def test_streamed_reply_failure_keeps_live_display_and_safe_saved_checkpoi
     assert transcript.read()[-1].message.content == "live"
     assert record.response_count == 0
     if failure == "capture":
-        # The displayed reply is stored as the invalid terminal it is.
         terminal = (await _saved(backend, record.id)).nodes[exchange_id]
         assert (terminal.status, terminal.checkpoint) == ("ok", "invalid")
         assert [m.as_stored_message().content for m in terminal.messages] == [
