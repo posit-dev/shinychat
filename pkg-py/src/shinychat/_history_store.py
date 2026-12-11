@@ -589,12 +589,15 @@ class FileConversationStore(ConversationStore):
             _append_jsonl(ui_file, new_ui_lines)
             os.replace(tmp, record_file)
         except Exception:
-            for path, existed, size in reversed(jsonl_snapshots):
-                _rollback_jsonl(path, existed=existed, size=size)
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-            if not had_write_state:
-                self._write_state.pop(ws_key, None)
+            try:
+                for path, existed, size in reversed(jsonl_snapshots):
+                    _rollback_jsonl(path, existed=existed, size=size)
+            finally:
+                # A failed rollback must not strand the unique temp file.
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+                if not had_write_state:
+                    self._write_state.pop(ws_key, None)
             raise
 
         self._write_state[ws_key] = staged_ws

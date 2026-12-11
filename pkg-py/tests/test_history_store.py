@@ -1067,6 +1067,41 @@ async def test_put_failure_leaves_files_unchanged(
 
 
 @pytest.mark.anyio
+async def test_failed_rollback_still_removes_the_temp_record_file(
+    store: FileConversationStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A journal that can't be rolled back must not strand the temp file."""
+    rec = new_conversation_record(title="rollback failure")
+    rec.append_linear(
+        [{"role": "user", "content": "first"}],
+        ui=[{"role": "user", "segments": []}],
+    )
+    await store.put(part(), rec)
+    conv_dir = _conv_dir(tmp_path, rec)
+
+    rec.append_linear(
+        [{"role": "assistant", "content": "second"}],
+        ui=[{"role": "assistant", "segments": []}],
+    )
+
+    def fail_append(path: Path, lines: list[str]) -> None:
+        raise OSError("injected append failure")
+
+    def fail_rollback(path: Path, *, existed: bool, size: int) -> None:
+        raise OSError("injected rollback failure")
+
+    monkeypatch.setattr(history_store_module, "_append_jsonl", fail_append)
+    monkeypatch.setattr(history_store_module, "_rollback_jsonl", fail_rollback)
+
+    with pytest.raises(OSError, match="rollback failure"):
+        await store.put(part(), rec)
+
+    assert not list(conv_dir.glob(".record.*.tmp"))
+
+
+@pytest.mark.anyio
 async def test_get_missing_returns_none(store: FileConversationStore):
     assert await store.get(part(scope="alice"), "c_nope") is None
 
