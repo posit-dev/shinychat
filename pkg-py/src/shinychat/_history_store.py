@@ -53,21 +53,22 @@ def _write_record_tmp(conv_dir: Path, text: str) -> Path:
     temp file. The caller atomically `os.replace()`s the result into place and
     unlinks it on failure.
     """
-    with tempfile.NamedTemporaryFile(
+    f = tempfile.NamedTemporaryFile(
         "w",
         encoding="utf-8",
         dir=conv_dir,
         prefix=_RECORD_TMP_PREFIX,
         suffix=".json" + _RECORD_TMP_SUFFIX,
         delete=False,
-    ) as f:
-        tmp = Path(f.name)
-        try:
+    )
+    tmp = Path(f.name)
+    try:
+        # Closing flushes buffered data, so a full disk can fail there too.
+        with f:
             f.write(text)
-        except BaseException:
-            f.close()
-            tmp.unlink(missing_ok=True)
-            raise
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return tmp
 
 

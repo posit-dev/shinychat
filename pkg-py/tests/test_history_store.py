@@ -19,6 +19,7 @@ from shinychat._history_store import (
     ConversationPartition,
     FileConversationStore,
     InMemoryConversationStore,
+    _write_record_tmp,  # pyright: ignore[reportPrivateUsage]
     resolve_store,
     safe_conv_path,
     sanitize_scope,
@@ -1709,3 +1710,34 @@ async def test_memory_total_size_shrinks_with_delete(
     total = await mem_store.total_size(part(scope="alice"))
     await mem_store.delete(part(scope="alice"), rec1.id)
     assert await mem_store.total_size(part(scope="alice")) < total
+
+
+def test_failing_close_while_writing_a_record_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing flushes buffered data, so a full disk can fail on close."""
+    real_named_temporary_file = history_store_module.tempfile.NamedTemporaryFile
+
+    class _FailsOnClose:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._real = real_named_temporary_file(*args, **kwargs)
+            self.name = self._real.name
+
+        def write(self, text: str) -> int:
+            return self._real.write(text)
+
+        def __enter__(self) -> _FailsOnClose:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            self._real.close()
+            raise OSError("no space left on device")
+
+    monkeypatch.setattr(
+        history_store_module.tempfile, "NamedTemporaryFile", _FailsOnClose
+    )
+
+    with pytest.raises(OSError, match="no space left"):
+        _write_record_tmp(tmp_path, "{}")
+
+    assert list(tmp_path.iterdir()) == []
