@@ -94,7 +94,7 @@ async def append_custom_result() -> None:
 
 
 chat = Chat(id="chat")
-chat.ui(messages=["Use the controls to add deterministic tool results."])
+chat.ui(greeting="Use the controls to add deterministic tool results.")
 
 ui.input_action_button("add_framed", "Add framed result")
 ui.input_action_button("add_default", "Add default result")

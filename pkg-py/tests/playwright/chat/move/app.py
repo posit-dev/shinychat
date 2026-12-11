@@ -1,4 +1,5 @@
 from shiny.express import ui
+from shinychat import chat_greeting
 from shinychat.express import Chat
 
 # Regression test app for posit-dev/shinychat#121: moving a chat component to
@@ -21,7 +22,11 @@ ui.tags.button(
 
 with ui.div(id="left"):
     chat = Chat(id="chat")
-    chat.ui(messages=["Hello! How can I help you today?"])
+    chat.ui(
+        greeting=chat_greeting(
+            "Hello! How can I help you today?", persistent=True
+        )
+    )
 
 ui.div(id="right")
 

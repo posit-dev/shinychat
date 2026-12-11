@@ -1,5 +1,6 @@
 import asyncio
 
+from shiny import reactive
 from shiny.express import ui
 from shinychat.express import Chat
 
@@ -12,7 +13,13 @@ initial_messages = [
     f"Message {i}: padding to fill the chat area." for i in range(20)
 ]
 
-chat.ui(messages=initial_messages, height="400px")
+chat.ui(height="400px")
+
+
+@reactive.effect
+async def _():
+    for message in initial_messages:
+        await chat.append_message(message)
 
 
 @chat.on_user_submit

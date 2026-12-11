@@ -57,7 +57,7 @@ client.register_tool(tool_show_map)
 
 chat = Chat(id="chat")
 chat.ui(
-    messages=["Ask me about any location, and I'll show you a map!"],
+    greeting="Ask me about any location, and I'll show you a map!",
 )
 
 

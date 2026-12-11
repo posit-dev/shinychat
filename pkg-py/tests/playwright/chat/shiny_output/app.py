@@ -21,7 +21,7 @@ with ui.hold() as map_ui:
 
 chat = Chat(id="chat")
 
-chat.ui(messages=[map_ui])
+chat.ui(greeting=map_ui)
 
 with ui.hold() as df_1:
 

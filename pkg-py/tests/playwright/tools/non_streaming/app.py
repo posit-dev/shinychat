@@ -9,7 +9,7 @@ from shinychat.types import ToolResultDisplay
 ui.page_opts(fillable=True, title="Non-Streaming Tool Flow Test")
 
 chat = Chat(id="chat")
-chat.ui(messages=["Click the button to add a non-streaming tool result."])
+chat.ui(greeting="Click the button to add a non-streaming tool result.")
 
 ui.input_action_button("add_tool", "Add tool result (non-streaming)")
 
