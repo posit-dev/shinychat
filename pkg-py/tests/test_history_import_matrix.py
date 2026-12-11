@@ -249,6 +249,10 @@ def test_v1_node_named_n_0000_imports_under_a_suffixed_root() -> None:
     # drops its id; the collision case is visible only in the root's name.
     assert set(imported.nodes) == {"n_0000_1", "n_0001"}
     assert imported.root_id == "n_0000_1"
+    # The synthesized root mints the next free id by membership check, never
+    # by parsing, and the v1 user node n_0000 is not a root.
+    assert imported.nodes["n_0000_1"].parent_id is None
+    assert imported.nodes["n_0001"].parent_id == "n_0000_1"
     assert imported.path_node_ids() == ["n_0000_1", "n_0001"]
     assert imported.active_leaf == "n_0001"
 
@@ -395,37 +399,6 @@ def test_foreign_ids_are_reused_verbatim() -> None:
     assert set(imported.nodes) == {"n_0000", "custom-answer"}
     assert imported.nodes["n_0000"].children == ["custom-answer"]
     assert imported.active_leaf == "custom-answer"
-
-
-def test_root_id_colliding_with_a_v1_node_id_mints_a_suffix() -> None:
-    record = _record(
-        {
-            "n_0000": _node(
-                parent=None,
-                children=["n_0001"],
-                turns=[_chatlas_turn("user", "Hello")],
-                ui=[_ui("user", "Hello")],
-                selected_child="n_0001",
-            ),
-            "n_0001": _node(
-                parent="n_0000",
-                children=[],
-                turns=[_chatlas_turn("assistant", "Hi there")],
-                ui=[_ui("assistant", "Hi there")],
-                selected_child=None,
-            ),
-        },
-        current_leaf="n_0001",
-    )
-    imported, warns = import_v1_record_with_warnings(record)
-
-    assert warns == []
-    # The v1 node n_0000 is a user node, not a root: the synthesized root
-    # mints the next free id by membership check, never by parsing.
-    assert "n_0000_1" in imported.nodes
-    assert imported.nodes["n_0000_1"].parent_id is None
-    assert imported.nodes["n_0001"].parent_id == "n_0000_1"
-    assert imported.active_leaf == "n_0001"
 
 
 def test_interrupted_input_becomes_cancelled_bare_exchange() -> None:
