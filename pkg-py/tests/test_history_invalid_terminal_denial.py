@@ -1,4 +1,4 @@
-"""Typed follow-up is denied from every input-bearing invalid terminal (shinychat#gvga).
+"""Typed follow-up is denied from every input-bearing invalid terminal.
 
 A selected leaf with an accepted ``input`` and an ``invalid`` checkpoint is
 a displayed exchange whose context the live model is not known to hold. That
@@ -706,8 +706,7 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
     It restores as a selectable, non-isolated position (like a terminal
     incomplete leaf): the reply is visible, typed follow-up is denied,
     Retry is offered and creates a sibling from the valid parent (the empty
-    root for a first exchange), and ``on_restore`` never fires for it
-    (shinychat#5c5j, widened to ``error`` by shinychat#wsxa).
+    root for a first exchange), and ``on_restore`` never fires for it.
     """
     store = InMemoryConversationStore()
     denied_text = "first" if parent == "root" else "second"

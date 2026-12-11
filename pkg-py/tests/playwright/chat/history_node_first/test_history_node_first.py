@@ -1,4 +1,4 @@
-"""Browser tests for the node-first failed-edit contract (shinychat#zcv8).
+"""Browser tests for the node-first failed-edit contract.
 
 Coverage through the real guarded Chat path, a real file store and a real
 browser (run focused: ``make py-check-playwright FILTER=history_node_first``):
@@ -474,7 +474,7 @@ def assert_failed_edit_recorded(record: dict[str, Any]) -> str:
     ids_bp = _node_ids_with_input(record, MSG_B_PRIME)
     assert len(ids_a) == 1, f"expected exactly one A node, found {ids_a}"
     assert len(ids_bp) == 1, (
-        "shinychat#zcv8 node-first contract: the failed edit must be recorded "
+        "node-first contract: the failed edit must be recorded "
         "as its own node under B's valid parent. Old production behavior "
         f"records no node for the attempted edit {MSG_B_PRIME!r}; found {ids_bp}"
     )
@@ -562,7 +562,7 @@ def assert_no_rollback(samples: list[dict[str, Any]]) -> None:
         None,
     )
     assert first is not None, (
-        "shinychat#zcv8 node-first contract: the pending edited message B' "
+        "node-first contract: the pending edited message B' "
         f"({MSG_B_PRIME!r}) was never displayed (its text only ever appeared "
         "inside the open edit editor). Old production behavior "
         "never shows the submitted edit and rolls back to the original "
@@ -738,7 +738,7 @@ def test_history_node_first_restore_failure_retains_edit(
         s for s in in_window if any(MSG_B_PRIME in t for t in s["texts"])
     ]
     assert in_window_b_prime, (
-        "shinychat#zcv8 node-first contract: the pending edited message B' "
+        "node-first contract: the pending edited message B' "
         "must be displayed inside the edit-time restore fault window "
         f"[{start_ms:.0f}..{end_ms:.0f}] ms. Samples inside the window: "
         f"{[s['texts'] for s in in_window]}"

@@ -1423,7 +1423,7 @@ async def test_values_settlement_failure_warns_and_invalidates_terminal_checkpoi
     )
 
     # The invalid terminal keeps its truthful ``ok`` outcome but refuses
-    # ordinary typed follow-up even after the app is fixed (shinychat#gvga):
+    # ordinary typed follow-up even after the app is fixed:
     # recovery is Retry/Edit from its valid parent. The finished exchange
     # keeps resolving to the recorded starting values.
     failing = False

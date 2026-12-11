@@ -273,7 +273,7 @@ async def test_setup_greeting_wires_on_settled():
 
 
 # ---------------------------------------------------------------------------
-# Same-id reconstruction / session teardown (shinychat#wsmt)
+# Same-id reconstruction / session teardown
 # ---------------------------------------------------------------------------
 
 
@@ -2393,7 +2393,7 @@ async def test_v2_bookmark_eviction_of_v1_record_clears_state():
     """Evicting a v1 record clears its bookmark state like a v2 record.
 
     Originally pinned as a strict xfail while the lazy v1→v2 read-gate was
-    missing (shinychat#e0x2): a v1 record raised in _on_evict's _get_record
+    missing: a v1 record raised in _on_evict's _get_record
     fallback. Now the read-gate upgrades the v1 record in memory, so eviction
     resolves its bookmark_state_id exactly like a v2 record's.
     """

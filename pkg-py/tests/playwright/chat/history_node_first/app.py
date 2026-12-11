@@ -1,4 +1,4 @@
-"""Baseline instrument for the node-first failed-edit contract (shinychat#zcv8).
+"""Baseline instrument for the node-first failed-edit contract.
 
 Seeds one conversation A, B (B carries a text attachment), C, then edits B.
 A selectable ``on_restore`` fault mode lets a test either:

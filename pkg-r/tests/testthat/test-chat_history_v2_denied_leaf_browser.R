@@ -1,6 +1,6 @@
 # Real Chrome proof, against R's served bundle, that a selected `ok` +
-# `invalid` input-bearing leaf (shinychat#hcep) shows denied-leaf composer
-# copy (never "not sent") and recovers through Retry or Edit.
+# `invalid` input-bearing leaf shows denied-leaf composer copy (never "not
+# sent") and recovers through Retry or Edit.
 # Driven through paparazzi; raw JavaScript is reserved for unbound inputs.
 
 dlb_setup <- function(env = parent.frame()) {

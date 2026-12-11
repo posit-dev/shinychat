@@ -1,12 +1,12 @@
-"""Legacy v1 bookmark stamp restore (shinychat#dmgt, plan §7.8, mechanism D6).
+"""Legacy v1 bookmark stamp restore (plan §7.8, mechanism D6).
 
 A bookmark written by a v1 server stamps only the conversation id, under the
 legacy `{id}_history_conversation_id` key. Under the exchange-tree path,
 `_init_history` reads that key when the v2 pointer is absent and opens the
 stamped conversation at its active leaf — through the same open path a v2
-pointer takes. Since the v1→v2 upgrade-on-read (shinychat#e0x2), a v1
-record restores transparently; a record no released version can read still
-fails visibly — it is never a silent no-restore.
+pointer takes. Since the v1→v2 upgrade-on-read, a v1 record restores
+transparently; a record no released version can read still fails visibly —
+it is never a silent no-restore.
 """
 
 from __future__ import annotations
@@ -260,8 +260,8 @@ async def test_v2_legacy_stamp_bogus_value_fails_visibly(bogus: Any) -> None:
 async def test_v2_legacy_stamp_unsupported_record_fails_loudly():
     """A record no released version can read fails visibly — never silently.
 
-    Originally pinned the pre-read-gate v1 failure (shinychat#e0x2); v1
-    records now restore through the upgrade-on-read, so the loud-failure
+    Originally pinned the pre-read-gate v1 failure; v1 records now restore
+    through the upgrade-on-read, so the loud-failure
     guarantee is pinned with a record from a newer, unsupported schema
     version instead — the same never-silent-no-restore contract: the
     restore surfaces a warning naming the conversation and a notification.
@@ -322,9 +322,9 @@ async def test_v2_legacy_stamp_unsupported_record_fails_loudly():
 async def test_v2_legacy_stamp_v1_record_restores_after_upgrade_on_read():
     """A v1-stamped conversation fully restores once the read-gate lands.
 
-    Originally pinned as a strict xfail until shinychat#e0x2 landed the
-    v1→v2 upgrade-on-read (the companion test above held the loud-failure
-    pin for the pre-gate behavior). The legacy stamp now opens the v1
+    Originally pinned as a strict xfail until the v1→v2 upgrade-on-read
+    landed (the companion test above held the loud-failure pin for the
+    pre-gate behavior). The legacy stamp now opens the v1
     record through the same path a v2 pointer takes: it is upgraded in
     memory at the active leaf, installed as the recorder's record, and
     becomes the active conversation.

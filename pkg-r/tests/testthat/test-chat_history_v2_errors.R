@@ -493,15 +493,14 @@ for (fault in c("start", "mid")) {
   }
 }
 
-# Characterization of a known gap (shinychat#w0b2, shinychat#s8n1). A failure
-# before the first chunk still opened a live assistant message, and the record
-# has no reply to keep for it. Moving the failure out of the message
-# therefore does not realign the live list: it holds one more assistant
-# message than the record, and the settled metadata (keyed by record offsets)
-# lands one position early for later exchanges. A failure after content is
-# aligned, because the record keeps the partial reply the stream displayed
-# (shinychat#43r1). Flip this when the empty message is dropped from, or kept
-# in, both.
+# Characterization of a known gap. A failure before the first chunk still
+# opened a live assistant message, and the record has no reply to keep for it.
+# Moving the failure out of the message therefore does not realign the live
+# list: it holds one more assistant message than the record, and the settled
+# metadata (keyed by record offsets) lands one position early for later
+# exchanges. A failure after content is aligned, because the record keeps the
+# partial reply the stream displayed. Flip this when the empty message is
+# dropped from, or kept in, both.
 test_that("Characterization: a failed exchange's started assistant message stays live", {
   fx <- pe_fixture()
   notices <- pe_notifications()
@@ -727,9 +726,9 @@ test_that("An error node is a candidate until settlement and then valid with val
 })
 
 # A stored `error` + `invalid` leaf with accepted input reloads as a selectable
-# position (shinychat#wsxa), like an `ok` + `invalid` one (shinychat#5c5j):
-# selected and visible without isolation or `on_restore`, typed follow-up
-# refused, Retry offered and creating a sibling from the valid parent.
+# position, like an `ok` + `invalid` one: selected and visible without
+# isolation or `on_restore`, typed follow-up refused, Retry offered and
+# creating a sibling from the valid parent.
 pe_assert_selectable_reload <- function(fx, id, parent = "n_0001") {
   stored <- hist_v2_record_from_list(pe_raw(fx))
   expect_identical(stored@nodes$n_0002@status, "error")

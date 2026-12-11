@@ -304,7 +304,7 @@ async def test_pre_reply_assistant_append_shares_the_pending_exchange(
     assert stored.response_count == 3
 
 
-# --- Handler-return conclusion (shinychat#hm13) -----------------------------
+# --- Handler-return conclusion -----------------------------------------------
 #
 # A handler whose reply is only complete appends has no producer to settle
 # its exchange. R's dispatch_slash() concludes it when the handler returns;
@@ -557,8 +557,8 @@ async def test_destroying_the_last_handler_hands_conclusion_to_the_previous_one(
 
 
 # A handler that has finished must never leave its exchange pending, whether
-# it raised after appending its reply or its conclusion-time capture failed
-# (shinychat#rg2j). R concludes a failed slash handler as an error
+# it raised after appending its reply or its conclusion-time capture failed.
+# R concludes a failed slash handler as an error
 # (`on_response_error`); a capture failure invalidates the checkpoint without
 # relabeling an `ok` response.
 
@@ -817,7 +817,7 @@ async def test_conclusion_capture_failure_settles_and_denies_follow_up(
     assert harness.counters()["bookmarks"] - before["bookmarks"] == 1
 
     # The store keeps the displayed reply as the invalid terminal, not a
-    # pending shell whose messages persistence would drop (shinychat#09s6).
+    # pending shell whose messages persistence would drop.
     stored_node = await _stored_leaf(harness)
     assert stored_node.input is not None
     assert stored_node.input.content == node.input.content  # type: ignore[union-attr]
@@ -949,7 +949,7 @@ async def test_handler_that_raises_before_appending_settles_as_error(
     assert after["bookmarks"] - before["bookmarks"] == 1
 
 
-# --- Per-submission handler completion (shinychat#xyg4) ---------------------
+# --- Per-submission handler completion ---------------------------------------
 #
 # The exchange concludes once every handler that was live and not suspended
 # when the input was published has finished, whatever order they finish in.

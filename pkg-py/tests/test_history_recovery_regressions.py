@@ -112,7 +112,7 @@ async def test_recovery_pending_staged_retry_is_admitted_through_chat(
         # continuable; the not-sent label alone is not the rule.
         (True, "valid", "error", True),
         # Every input-bearing invalid terminal denies typed follow-up,
-        # whatever its status or not-sent marker (shinychat#gvga).
+        # whatever its status or not-sent marker.
         (None, "invalid", "error", False),
         (True, "invalid", "ok", False),
         (None, "invalid", "ok", False),

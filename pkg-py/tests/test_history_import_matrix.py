@@ -513,11 +513,11 @@ def test_interrupted_input_becomes_cancelled_bare_exchange() -> None:
 
 
 def test_input_node_leaf_ends_path_at_its_bare_exchange() -> None:
-    # roborev 1584, finding 2: a v1 leaf saved at an input node that has a
-    # response child it could follow (mid-regenerate, or after a cancelled
-    # regenerate) displayed only up to the input node in v1. The import
-    # must stop there too: the leaf maps to its bare (cancelled) exchange,
-    # and the response children stay off-path as sibling alternatives.
+    # A v1 leaf saved at an input node that has a response child it could
+    # follow (mid-regenerate, or after a cancelled regenerate) displayed only
+    # up to the input node in v1. The import must stop there too: the leaf maps
+    # to its bare (cancelled) exchange, and the response children stay off-path
+    # as sibling alternatives.
     record = _record(
         {
             "n_0001": _node(
@@ -653,12 +653,11 @@ def test_pointerless_input_folds_into_last_response_like_v1() -> None:
 
 
 def test_stale_off_path_pointer_is_order_independent() -> None:
-    # roborev 1580: a stale pointer P.sel = U (input, off the active path,
-    # selected child a response) and U.sel = R used to race for one v2 slot —
-    # whichever node came last in record.nodes won. Here U's entry precedes
-    # P's (child before parent, as foreign-id JSON key order can produce),
-    # and the remembered continuation from P must be the pair covering U+R,
-    # not U's bare exchange.
+    # A stale pointer P.sel = U (input, off the active path, selected child a
+    # response) and U.sel = R used to race for one v2 slot — whichever node
+    # came last in record.nodes won. Here U's entry precedes P's (child before
+    # parent, as foreign-id JSON key order can produce), and the remembered
+    # continuation from P must be the pair covering U+R, not U's bare exchange.
     record = _record(
         {
             "n_0001": _node(
@@ -784,10 +783,10 @@ def test_orphan_parent_missing_from_nodes_reparents_under_root() -> None:
 
 
 def test_one_sided_link_appends_to_parent_children() -> None:
-    # roborev 1580: n_0004's parent field names n_0002, but n_0002 does not
-    # list n_0004 among its children. The exchange must still hang under
-    # n_0002's covering exchange (not the root), so v1's parent-walking path
-    # — and its turn prefix — survives the import.
+    # n_0004's parent field names n_0002, but n_0002 does not list n_0004 among
+    # its children. The exchange must still hang under n_0002's covering
+    # exchange (not the root), so v1's parent-walking path — and its turn
+    # prefix — survives the import.
     record = _record(
         {
             "n_0001": _node(
@@ -840,14 +839,14 @@ def _assert_pointers_consistent(record: ConversationRecordV2) -> None:
 
 
 def test_one_sided_pointer_to_non_child_imports_without_error() -> None:
-    # roborev 1582 (MEDIUM): U (n_0001) is an input node whose only listed
-    # child is a response (n_0002), so U has no bare exchange of its own —
-    # it folds into n_0002's pair exchange. n_0003 (U2) is a one-sided-link
-    # input child (its parent names U, but U's children list omits it) and
-    # U's stored pointer selects U2. A pointer that does not name an
-    # existing child of the node is not an effective selection under v1's
-    # own rule, so the import ignores it — the old post-pass instead wrote
-    # exchanges[U].selected_child and crashed with KeyError.
+    # U (n_0001) is an input node whose only listed child is a response
+    # (n_0002), so U has no bare exchange of its own — it folds into n_0002's
+    # pair exchange. n_0003 (U2) is a one-sided-link input child (its parent
+    # names U, but U's children list omits it) and U's stored pointer selects
+    # U2. A pointer that does not name an existing child of the node is not an
+    # effective selection under v1's own rule, so the import ignores it — the
+    # old post-pass instead wrote exchanges[U].selected_child and crashed with
+    # KeyError.
     record = _record(
         {
             "n_0001": _node(
@@ -900,14 +899,13 @@ def test_one_sided_pointer_to_non_child_imports_without_error() -> None:
 
 
 def test_stale_pointer_to_non_child_writes_no_dangling_v2_pointer() -> None:
-    # roborev 1582 (LOW, same root cause): n_0003 is an input node that
-    # keeps a bare exchange (it has a non-response child), and its stored
-    # pointer names its own parent n_0001 — a real node in the record that
-    # is not one of its children. The old post-pass wrote that pointer
-    # through to the bare exchange (mapped to n_0001's pair exchange),
-    # producing a v2 selected_child outside its children list. Under the
-    # unified rule the pointer is ignored, as v1's own fallback semantics
-    # would.
+    # Same root cause as above: n_0003 is an input node that keeps a bare
+    # exchange (it has a non-response child), and its stored pointer names its
+    # own parent n_0001 — a real node in the record that is not one of its
+    # children. The old post-pass wrote that pointer through to the bare
+    # exchange (mapped to n_0001's pair exchange), producing a v2
+    # selected_child outside its children list. Under the unified rule the
+    # pointer is ignored, as v1's own fallback semantics would.
     record = _record(
         {
             "n_0001": _node(
@@ -1103,8 +1101,8 @@ def test_pointerless_record_imports_at_the_synthesized_root() -> None:
 
     v1 displayed nothing for it; the import sits at the synthesized root —
     the same shape a fresh v2 record has — so restore paths that need a
-    concrete leaf (e.g. the legacy bookmark stamp's active-leaf fallback,
-    shinychat#e0x2) see a well-formed record. No warning: nothing was lost.
+    concrete leaf (e.g. the legacy bookmark stamp's active-leaf fallback)
+    see a well-formed record. No warning: nothing was lost.
     """
     record = new_conversation_record(title="empty", id="c_empty")
     imported, warns = import_v1_record_with_warnings(record)
@@ -1180,7 +1178,7 @@ def test_metadata_is_carried_verbatim() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Per-released-form import matrix (shinychat#by2p)
+# Per-released-form import matrix
 # ---------------------------------------------------------------------------
 # Every case replays real on-disk bytes written by a released writer -- py
 # 0.6.1, 0.7.0, 0.7.1 and R 0.5.0 -- through the production

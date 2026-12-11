@@ -3,7 +3,7 @@
 # position. The server publishes `follow_up_denied` row metadata for it, offers
 # Retry (and Edit) through its valid parent, and keeps the composer read-only
 # without a reason. Mirrors Python: test_history_invalid_terminal_denial.py
-# (shinychat#gvga) and the shared recovery contract (shinychat#hcep).
+# and the shared recovery contract.
 
 dl_fixture <- function() {
   fx <- new.env(parent = emptyenv())

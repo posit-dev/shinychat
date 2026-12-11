@@ -779,7 +779,7 @@ class ChatGreeting:
             # The greeting payload is a single string with no blocks channel.
             # TagList().render() escapes bare strings (safe under the
             # client's innerHTML). Mixed markdown and UI greetings need a
-            # segments channel (follow-up: shinychat#2dzc).
+            # segments channel.
             ui = TagList(content).render()
             content, ui_deps = ui["html"], ui["dependencies"]
             deps = deps + ui_deps

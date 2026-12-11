@@ -354,7 +354,7 @@ test_that("the unresolved predicate, coherent leaf and isolated view are pure", 
     "n_0006"
   )))
   # A finished `ok` or `error` leaf with input whose capture failed is
-  # selectable (shinychat#5c5j, #wsxa).
+  # selectable.
   for (leaf in c("n_0007", "n_0008")) {
     expect_false(hist_v2_record_requires_isolation(hist_v2_set_active_leaf(
       record,
@@ -515,9 +515,9 @@ test_that("An interrupted record with no checkpoint restores an empty view", {
 })
 
 # A finished `ok` or `error` exchange whose capture failed is a selectable
-# position, like a not-sent one (shinychat#5c5j, #wsxa): it reloads selected and
-# visible, without isolation or `on_restore`, denies typed follow-up and offers
-# Retry through its valid parent. Mirrors Python's
+# position, like a not-sent one: it reloads selected and visible, without
+# isolation or `on_restore`, denies typed follow-up and offers Retry through
+# its valid parent. Mirrors Python's
 # test_stored_invalid_leaf_restores_selectable_and_retries_from_parent.
 for (status in c("ok", "error")) {
   for (shape in c("invalid", "invalid_first")) {
