@@ -1302,9 +1302,9 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Revoke stream state and unregister the owner. The detachment function
-    # returned by `hist_v2_attach_owner()` also removes the Shiny observers
-    # and hooks. Detachment does not stop background provider work.
+    # Revoke stream state and unregister the owner. The session-end cleanup
+    # in `hist_v2_attach_owner()` also removes the Shiny observers and
+    # hooks. Detachment does not stop background provider work.
     detach = function() {
       private$phases$restoring_values <- NULL
       private$phases$ui_streaming <- NULL
@@ -3668,10 +3668,9 @@ hist_v2_fallback_title <- function(text) {
 #   history partition;
 #   `NULL` disables eviction. Oldest other conversations are evicted after a
 #   publish once the partition exceeds it; the active record never is.
-# @returns Invisibly, a function that detaches the owner: it revokes the
-#   stream state, destroys the observers and session-lifecycle hooks, and
-#   removes the owner registration. Detaching an owner does not stop any
-#   background work the provider is still running.
+# @returns Invisibly, `NULL`. The owner unregisters itself on session end
+#   and on a failed synchronous initial decision; there is no manual
+#   detachment handle.
 hist_v2_attach_owner <- function(
   id,
   client,
@@ -4035,7 +4034,7 @@ hist_v2_attach_owner <- function(
       autoDestroy = FALSE
     )
   }
-  invisible(detach)
+  invisible(NULL)
 }
 
 
