@@ -13,7 +13,6 @@ Covers:
 from __future__ import annotations
 
 import gc
-import json
 from typing import Any, cast
 
 import pytest
@@ -28,7 +27,6 @@ from shinychat._chat_normalize_chatlas import (
     tool_request_contents,
     tool_result_contents,
 )
-from shinychat._chat_types import ToolResultBlock
 from shinychat.types import ChatMessage
 
 
@@ -566,63 +564,6 @@ async def test_custom_result_via_append_message_is_wrapped(
     blocks = sent[0].blocks
     assert len(blocks) == 1
     block = blocks[0]
-    assert block["type"] == "tool_result"
-    assert block.get("custom_display") is True
-    assert block["request_id"] == "call-1"
-    assert "my-custom-ui" in block.get("value", "")
-
-
-def test_custom_result_via_chat_ui_messages_is_wrapped(
-    custom_message_handler: Any,
-) -> None:
-    """A direct static result must be wrapped even outside a Turn.
-
-    A Turn already wraps each content item in its own normalizer, but
-    chat_ui(messages=[request, result]) normalizes the two items separately.
-    The result therefore needs the same post-normalization wrap as
-    append_message().
-    """
-    dep = HTMLDependency(
-        "static-custom-widget",
-        "1.0.0",
-        head=HTML("<meta name='static-custom-widget'>"),
-    )
-
-    def handler(message: _CustomToolResult) -> ChatMessage:
-        return ChatMessage(
-            content=Tag("div", dep, "Custom UI", class_="my-custom-ui")
-        )
-
-    custom_message_handler(handler)
-    request = _request(tool=_tool())
-    result = _CustomToolResult(value=2, request=request)
-
-    ui = chat_ui("chat", messages=[request, result])
-
-    messages_container = next(
-        child
-        for child in ui.children
-        if isinstance(child, Tag) and child.name == "shiny-chat-messages"
-    )
-    assert not [
-        child
-        for child in messages_container.children
-        if isinstance(child, Tag) and child.name == "shiny-chat-message"
-    ]
-
-    attr = ui.attrs.get("data-initial-messages")
-    assert isinstance(attr, str)
-    entries = json.loads(attr)
-    assert len(entries) == 2
-    request_entry, result_entry = entries
-
-    request_blocks = [s for s in request_entry["segments"] if "type" in s]
-    assert [b["type"] for b in request_blocks] == ["tool_request"]
-    assert request_blocks[0]["request_id"] == "call-1"
-
-    result_blocks = [s for s in result_entry["segments"] if "type" in s]
-    assert [b["type"] for b in result_blocks] == ["tool_result"]
-    block = cast(ToolResultBlock, result_blocks[0])
     assert block["type"] == "tool_result"
     assert block.get("custom_display") is True
     assert block["request_id"] == "call-1"

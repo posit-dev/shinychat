@@ -5,10 +5,10 @@ from typing import Any, cast
 import pytest
 from _session_api_contract import FakeSessionReactiveApi
 from shiny import Inputs, Session
-from shiny._deprecated import ShinyDeprecationWarning
 from shiny.module import ResolvedId
 from shiny.session import session_context
 from shinychat import Chat, chat_ui
+from shinychat.express import Chat as ChatExpress
 
 
 class _MockSession(FakeSessionReactiveApi):
@@ -44,21 +44,33 @@ class _MockSession(FakeSessionReactiveApi):
 test_session = cast(Session, _MockSession())
 
 
-def test_chat_messages_requires_history_false():
+def test_chat_messages_removed():
     with session_context(test_session):
-        with pytest.raises(ValueError, match="requires `history=False`"):
-            Chat(id="chat", messages=["Hello"])
-
-
-def test_chat_messages_with_history_false_warns():
-    with session_context(test_session):
-        with pytest.warns(
-            ShinyDeprecationWarning,
-            match=r"`Chat\(messages=\.\.\.\)` is deprecated",
+        with pytest.raises(
+            TypeError, match=r"`Chat\(messages=\.\.\.\)` has been removed"
         ):
-            Chat(id="chat", messages=["Hello"], history=False)
+            Chat(id="chat", messages=["Hello"])  # type: ignore[arg-type]
 
 
-def test_chat_ui_messages_warns():
-    with pytest.warns(ShinyDeprecationWarning):
-        chat_ui("chat", messages=["Hello"])
+def test_chat_messages_removed_with_history_false():
+    with session_context(test_session):
+        with pytest.raises(
+            TypeError, match=r"`Chat\(messages=\.\.\.\)` has been removed"
+        ):
+            Chat(id="chat", messages=["Hello"], history=False)  # type: ignore[arg-type]
+
+
+def test_chat_ui_messages_removed():
+    with pytest.raises(
+        TypeError, match=r"`chat_ui\(messages=\.\.\.\)` has been removed"
+    ):
+        chat_ui("chat", messages=["Hello"])  # type: ignore[arg-type]
+
+
+def test_chat_dot_ui_messages_removed():
+    with session_context(test_session):
+        chat = ChatExpress(id="chat")
+        with pytest.raises(
+            TypeError, match=r"`chat_ui\(messages=\.\.\.\)` has been removed"
+        ):
+            chat.ui(messages=["Hello"])  # type: ignore[arg-type]

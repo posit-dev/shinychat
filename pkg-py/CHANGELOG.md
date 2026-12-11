@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * `Chat.history.enable()` now requires a `client` and raises `ValueError` without one. This supersedes the 0.6.0 note that suggested wiring history up manually for apps that don't use `client=`. A `Chat` without a client has no history to wire up and unlocks the message box on its own; pass `history=False` to be explicit.
 
+* Removed the deprecated `messages` parameter from `Chat()`, `Chat.ui()`, and `chat_ui()`. Passing it now raises `TypeError`. Use `greeting` for a startup message, or `Chat.append_message()` to add messages from the server. See the [migration guide](docs/migrating-to-0.8.0.qmd).
+
 ### New features
 
 * `Chat.history.title()` is a new reactive read of the active conversation's title. It is `None` until the conversation is first saved, then follows user renames, automatic retitling, restores, and conversation switches. (#471)
