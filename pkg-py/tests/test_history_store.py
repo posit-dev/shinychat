@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shutil
+import threading
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -347,7 +349,7 @@ async def test_v2_put_failure_keeps_previous_document(
         await store.put(part(scope="alice"), rec)
 
     assert (conv_dir / "record.json").read_bytes() == before
-    assert not (conv_dir / ".record.json.tmp").exists()
+    assert not list(conv_dir.glob(".record.*.tmp"))
     monkeypatch.setattr(os, "replace", original_replace)
     await store.put(part(scope="alice"), rec)
 
@@ -357,6 +359,90 @@ async def test_v2_put_failure_keeps_previous_document(
     assert reloaded is not None
     assert isinstance(reloaded, ConversationRecordV2)
     assert reloaded.nodes["exchange-1"].status == "ok"
+
+
+def test_concurrent_puts_of_one_conversation_use_distinct_temp_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store = FileConversationStore(dir=tmp_path)
+    rec = new_conversation_record_v2(title="race", client_info={})
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+
+    # Hold both puts between "temp file written" and "temp file renamed" so a
+    # shared temp name would be overwritten/renamed out from under one of them.
+    barrier = threading.Barrier(2, timeout=10)
+    seen_tmps: list[str] = []
+    original_replace = os.replace
+
+    def replace_after_both_wrote(src: Any, dst: Any) -> None:
+        seen_tmps.append(Path(src).name)
+        barrier.wait()
+        original_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace_after_both_wrote)
+
+    errors: list[BaseException] = []
+
+    def run_put() -> None:
+        try:
+            asyncio.run(store.put(part(scope="alice"), rec))
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=run_put) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+
+    assert not errors
+    assert len(set(seen_tmps)) == 2
+    assert not list(conv_dir.glob(".record.*.tmp"))
+    on_disk = json.loads((conv_dir / "record.json").read_text(encoding="utf-8"))
+    assert on_disk["id"] == rec.id
+
+    monkeypatch.setattr(os, "replace", original_replace)
+    got = asyncio.run(
+        FileConversationStore(dir=tmp_path).get(part(scope="alice"), rec.id)
+    )
+    assert got is not None
+    assert got.id == rec.id
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("make_v2", [True, False])
+async def test_leftover_temp_file_is_not_counted_in_size_bytes(
+    tmp_path: Path, make_v2: bool
+):
+    store = FileConversationStore(dir=tmp_path)
+    if make_v2:
+        rec = new_conversation_record_v2(title="size", client_info={})
+    else:
+        rec = new_conversation_record(title="size")
+        rec.append_linear([{"role": "user", "content": "hi"}])
+    await store.put(part(scope="alice"), rec)
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+    expected = sum(f.stat().st_size for f in conv_dir.iterdir() if f.is_file())
+
+    # A crash mid-put leaves a uniquely named temp file behind.
+    (conv_dir / ".record.deadbeef.json.tmp").write_bytes(b"x" * 4096)
+
+    cold = await FileConversationStore(dir=tmp_path).list(part(scope="alice"))
+    assert [m.size_bytes for m in cold] == [expected]
+
+    # Warm-cache path: a put after list() recomputes size from the directory.
+    await store.list(part(scope="alice"))
+    await store.put(part(scope="alice"), rec)
+    warm = await store.list(part(scope="alice"))
+    assert warm[0].size_bytes == sum(
+        f.stat().st_size
+        for f in conv_dir.iterdir()
+        if f.is_file() and not f.name.endswith(".tmp")
+    )
 
 
 @pytest.mark.anyio
@@ -552,7 +638,7 @@ async def test_failed_v2_overwrite_of_v1_leaves_the_v1_record_intact(
     monkeypatch.undo()
 
     assert _file_snapshot(conv_dir) == before
-    assert not (conv_dir / ".record.json.tmp").exists()
+    assert not list(conv_dir.glob(".record.*.tmp"))
     assert ws_key in store._write_state
 
     await store.put(part(scope="alice"), upgraded)
