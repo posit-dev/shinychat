@@ -114,9 +114,10 @@ export function parseHtml(
     parseFragment(rewriteAsideToTemplateHtml(content)),
   ) as Root
   restoreAsideTemplates(hast)
-  processor.runSync(hast)
-  sanitizeUrls(hast)
-  return hast
+  // Use the returned tree: rehype-sanitize replaces the root, not mutates it.
+  const result = processor.runSync(hast) as Root
+  sanitizeUrls(result)
+  return result
 }
 
 /**

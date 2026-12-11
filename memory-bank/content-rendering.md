@@ -56,7 +56,16 @@ Three rules cover the whole system:
 2. **String segments are never scanned for tool/web/island markup.** The untrusted component map (`untrustedChatTagToComponentMap`) resolves those tags to `EscapedIsland` (visible literal text) as defense in depth, and `markdownProcessor` unconditionally neutralizes the reserved island tags (`<shiny-chat-raw-html>`, legacy `<shinychat-raw-html>`) to inert text before the component map runs — so forged tags render as visible text even in trusted markdown.
 3. **Role gate.** Non-`html_block` structured blocks in a user-role message are dropped with a warning. `html_block` is valid in any role (user messages can be server-authored with tags).
 
-Per-segment trust still exists within the string channel: `ChatMessage` selects the trusted vs untrusted component map by `content_type`, and MarkdownStream carries `{text, trusted}` runs so a plain string in a mixed TagList can't inherit trust from an adjacent Tag.
+Per-segment trust still exists within the string channel: `ChatMessage` selects the trusted vs untrusted component map by `content_type`, and MarkdownStream carries `{text, trusted}` runs so a plain string in a mixed TagList can't inherit trust from an adjacent Tag. The same flag selects the processor: `MarkdownContent`'s `trusted` prop (default `false`) picks the trusted or untrusted variant.
+
+**Raw HTML in untrusted markdown is sanitized.** React does *not* make arbitrary HTML inert. `<iframe srcdoc>` runs script in the app's origin, `<base href>` rewrites how the page resolves relative URLs, React 19 hoists `<meta http-equiv="refresh">` into `<head>`, and unrecognized `on*` attributes on custom elements become live inline handlers. Untrusted string segments therefore go through `rehype-sanitize` with `untrustedSchema`. The policy targets active content, not markup conventions:
+
+- **Removed:** elements outside GitHub's allow-list (iframes, objects, embeds, `<base>`, `<meta>`, `<link>`, `<style>`, `<script>`, forms), every `on*` attribute and `srcdoc`, and unsafe URL protocols.
+- **Kept:** any `class`, `style` and `data-*` attribute, so apps can teach models conventions such as suggestions, and any custom element with any attribute, except names matching `reservedCustomElements` (prefixes `shiny-`, `shinychat-`, `bslib-`, with `shiny-aside` allowed). Reserved elements are unwrapped. The prefix rule keeps the list current as frameworks add elements; without it, a forged `<shiny-markdown-stream content-trusted="true">` would render attacker content as trusted.
+- **Overlays:** classes and styles can position content (`position-fixed vw-100 vh-100 opacity-0`). Untrusted segments render inside `.shiny-chat-untrusted-content`, whose `contain: layout paint` confines fixed and absolute descendants, their stacking, and their hit-testing to the segment's box.
+- **Guards:** `rehypeStripActiveContent` runs after every plugin and strips active elements and `on*`/`srcdoc` again. `id` and `name` are kept as written, so models can use anchors and link to app anchors. A colliding id can confuse a lookup by id, but model markup cannot reference, bind, or activate app elements: `<label for>`, `aria-labelledby`, and forms are removed, inputs are forced `disabled`, and Shiny bindings only apply to trusted islands. The remaining effect is a nuisance, not harm, so ids are not renamed.
+
+See GHSA-96v2-jj88-cgg6.
 
 **Construction semantics (server-side authoring):** `TagList`/`tagList()` message content is an HTML container — bare strings inside it are escaped text nodes, not markdown (the behavior of every shipped release). `split_content_by_trust` applies only to *streaming* provenance, where bare strings are model output; it is deliberately not applied to message construction. To mix markdown and UI in one constructed message, authors use the segment-list API — Python `ChatMessage(parts=[...])`, R `list(...)` content — where bare strings are markdown segments and tags/blocks interleave in order.
 
@@ -84,13 +93,17 @@ HTML dependencies are server-owned, not client-reported. The client renders depe
 
 ## The String-Segment Pipeline
 
-String content is parsed by unified/rehype into HAST, then converted to React. Three frozen processors in `js/src/markdown/processors.ts`:
+String content is parsed by unified/rehype into HAST, then converted to React. Frozen processors in `js/src/markdown/processors.ts`:
 
 | Processor | Input | Notes |
 |---|---|---|
-| `markdownProcessor` | assistant markdown (trusted & untrusted) | GFM, raw-HTML parse, island-tag neutralization |
+| `markdownProcessor` | trusted (server-authored) markdown | greetings, trusted MarkdownStream runs; GFM, raw-HTML parse, island-tag neutralization |
+| `untrustedMarkdownProcessor` | untrusted markdown (the default) | assistant message text, thinking, untrusted MarkdownStream runs, tool-card markdown; same pipeline plus trust-gated tag escaping, `rehype-sanitize`, and the final active-content guard |
 | `htmlProcessor` | trusted HTML string segments | greetings, residual trusted HTML in message content, `MarkdownStream(content_type="html")`; minimal processing: external links, uncontrolled inputs |
+| `untrustedHtmlProcessor` | HTML re-serialized from untrusted content | model-authored aside popover bodies; sanitized like untrusted markdown |
 | `userMarkdownProcessor` | user input | HTML escaped/sanitized |
+
+`parseHtml()` and `parseMarkdown()` must use the tree `runSync()` returns: `rehype-sanitize` replaces the root rather than mutating it.
 
 `MarkdownContent` splits rendering into a memoized parse stage (re-runs only on content/processor change) and a cheap HAST→React stage (re-runs when `streaming` toggles). `hastToReact()` maps tags to components (`pre`→`CopyableCodeBlock`, etc.); `passNode: true` hands mapped components the raw HAST node.
 
