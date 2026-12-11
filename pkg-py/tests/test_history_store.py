@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import threading
 import time
 from datetime import timedelta
@@ -1783,7 +1784,7 @@ def test_failing_close_while_writing_a_record_leaves_no_temp_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Closing flushes buffered data, so a full disk can fail on close."""
-    real_named_temporary_file = history_store_module.tempfile.NamedTemporaryFile
+    real_named_temporary_file = tempfile.NamedTemporaryFile
 
     class _FailsOnClose:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -1800,9 +1801,7 @@ def test_failing_close_while_writing_a_record_leaves_no_temp_file(
             self._real.close()
             raise OSError("no space left on device")
 
-    monkeypatch.setattr(
-        history_store_module.tempfile, "NamedTemporaryFile", _FailsOnClose
-    )
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _FailsOnClose)
 
     with pytest.raises(OSError, match="no space left"):
         _write_record_tmp(tmp_path, "{}")
