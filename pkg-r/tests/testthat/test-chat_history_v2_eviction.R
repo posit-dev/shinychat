@@ -441,3 +441,38 @@ test_that("a store list() failure during eviction warns and never fails the publ
     }
   )
 })
+
+test_that("Default-budget admission and settlement do not reparse unchanged file-store conversations", {
+  skip_if_not_installed("ellmer")
+
+  dir <- withr::local_tempdir()
+  store <- FileConversationStore$new(dir = dir)
+  partition <- conversation_partition("chat", "u1")
+  others <- c("o_1", "o_2", "o_3")
+  for (i in seq_along(others)) {
+    ev_other(store, partition, others[[i]], i)
+  }
+
+  # The public default budget: far above these records, so nothing is
+  # evicted, but every publish still lists the partition to check the total.
+  with_hist_v2_chat(deterministic_chat(), store, max_store_mb = 100, {
+    owner <- resolve_history_owner(session, "chat")
+
+    # Boot already listed the partition; make sure the cache is warm before
+    # counting, so the assertion is about the writes alone.
+    store$list(partition)
+
+    # Admission publishes and sweeps; settlement-style whole-record saves
+    # publish and sweep again.
+    parses <- count_record_json_parses({
+      expect_true(owner$on_user_input("hello"))
+      ev_private(owner)$put_record()
+      ev_private(owner)$put_record()
+    })
+
+    # Every sweep is served from the incrementally updated cache: no other
+    # conversation's record.json is read again.
+    expect_false(any(others %in% names(parses)))
+    expect_setequal(ev_ids(store, partition), c(others, owner$record@id))
+  })
+})

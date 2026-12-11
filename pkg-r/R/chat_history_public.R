@@ -62,138 +62,48 @@ history_options <- function(
   )
 }
 
-#' Enable conversation history for a chat
+#' Enable conversation history for a chat (defunct)
 #'
 #' @description
-#' `r lifecycle::badge("deprecated")`
+#' **Defunct.** Calling `chat_enable_history()` always errors. History is on
+#' by default in [chat_server()], which takes the same [history_options()]:
+#' `chat_server(id, client, history = history_options(...))`.
 #'
-#' Manual history wiring is deprecated. History is on by default in
-#' [chat_server()], which takes the same [history_options()]:
-#' `chat_server(id, client, history = history_options(...))`. Call
-#' `chat_enable_history()` only after `chat_server(id, client, history = FALSE)`
-#' for the same chat; it errors (class
-#' `shinychat_error_history_requires_chat_server`) when `chat_server()` has not
-#' registered the chat in this session. Apps that run their own chat loop with
-#' [chat_ui()] and [chat_append()] cannot use it: pass `chat_ui(history =
-#' FALSE)` there.
+#' History must be configured when [chat_server()] runs. A chat that was
+#' announced to the browser as history-off by `chat_server(history = FALSE)`
+#' can't have history attached afterwards, and there is no replacement
+#' dynamic-attachment or withdrawal API. Code that attached history
+#' conditionally in mid-session, or called the returned `cancel()` function to
+#' withdraw it, must be restructured: decide up front and call
+#' [chat_server()] with `history = history_options(...)` or `history = FALSE`.
+#' To keep `on_save` and `on_restore` callbacks, register them with
+#' `chat$history$on_save()` and `chat$history$on_restore()` on the object
+#' returned by [chat_server()].
 #'
-#' @param id The chat element ID.
-#' @param client An [ellmer::Chat] object.
-#' @param ... Reserved for future use.
-#' @param on_save An optional `function(values)` called when a response
-#'   settles, on an explicit `chat$history$save()`, and when a submission is
-#'   admitted before the model call. It does not run when the user leaves a
-#'   conversation. The first submission captures starting values once, on the
-#'   starting position if it has no children, or on the new exchange otherwise.
-#'   Callbacks receive a list and run in registration order. To save values,
-#'   return a named, JSON-serializable list: no functions, environments, `NaN`,
-#'   or infinite numbers. A callback that returns `NULL` is warned about and
-#'   treated as returning the values unchanged. At a position that already has
-#'   children, an explicit save still runs the callbacks but does not validate
-#'   or store their return values or capture new model state.
-#'   What happens to a callback error depends on what triggered the capture.
-#'   During automatic capture — when a submission is admitted or a response
-#'   settles — the error is contained: the chat shows an error notification,
-#'   a warning is logged, and the submission or response proceeds, but no app
-#'   values are recorded for the affected position. If values could not be
-#'   captured when a response settled, or at the first submission from a
-#'   position with no saved model state, that position is marked as having
-#'   no valid checkpoint, and a settled response's position cannot be
-#'   continued from. An explicit
-#'   `chat$history$save()` does not contain errors: callback errors, like the
-#'   serialization and storage errors, propagate to the caller of `save()`.
-#' @param on_restore An optional `function(values)` called when a conversation
-#'   is loaded — after it becomes active, on page-load restore and on in-session
-#'   switches, in every `restore_mode`. It also runs when a Retry or Edit
-#'   restores the parent position before a replacement attempt, receiving the
-#'   app values saved there. It does not run when you load or browse a
-#'   position that was never sent to the model, because no app values were
-#'   saved for it. Use it to sync auxiliary UI state (tabs,
-#'   model selectors, etc.) to match the restored conversation. Call the
-#'   appropriate `updateXxx()` functions here. Receives the `values` list
-#'   captured by `on_save`. Multiple callbacks may be registered; they are
-#'   called in registration order. Saved values are never migrated, so
-#'   callbacks must handle missing or renamed keys (for example,
-#'   `values$key %||% default`).
-#'   An `on_restore` callback that errors puts the conversation into
-#'   read-only mode (`app_restore_failed`): the restored conversation stays
-#'   browsable, but new messages, Edit, and Retry are blocked until a later
-#'   restore of a valid position succeeds. During a Retry or Edit, the
-#'   replacement attempt is not sent when the restore callback fails. This
-#'   read-only mode is used for `on_restore` callback failures, and also
-#'   when the saved values were written by another shinychat language (then
-#'   `on_restore` is not called); problems with the saved model context or
-#'   the store during restore are handled separately and are not caused by
-#'   `on_restore`.
-#' @param options A [history_options()] object controlling storage, identity,
-#'   titling, and restore behaviour.
-#' @param restore_ui `r lifecycle::badge("deprecated")` Has no effect.
-#'   [chat_server()]'s `set_client()` keeps the active conversation on screen.
-#' @param session The Shiny session.
-#' @returns Invisibly, a function that cancels all history registrations.
+#' Apps that run their own chat loop with [chat_ui()] and [chat_append()] have
+#' no history to wire up: pass `chat_ui(history = FALSE)` there.
+#'
+#' @param ... Ignored. Any call errors.
+#' @returns Never returns; always signals an error.
 #' @export
-chat_enable_history <- function(
-  id,
-  client,
-  ...,
-  on_save = NULL,
-  on_restore = NULL,
-  options = history_options(),
-  restore_ui = lifecycle::deprecated(),
-  session = shiny::getDefaultReactiveDomain()
-) {
-  lifecycle::deprecate_soft(
+chat_enable_history <- function(...) {
+  lifecycle::deprecate_stop(
     "0.6.0",
     "chat_enable_history()",
-    "chat_server(history = )"
-  )
-  if (lifecycle::is_present(restore_ui)) {
-    lifecycle::deprecate_warn(
-      "0.6.0",
-      "chat_enable_history(restore_ui)",
-      details = "set_client() keeps the active conversation on screen; the argument has no effect."
+    "chat_server(history = )",
+    details = c(
+      i = "Configure history up front with `chat_server(id, client, history = history_options(...))`.",
+      i = "Register `on_save` and `on_restore` callbacks with `chat$history$on_save()` and `chat$history$on_restore()`.",
+      i = "There is no dynamic replacement: attaching history in mid-session or withdrawing it with the returned `cancel()` requires restructuring your app."
     )
-  }
-  rlang::check_dots_empty()
-  if (is.null(session)) {
-    rlang::abort(
-      "A session is required. Call chat_enable_history() within a server function."
-    )
-  }
-  response_hooks <- get_session_chat_bookmark_info(session, chat_server_key(id))
-  if (is.null(response_hooks)) {
-    cli::cli_abort(
-      c(
-        "{.fn chat_enable_history} requires {.fn chat_server} for chat {.val {id}}.",
-        i = "Use {.code chat_server(id, client, history = history_options(...))}, or call {.code chat_server(id, client, history = FALSE)} before {.fn chat_enable_history}."
-      ),
-      class = "shinychat_error_history_requires_chat_server"
-    )
-  }
-  enable_history(
-    id,
-    client,
-    options,
-    on_save = on_save,
-    on_restore = on_restore,
-    session = session,
-    response_hooks = response_hooks
   )
 }
 
-# The userData key for the response callbacks supplied by chat_server().
-chat_server_key <- function(id) {
-  paste0(id, ".chat-server")
-}
-
-# Attach the v2 history owner for one chat (internal; `chat_server()` and
-# `chat_enable_history()` both land here).
+# Attach the v2 history owner for one chat (internal; `chat_server()` lands here).
 enable_history <- function(
   id,
   client,
   options,
-  on_save = NULL,
-  on_restore = NULL,
   session = shiny::getDefaultReactiveDomain(),
   settled_hook = NULL,
   response_hooks = NULL
@@ -204,7 +114,7 @@ enable_history <- function(
   check_ellmer_chat(client)
   if (is.null(session)) {
     rlang::abort(
-      "A session is required. Call chat_enable_history() within a server function."
+      "A session is required. Call chat_server() within a server function."
     )
   }
 
@@ -230,7 +140,7 @@ enable_history <- function(
   }
 
   store <- resolve_store(options$store)
-  detach_owner <- hist_v2_attach_owner(
+  hist_v2_attach_owner(
     id,
     client,
     store,
@@ -242,27 +152,4 @@ enable_history <- function(
     settled_hook = settled_hook,
     response_hooks = response_hooks
   )
-
-  owner <- resolve_history_owner(session, id)
-  if (!is.null(on_save)) {
-    owner$add_save_callback(on_save)
-  }
-  if (!is.null(on_restore)) {
-    owner$add_restore_callback(on_restore)
-  }
-
-  cancel <- function() {
-    detach_owner()
-    send_chat_action(
-      id,
-      list(
-        type = "history_update",
-        enabled = FALSE,
-        conversations = list(),
-        active_id = NULL
-      ),
-      session = session
-    )
-  }
-  invisible(cancel)
 }

@@ -274,3 +274,23 @@ node_display <- function(node) {
     character(1)
   )
 }
+
+# Count how many times each conversation's record.json is parsed while
+# `code` runs. Returns a named integer vector (conversation id -> parses);
+# the parse sites all read `record.json` through jsonlite::fromJSON().
+count_record_json_parses <- function(code) {
+  counts <- integer(0)
+  real <- jsonlite::fromJSON
+  testthat::local_mocked_bindings(
+    fromJSON = function(txt, ...) {
+      if (is.character(txt) && identical(basename(txt), "record.json")) {
+        id <- basename(dirname(txt))
+        counts[id] <<- (if (is.na(counts[id])) 0L else counts[[id]]) + 1L
+      }
+      real(txt, ...)
+    },
+    .package = "jsonlite"
+  )
+  force(code)
+  counts
+}

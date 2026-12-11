@@ -2,93 +2,32 @@
 % Please edit documentation in R/chat_history_public.R
 \name{chat_enable_history}
 \alias{chat_enable_history}
-\title{Enable conversation history for a chat}
+\title{Enable conversation history for a chat (defunct)}
 \usage{
-chat_enable_history(
-  id,
-  client,
-  ...,
-  on_save = NULL,
-  on_restore = NULL,
-  options = history_options(),
-  restore_ui = lifecycle::deprecated(),
-  session = shiny::getDefaultReactiveDomain()
-)
+chat_enable_history(...)
 }
 \arguments{
-\item{id}{The chat element ID.}
-
-\item{client}{An \link[ellmer:Chat]{ellmer::Chat} object.}
-
-\item{...}{Reserved for future use.}
-
-\item{on_save}{An optional \verb{function(values)} called when a response
-settles, on an explicit \code{chat$history$save()}, and when a submission is
-admitted before the model call. It does not run when the user leaves a
-conversation. The first submission captures starting values once, on the
-starting position if it has no children, or on the new exchange otherwise.
-Callbacks receive a list and run in registration order. To save values,
-return a named, JSON-serializable list: no functions, environments, \code{NaN},
-or infinite numbers. A callback that returns \code{NULL} is warned about and
-treated as returning the values unchanged. At a position that already has
-children, an explicit save still runs the callbacks but does not validate
-or store their return values or capture new model state.
-What happens to a callback error depends on what triggered the capture.
-During automatic capture — when a submission is admitted or a response
-settles — the error is contained: the chat shows an error notification,
-a warning is logged, and the submission or response proceeds, but no app
-values are recorded for the affected position. If values could not be
-captured when a response settled, or at the first submission from a
-position with no saved model state, that position is marked as having
-no valid checkpoint, and a settled response's position cannot be
-continued from. An explicit
-\code{chat$history$save()} does not contain errors: callback errors, like the
-serialization and storage errors, propagate to the caller of \code{save()}.}
-
-\item{on_restore}{An optional \verb{function(values)} called when a conversation
-is loaded — after it becomes active, on page-load restore and on in-session
-switches, in every \code{restore_mode}. It also runs when a Retry or Edit
-restores the parent position before a replacement attempt, receiving the
-app values saved there. It does not run when you load or browse a
-position that was never sent to the model, because no app values were
-saved for it. Use it to sync auxiliary UI state (tabs,
-model selectors, etc.) to match the restored conversation. Call the
-appropriate \code{updateXxx()} functions here. Receives the \code{values} list
-captured by \code{on_save}. Multiple callbacks may be registered; they are
-called in registration order. Saved values are never migrated, so
-callbacks must handle missing or renamed keys (for example,
-\code{values$key \%||\% default}).
-An \code{on_restore} callback that errors puts the conversation into
-read-only mode (\code{app_restore_failed}): the restored conversation stays
-browsable, but new messages, Edit, and Retry are blocked until a later
-restore of a valid position succeeds. During a Retry or Edit, the
-replacement attempt is not sent when the restore callback fails. This
-read-only mode is used for \code{on_restore} callback failures, and also
-when the saved values were written by another shinychat language (then
-\code{on_restore} is not called); problems with the saved model context or
-the store during restore are handled separately and are not caused by
-\code{on_restore}.}
-
-\item{options}{A \code{\link[=history_options]{history_options()}} object controlling storage, identity,
-titling, and restore behaviour.}
-
-\item{restore_ui}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Has no effect.
-\code{\link[=chat_server]{chat_server()}}'s \code{set_client()} keeps the active conversation on screen.}
-
-\item{session}{The Shiny session.}
+\item{...}{Ignored. Any call errors.}
 }
 \value{
-Invisibly, a function that cancels all history registrations.
+Never returns; always signals an error.
 }
 \description{
-\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}}
+\strong{Defunct.} Calling \code{chat_enable_history()} always errors. History is on
+by default in \code{\link[=chat_server]{chat_server()}}, which takes the same \code{\link[=history_options]{history_options()}}:
+\code{chat_server(id, client, history = history_options(...))}.
 
-Manual history wiring is deprecated. History is on by default in
-\code{\link[=chat_server]{chat_server()}}, which takes the same \code{\link[=history_options]{history_options()}}:
-\code{chat_server(id, client, history = history_options(...))}. Call
-\code{chat_enable_history()} only after \code{chat_server(id, client, history = FALSE)}
-for the same chat; it errors (class
-\code{shinychat_error_history_requires_chat_server}) when \code{chat_server()} has not
-registered the chat in this session. Apps that run their own chat loop with
-\code{\link[=chat_ui]{chat_ui()}} and \code{\link[=chat_append]{chat_append()}} cannot use it: pass \code{chat_ui(history = FALSE)} there.
+History must be configured when \code{\link[=chat_server]{chat_server()}} runs. A chat that was
+announced to the browser as history-off by \code{chat_server(history = FALSE)}
+can't have history attached afterwards, and there is no replacement
+dynamic-attachment or withdrawal API. Code that attached history
+conditionally in mid-session, or called the returned \code{cancel()} function to
+withdraw it, must be restructured: decide up front and call
+\code{\link[=chat_server]{chat_server()}} with \code{history = history_options(...)} or \code{history = FALSE}.
+To keep \code{on_save} and \code{on_restore} callbacks, register them with
+\code{chat$history$on_save()} and \code{chat$history$on_restore()} on the object
+returned by \code{\link[=chat_server]{chat_server()}}.
+
+Apps that run their own chat loop with \code{\link[=chat_ui]{chat_ui()}} and \code{\link[=chat_append]{chat_append()}} have
+no history to wire up: pass \code{chat_ui(history = FALSE)} there.
 }

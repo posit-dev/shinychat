@@ -671,6 +671,193 @@ test_that("FileConversationStore: v2 put for a new id and v2 over v2", {
   expect_identical(metas[[1]]$title, "Second")
 })
 
+# A v2 record with pinned timestamps and a padded title, so tests control
+# both ordering and the size the file store reports.
+store_v2_record <- function(id, title, created_at, pad = 0L) {
+  record <- hist_v2_detach_record(new_hist_v2_record(title, id = id))
+  record$created_at <- created_at
+  record$updated_at <- created_at
+  record$title <- paste0(title, strrep("x", pad))
+  record
+}
+
+store_cache <- function(store, partition) {
+  store$.__enclos_env__$private$meta_cache[[partition_key(partition)]]
+}
+
+test_that("FileConversationStore: v2 put updates a warm cache without reparsing others", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  a <- store_v2_record("conv-a", "A", "2026-01-01T00:00:00Z")
+  b <- store_v2_record("conv-b", "B", "2026-02-01T00:00:00Z")
+  c <- store_v2_record("conv-c", "C", "2026-03-01T00:00:00Z")
+  for (record in list(a, b, c)) {
+    store$put(partition, record)
+  }
+  before <- store$list(partition) # warm the meta cache
+  expect_identical(
+    vapply(before, function(m) m$id, ""),
+    c("conv-c", "conv-b", "conv-a")
+  )
+
+  # Rewrite the oldest conversation so it is now the newest, with a new
+  # title and a bigger file.
+  a2 <- store_v2_record("conv-a", "A renamed", "2026-04-01T00:00:00Z", 5000L)
+  parses <- count_record_json_parses({
+    store$put(partition, a2)
+    warm <- store$list(partition)
+  })
+
+  # Only the written conversation's existing record is read (the put's
+  # schema-version check); the unchanged conversations are never reparsed.
+  expect_identical(names(parses), "conv-a")
+  expect_identical(
+    vapply(warm, function(m) m$id, ""),
+    c("conv-a", "conv-c", "conv-b")
+  )
+  expect_identical(warm[[1]]$title, a2$title)
+  expect_identical(warm[[1]]$created_at, "2026-04-01T00:00:00Z")
+  old_a <- before[[3]]
+  expect_gt(warm[[1]]$size_bytes, old_a$size_bytes + 4000)
+  expect_identical(warm[[2]], before[[1]])
+  expect_identical(warm[[3]], before[[2]])
+
+  # The incrementally maintained metadata is what a cold rebuild reads.
+  cold <- FileConversationStore$new(dir = dir)$list(partition)
+  expect_identical(warm, cold)
+})
+
+test_that("FileConversationStore: warm v2 metadata stays in step across repeated writes", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  records <- list(
+    store_v2_record("conv-a", "A", "2026-01-01T00:00:00Z"),
+    store_v2_record("conv-b", "B", "2026-02-01T00:00:00Z"),
+    store_v2_record("conv-c", "C", "2026-03-01T00:00:00Z")
+  )
+  for (record in records) {
+    store$put(partition, record)
+  }
+  store$list(partition) # warm
+
+  # An admission/settlement-style sweep: write, list, write, list. Nothing
+  # but the written conversation may be reparsed.
+  parses <- count_record_json_parses({
+    for (round in 1:3) {
+      records[[2]]$title <- paste0("B round ", round, strrep("y", round * 100))
+      store$put(partition, records[[2]])
+      store$list(partition)
+      store$put(partition, records[[3]])
+      store$list(partition)
+    }
+  })
+  expect_setequal(names(parses), c("conv-b", "conv-c"))
+  expect_false("conv-a" %in% names(parses))
+
+  expect_identical(
+    store$list(partition),
+    FileConversationStore$new(dir = dir)$list(partition)
+  )
+})
+
+test_that("FileConversationStore: a v2 put leaves a cold cache cold", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  a <- store_v2_record("conv-a", "A", "2026-01-01T00:00:00Z")
+  b <- store_v2_record("conv-b", "B", "2026-02-01T00:00:00Z")
+  store$put(partition, a)
+  store$put(partition, b)
+  expect_null(store_cache(store, partition))
+
+  # The first list() pays the cold rebuild once; later lists are cached.
+  parses <- count_record_json_parses({
+    first <- store$list(partition)
+    store$list(partition)
+  })
+  expect_identical(
+    parses[order(names(parses))],
+    c("conv-a" = 1L, "conv-b" = 1L)
+  )
+  expect_identical(
+    vapply(first, function(m) m$id, ""),
+    c("conv-b", "conv-a")
+  )
+
+  # A warm cache for one partition does not warm another partition.
+  other <- part("chat", "user2")
+  store$put(other, store_v2_record("conv-o", "O", "2026-01-01T00:00:00Z"))
+  expect_null(store_cache(store, other))
+})
+
+test_that("FileConversationStore: a v2-over-v1 upgrade refreshes the warm cache size without the removed side files", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade"
+  v1$created_at <- "2026-01-01T00:00:00Z"
+  store$put(partition, v1)
+  store$put(
+    partition,
+    store_v2_record("conv-other", "O", "2026-02-01T00:00:00Z")
+  )
+  warm_before <- store$list(partition)
+  v1_size <- warm_before[[2]]$size_bytes
+
+  v2 <- store_v2_record("conv-upgrade", "Upgraded", "2026-01-01T00:00:00Z")
+  store$put(partition, v2)
+  cdir <- store_conv_dir(dir, partition, v1)
+  expect_identical(list.files(cdir), "record.json")
+
+  warm <- store$list(partition)
+  expect_identical(warm[[2]]$title, "Upgraded")
+  expect_identical(
+    warm[[2]]$size_bytes,
+    as.double(file.size(file.path(cdir, "record.json")))
+  )
+  expect_lt(warm[[2]]$size_bytes, v1_size)
+  expect_identical(warm[[1]], warm_before[[1]])
+  expect_identical(
+    warm,
+    FileConversationStore$new(dir = dir)$list(partition)
+  )
+})
+
+test_that("FileConversationStore: an external delete is still picked up after a warm v2 put", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  a <- store_v2_record("conv-a", "A", "2026-01-01T00:00:00Z")
+  b <- store_v2_record("conv-b", "B", "2026-02-01T00:00:00Z")
+  store$put(partition, a)
+  store$put(partition, b)
+  expect_length(store$list(partition), 2L) # warm
+
+  # Another process removes conv-b. A put of conv-a keeps the warm cache
+  # (cross-process edits are only noticed on a get() miss, as before) ...
+  unlink(store_conv_dir(dir, partition, b), recursive = TRUE)
+  a$title <- "A edited"
+  store$put(partition, a)
+  expect_false(is.null(store_cache(store, partition)))
+
+  # ... and the get() miss drops it, so the next list() is a cold rebuild
+  # that agrees with disk.
+  expect_null(store$get(partition, "conv-b"))
+  expect_null(store_cache(store, partition))
+  rebuilt <- store$list(partition)
+  expect_identical(vapply(rebuilt, function(m) m$id, ""), "conv-a")
+  expect_identical(rebuilt[[1]]$title, "A edited")
+
+  # Deleting the conversation a put just rewrote also keeps the cache warm
+  # and correct.
+  store$put(partition, a)
+  store$delete(partition, "conv-a")
+  expect_length(store$list(partition), 0L)
+})
+
 test_that("FileConversationStore: get() miss after an external delete refreshes list()", {
   dir <- withr::local_tempdir()
   partition <- part()

@@ -1,6 +1,6 @@
 # The never-initialized history app: chat_ui() declares the
 # history-owning markup attribute (its default history = TRUE) but no
-# chat_server() or chat_enable_history() ever attaches an owner, so no
+# chat_server() ever attaches an owner, so no
 # history_update is ever sent. The browser legitimately keeps waiting for
 # the server, which is exactly the condition the client-side five-second
 # diagnostic warns about. test-chat_history_uninitialized_browser.R uses

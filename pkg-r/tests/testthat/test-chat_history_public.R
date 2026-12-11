@@ -1,5 +1,5 @@
-# Public history boot: chat_server() (and chat_enable_history() after
-# chat_server(history = FALSE)) registers the v2 owner. Every test runs
+# Public history boot: chat_server() registers the v2 owner (and
+# chat_enable_history() is defunct). Every test runs
 # through the real public entry points, with a wire spy on the session.
 
 # Run `code` inside a testServer whose session records every custom message
@@ -151,9 +151,8 @@ test_that("store = 'memory' / 'file' / an instance resolve to the right store", 
 
 test_that("on_save and on_restore run on a settled response and a browser restore", {
   skip_if_not_installed("ellmer")
-  withr::local_options(lifecycle_verbosity = "quiet")
 
-  # (a) registered on the module: chat$history$on_save() / on_restore().
+  # Registered on the module: chat$history$on_save() / on_restore().
   saved <- 0L
   restored <- list()
   client <- deterministic_chat()
@@ -227,63 +226,6 @@ test_that("on_save and on_restore run on a settled response and a browser restor
       )
     }
   )
-
-  # (b) registered through chat_enable_history(on_save = , on_restore = )
-  # after chat_server(history = FALSE).
-  saved3 <- 0L
-  restored3 <- list()
-  client3 <- deterministic_chat()
-  store3 <- InMemoryConversationStore$new()
-  rec_id3 <- NULL
-  enable_server <- function(client) {
-    function(session) {
-      chat <- chat_server("chat", client, history = FALSE, session = session)
-      chat_enable_history(
-        "chat",
-        client,
-        on_save = function(values) {
-          saved3 <<- saved3 + 1L
-          values$marker <- "enabled"
-          values
-        },
-        on_restore = function(values) {
-          restored3[[length(restored3) + 1L]] <<- values
-        },
-        options = quiet_history_options(
-          store = store3,
-          scope = "s",
-          restore_mode = "browser"
-        ),
-        session = session
-      )
-      chat
-    }
-  }
-  with_public_chat(
-    enable_server(client3),
-    {
-      session$setInputs(
-        chat_history_browser_token = "tok",
-        chat_history_current_id = ""
-      )
-      submit_chat_input(session, "hello")
-      wait_for(session, function() length(client3$get_turns()) == 2L)
-      expect_gte(saved3, 1L)
-      rec_id3 <<- shiny::isolate(chat$history$conversation_id())
-    }
-  )
-  client4 <- deterministic_chat()
-  with_public_chat(
-    enable_server(client4),
-    {
-      session$setInputs(
-        chat_history_browser_token = "tok",
-        chat_history_current_id = rec_id3
-      )
-      expect_length(restored3, 1L)
-      expect_identical(restored3[[1]]$marker, "enabled")
-    }
-  )
 })
 
 test_that("The ten history inputs are excluded from bookmarks", {
@@ -316,57 +258,6 @@ test_that("The ten history inputs are excluded from bookmarks", {
       )
       expect_length(expected, 10L)
       expect_true(all(expected %in% session$getBookmarkExclude()))
-    }
-  )
-})
-
-test_that("cancel() withdraws history and later input is not admitted by an owner", {
-  skip_if_not_installed("ellmer")
-  withr::local_options(lifecycle_verbosity = "quiet")
-
-  client <- deterministic_chat()
-  store <- LoggingStore$new()
-  cancel <- NULL
-  with_public_chat(
-    function(session) {
-      chat <- chat_server("chat", client, history = FALSE, session = session)
-      cancel <<- chat_enable_history(
-        "chat",
-        client,
-        options = quiet_history_options(store = store),
-        session = session
-      )
-      chat
-    },
-    {
-      expect_s3_class(
-        resolve_history_owner(session, "chat"),
-        "HistoryOwnerV2"
-      )
-      submit_chat_input(session, "before cancel")
-      wait_for(session, function() length(client$get_turns()) == 2L)
-      expect_length(actions_of_type(spy, "input_received"), 1L)
-      puts <- length(store$puts)
-      expect_gt(puts, 0L)
-      n_before <- length(history_updates(spy))
-
-      cancel()
-
-      updates <- history_updates(spy)
-      expect_length(updates, n_before + 1L)
-      last <- updates[[length(updates)]]
-      expect_false(last$enabled)
-      expect_identical(last$conversations, list())
-      expect_null(last$active_id)
-      # The owner key is cleared.
-      expect_null(resolve_history_owner(session, "chat"))
-
-      # With no owner there is no admission acknowledgement and no write.
-      submit_chat_input(session, "after cancel")
-      # The history-off chat still answers; let that response finish.
-      wait_for(session, function() length(client$get_turns()) == 4L)
-      expect_length(actions_of_type(spy, "input_received"), 1L)
-      expect_length(store$puts, puts)
     }
   )
 })
@@ -565,35 +456,6 @@ test_that("clear() always errors with history on; new_chat() waits for the decis
       expect_true(clear_actions[[1]]$greeting)
     }
   )
-
-  # The soft-deprecated chat_server(history = FALSE) + chat_enable_history()
-  # path registers the same owner, so clear() refuses there too
-  # (regression: the owner-based refusal was dropped together with the
-  # can_clear() exception and clear() wiped the client under the owner's
-  # live record).
-  withr::local_options(lifecycle_verbosity = "quiet")
-  enabled_client <- mock_chat_client(turns = list("existing"))
-  with_public_chat(
-    function(session) {
-      chat <- chat_server(
-        "chat",
-        enabled_client,
-        history = FALSE,
-        session = session
-      )
-      chat_enable_history(
-        "chat",
-        enabled_client,
-        options = quiet_history_options(),
-        session = session
-      )
-      chat
-    },
-    {
-      expect_error(chat$clear(), "conversation history enabled")
-      expect_length(enabled_client$get_turns(), 1L)
-    }
-  )
 })
 
 test_that("set_client() keeps the conversation and writes nothing", {
@@ -766,70 +628,55 @@ test_that("A history-enabled chat_server() never announces history as disabled",
   )
 })
 
-test_that("chat_enable_history() requires chat_server() and soft-deprecates", {
+test_that("chat_enable_history() is defunct and points to chat_server(history =)", {
   skip_if_not_installed("ellmer")
 
-  # No chat_server(): aborts with the requires-chat-server class.
   client <- deterministic_chat()
+  call_legacy <- function(session) {
+    chat_enable_history(
+      "chat",
+      client,
+      on_save = function(values) values,
+      options = quiet_history_options(),
+      session = session
+    )
+  }
+
+  # Without chat_server(): the same defunct error, never a history owner.
   shiny::testServer(
     function(input, output, session) {
-      withr::local_options(lifecycle_verbosity = "quiet")
-      expect_error(
-        chat_enable_history(
-          "chat",
-          client,
-          options = quiet_history_options(),
-          session = session
-        ),
-        class = "shinychat_error_history_requires_chat_server"
+      err <- expect_error(
+        call_legacy(session),
+        class = "lifecycle_error_deprecated"
       )
+      expect_match(conditionMessage(err), "chat_enable_history")
+      expect_match(conditionMessage(err), "history_options", fixed = TRUE)
       expect_null(resolve_history_owner(session, "chat"))
     },
     {}
   )
 
-  # After chat_server(history = FALSE): boots one owner and warns once.
-  withr::local_options(lifecycle_verbosity = "warning")
-  rlang::reset_warning_verbosity("chat_enable_history()")
-  warnings <- list()
+  # The old compatibility setup, chat_server(history = FALSE) followed by
+  # chat_enable_history(), errors too. The history-off announcement stays the
+  # only history_update, and no owner is ever attached.
   with_public_chat(
     function(session) {
       chat <- chat_server("chat", client, history = FALSE, session = session)
-      withCallingHandlers(
-        {
-          chat_enable_history(
-            "chat",
-            client,
-            options = quiet_history_options(),
-            session = session
-          )
-        },
-        warning = function(w) {
-          warnings[[length(warnings) + 1L]] <<- w
-          invokeRestart("muffleWarning")
-        }
-      )
+      expect_error(call_legacy(session), class = "lifecycle_error_deprecated")
       chat
     },
     {
-      expect_s3_class(
-        resolve_history_owner(session, "chat"),
-        "HistoryOwnerV2"
-      )
-      keys <- grep(
-        "history-owner",
-        names(session$userData$shinychat),
-        value = TRUE
-      )
-      expect_identical(keys, "chat.history-owner")
+      expect_null(resolve_history_owner(session, "chat"))
+      updates <- history_updates(spy)
+      expect_length(updates, 1L)
+      expect_false(updates[[1]]$enabled)
+
+      submit_chat_input(session, "hello")
+      wait_for(session, function() length(client$get_turns()) == 2L)
+      expect_length(actions_of_type(spy, "input_received"), 0L)
+      expect_length(history_updates(spy), 1L)
     }
   )
-  deprecations <- Filter(
-    function(w) inherits(w, "lifecycle_warning_deprecated"),
-    warnings
-  )
-  expect_length(deprecations, 1L)
-  expect_match(conditionMessage(deprecations[[1]]), "chat_enable_history")
 })
 
 test_that("a failed chat_server() attachment does not start a response", {
@@ -856,77 +703,6 @@ test_that("a failed chat_server() attachment does not start a response", {
     session$setInputs(chat_user_input = "unsolicited input")
     expect_identical(calls, 0L)
   })
-})
-
-test_that("chat_enable_history() can edit after attaching past the first flush", {
-  withr::local_options(lifecycle_verbosity = "quiet")
-  client <- deterministic_chat()
-  shiny::testServer(
-    function(input, output, session) {
-      chat_server("chat", client, history = FALSE, session = session)
-    },
-    {
-      session$flushReact()
-      chat_enable_history(
-        "chat",
-        client,
-        options = history_options(
-          store = "memory",
-          scope = "test",
-          restore_mode = "none",
-          title = NULL
-        ),
-        session = session
-      )
-      owner <- resolve_history_owner(session, "chat")
-      submit_chat_input(session, "original")
-      wait_for(session, function() identical(owner$record@response_count, 1L))
-
-      session$setInputs(
-        chat_message_edit = list(
-          index = 0L,
-          content = "edited",
-          requestId = "edit",
-          exchange_id = owner$record@active_leaf
-        )
-      )
-      wait_for(session, function() identical(owner$record@response_count, 2L))
-      expect_identical(client$last_turn()@contents[[1]]@text, "echo: edited")
-    }
-  )
-})
-
-test_that("Supplying restore_ui warns", {
-  skip_if_not_installed("ellmer")
-
-  client <- deterministic_chat()
-  withr::local_options(lifecycle_verbosity = "warning")
-  rlang::reset_warning_verbosity("chat_enable_history(restore_ui)")
-  seen <- NULL
-  with_public_chat(
-    function(session) {
-      chat <- chat_server("chat", client, history = FALSE, session = session)
-      withCallingHandlers(
-        chat_enable_history(
-          "chat",
-          client,
-          options = quiet_history_options(),
-          restore_ui = FALSE,
-          session = session
-        ),
-        warning = function(w) {
-          if (grepl("restore_ui", conditionMessage(w), fixed = TRUE)) {
-            seen <<- w
-          }
-          invokeRestart("muffleWarning")
-        }
-      )
-      chat
-    },
-    {}
-  )
-  expect_s3_class(seen, "lifecycle_warning_deprecated")
-  expect_match(conditionMessage(seen), "restore_ui")
 })
 
 # --- Retired v1 history behaviors on the public path ----------------------

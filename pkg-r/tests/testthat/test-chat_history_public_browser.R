@@ -104,19 +104,13 @@
 #   message right after load" types into apps/append-user-msg, which has
 #   no observeEvent loop, so it asserts the typed message appears but not an
 #   answer. UNCOVERED: an app with the hand-built loop that answers.
-# - cancel() from chat_enable_history() after chat_server(history = FALSE)
-#   withdraws history (transcript kept, Edit gone; do NOT assert the
-#   sibling buttons vanish, that is the known gap): UNCOVERED. Only the
-#   R-level test-chat_history_public.R "cancel() withdraws history ..."
-#   exists; the app button stays uncovered browser work.
 #
-# Counts: 18 rows (9 v2 + 6 legacy + 3 startup), plus the withdrawal check = 19
-# checks. COVERED 8 (input_received, history_edit_projection, transition
-# pair, preparation_failed, active_can_resubmit, held drafts, legacy ordinary,
+# Counts: 18 rows (9 v2 + 6 legacy + 3 startup). COVERED 8 (input_received,
+# history_edit_projection, transition pair, preparation_failed, active_can_resubmit, held drafts, legacy ordinary,
 # legacy edit submit); PARTIAL 5 (input_rejected, attachments, legacy draft/staging,
-# startup history-off server, startup hand-built loop); UNCOVERED 6 (parent_editable,
-# legacy programmatic submit, legacy edit/cancel, legacy prev/next, startup locked/held,
-# withdrawal). The PARTIAL rows' missing halves are UNCOVERED work.
+# startup history-off server, startup hand-built loop); UNCOVERED 5 (parent_editable,
+# legacy programmatic submit, legacy edit/cancel, legacy prev/next, startup locked/held).
+# The PARTIAL rows' missing halves are UNCOVERED work.
 
 test_that("public history: send, reload, edit, fail, browse and retry", {
   history_dir <- pub_setup()

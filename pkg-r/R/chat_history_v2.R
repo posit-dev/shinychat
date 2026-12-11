@@ -4,8 +4,8 @@
 # manages the working record and coordinates capture with the server transcript,
 # the model client, and app callbacks.
 #
-# `chat_server()` and `chat_enable_history()` both go through
-# `enable_history()` in `chat_history_public.R`. `hist_v2_attach_owner()`
+# `chat_server()` goes through `enable_history()` in
+# `chat_history_public.R`. `hist_v2_attach_owner()`
 # installs the transition observers and accepts the settled and response hooks.
 # The owner handles capture, restore, branch navigation, and store writes;
 # it does not run the model. See `chat_history_v2_types.R` for the record
