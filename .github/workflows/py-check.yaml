@@ -68,12 +68,15 @@ jobs:
           version: ${{ env.UV_VERSION }}
           cache-suffix: py-theme
 
-      - name: 🐍 Set up Python 3.10
-        run: uv python install 3.10
+      - name: 🐍 Set up Python 3.14
+        run: uv python install 3.14
 
       - name: 📦 Install the project
-        run: uv sync --python 3.10 --all-extras --all-groups
+        run: uv sync --python 3.14 --all-extras --all-groups
 
+      # Runs on the newest Python so the resolver picks the shiny version most
+      # users install; the precompiled theme fingerprint can only match one
+      # shiny version at a time.
       - name: 🎨 Check default theme CSS is up to date
         run: make py-check-theme
 
