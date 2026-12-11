@@ -402,18 +402,21 @@ class ChatTranscript:
                 message.model_copy(deep=True) if message is not None else None
             )
             if not await send():
+                # The resolved terminal status outranks the cleanup failure:
+                # a cancelled stream stays cancelled, and only an otherwise
+                # unresolved stream becomes an error.
+                resolved_status = status or "error"
+                resolved_error = error or "Could not send message stream end."
                 self._set_stream_status(
-                    stream.entry,
-                    status or "error",
-                    error or "Could not send message stream end.",
+                    stream.entry, resolved_status, resolved_error
                 )
                 self._stream = None
                 self._notify_change()
                 try:
                     await self._notify_stream_finished(
                         stream_id,
-                        "error",
-                        error or "Could not send message stream end.",
+                        resolved_status,
+                        resolved_error if resolved_status == "error" else error,
                     )
                 finally:
                     self._notify_stream_terminal()
