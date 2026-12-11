@@ -6,6 +6,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -1099,6 +1100,37 @@ async def test_failed_rollback_still_removes_the_temp_record_file(
         await store.put(part(), rec)
 
     assert not list(conv_dir.glob(".record.*.tmp"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("make_v2", [True, False])
+async def test_save_removes_abandoned_temp_files_but_not_fresh_ones(
+    tmp_path: Path, make_v2: bool
+):
+    """A crash can strand a temp record; a later save reclaims it."""
+    store = FileConversationStore(dir=tmp_path)
+    if make_v2:
+        rec = new_conversation_record_v2(title="stale tmp", client_info={})
+    else:
+        rec = new_conversation_record(title="stale tmp")
+        rec.append_linear([{"role": "user", "content": "hi"}])
+    await store.put(part(scope="alice"), rec)
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+
+    stale = conv_dir / ".record.abandoned.json.tmp"
+    fresh = conv_dir / ".record.inflight.json.tmp"
+    stale.write_text("{}", encoding="utf-8")
+    fresh.write_text("{}", encoding="utf-8")
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(stale, (two_hours_ago, two_hours_ago))
+
+    await store.put(part(scope="alice"), rec)
+
+    assert not stale.exists()
+    assert fresh.exists()
+    assert (conv_dir / "record.json").exists()
 
 
 @pytest.mark.anyio

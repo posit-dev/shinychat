@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Literal
@@ -35,6 +36,26 @@ def _is_record_tmp(path: Path) -> bool:
     return path.name.startswith(_RECORD_TMP_PREFIX) and path.name.endswith(
         _RECORD_TMP_SUFFIX
     )
+
+
+# A live write holds its temp file for milliseconds, so a temp file this old
+# was abandoned by a process that died before it could rename or remove it.
+_STALE_RECORD_TMP_SECONDS = 3600.0
+
+
+def _remove_stale_record_tmps(conv_dir: Path) -> None:
+    """Delete temp record files abandoned by an interrupted write."""
+    cutoff = time.time() - _STALE_RECORD_TMP_SECONDS
+    try:
+        entries = list(conv_dir.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        try:
+            if _is_record_tmp(path) and path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
 
 
 def _conv_dir_size(conv_dir: Path) -> int:
@@ -601,6 +622,7 @@ class FileConversationStore(ConversationStore):
             raise
 
         self._write_state[ws_key] = staged_ws
+        _remove_stale_record_tmps(conv_dir)
 
         if partition in self._meta_cache:
             size_bytes = _conv_dir_size(conv_dir)
@@ -639,6 +661,7 @@ class FileConversationStore(ConversationStore):
                 tmp.unlink(missing_ok=True)
             raise
 
+        _remove_stale_record_tmps(conv_dir)
         if partition in self._meta_cache:
             self._upsert_meta(partition, record, record_file.stat().st_size)
 
