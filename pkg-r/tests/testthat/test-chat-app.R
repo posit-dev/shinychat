@@ -6,16 +6,22 @@ chat_app_html <- function(app) {
   app$httpHandler(chat_app_request())$content
 }
 
-test_that("chat_app() rejects startup messages while history is enabled", {
+test_that("chat_app(messages = ) is removed", {
   client <- mock_chat_client()
   expect_snapshot(
     error = TRUE,
     chat_app(client, messages = list("Hi!"))
   )
+  expect_error(
+    chat_app(client, messages = list("Hi!")),
+    class = "lifecycle_error_deprecated"
+  )
+  expect_error(
+    chat_app(client, messages = list("Hi!"), history = FALSE),
+    class = "lifecycle_error_deprecated"
+  )
   expect_no_error(chat_app(client, messages = NULL))
-  expect_no_error(suppressWarnings(
-    chat_app(client, messages = list("Hi!"), history = FALSE)
-  ))
+  expect_no_error(chat_app(client))
 })
 
 test_that("chat_app() composes a page chat with client-derived titles", {

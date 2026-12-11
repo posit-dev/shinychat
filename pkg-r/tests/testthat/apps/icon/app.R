@@ -15,12 +15,6 @@ ui <- page_fillable(
       h2("Default Bot"),
       chat_ui(
         id = "chat_default",
-        messages = list(
-          list(
-            content = "Hello! I'm Default Bot. How can I help you today?",
-            role = "assistant"
-          )
-        ),
         icon_assistant = TRUE, # Uses default robot icon
         history = FALSE
       )
@@ -31,7 +25,6 @@ ui <- page_fillable(
       h2("Animal Bot"),
       chat_ui(
         id = "chat_animal",
-        messages = list("Hello! I'm Animal Bot. How can I help you today?"),
         icon_assistant = fontawesome::fa("otter", title = "icon-otter"),
         history = FALSE
       ),
@@ -48,7 +41,6 @@ ui <- page_fillable(
       h2("SVG Bot"),
       chat_ui(
         id = "chat_svg",
-        messages = list("Hello! I'm SVG Bot. How can I help you today?"),
         icon_assistant = HTML(
           '
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="currentColor" class="bi bi-info-circle-fill icon-svg" viewBox="0 0 16 16">
@@ -65,7 +57,6 @@ ui <- page_fillable(
       h2("Image Bot"),
       chat_ui(
         id = "chat_image",
-        messages = list("Hello! I'm Image Bot. How can I help you today?"),
         icon_assistant = img(
           src = "img/grace-hopper.jpg",
           class = "icon-image grace-hopper"
@@ -83,6 +74,30 @@ ui <- page_fillable(
 )
 
 server <- function(input, output, session) {
+  # Seed each chat with an assistant message so the assistant icon is visible
+  # before the user sends anything.
+  session$onFlushed(
+    function() {
+      chat_append(
+        "chat_default",
+        "Hello! I'm Default Bot. How can I help you today?"
+      )
+      chat_append(
+        "chat_animal",
+        "Hello! I'm Animal Bot. How can I help you today?"
+      )
+      chat_append(
+        "chat_svg",
+        "Hello! I'm SVG Bot. How can I help you today?"
+      )
+      chat_append(
+        "chat_image",
+        "Hello! I'm Image Bot. How can I help you today?"
+      )
+    },
+    once = TRUE
+  )
+
   # Default Bot ----
   observeEvent(input$chat_default_user_input, {
     req(input$chat_default_user_input)
