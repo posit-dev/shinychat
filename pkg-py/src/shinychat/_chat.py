@@ -3490,8 +3490,6 @@ class Chat:
                     "content": self._greeting_content
                 }
 
-        self._init_chat.destroy()
-
         @root_session.bookmark.on_restore
         async def _on_restore_ui(state: RestoreState):
             async with self._destructive_history_mutation():
