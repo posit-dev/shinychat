@@ -15,7 +15,7 @@ page_chat(
   toolbar_input = NULL,
   navbar_options = NULL,
   sidebar = TRUE,
-  messages = NULL,
+  messages = deprecated(),
   greeting = NULL,
   placeholder = "Enter a message...",
   width = "min(clamp(680px, 50vw, 760px), 100\%)",
@@ -79,7 +79,10 @@ supplies its child content, width, initial open state, and resizability;
 its history defaults to \code{FALSE}. A \code{\link[=chat_sidebar]{chat_sidebar()}} with \code{history = NULL}
 defaults to \code{TRUE} here.}
 
-\item{messages, greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer}{Common arguments passed to \code{\link[=chat_ui]{chat_ui()}}.}
+\item{messages}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Removed; supplying \code{messages} is an error. Use \code{greeting}
+for a startup message, or \code{\link[=chat_append]{chat_append()}} to add messages from the server.}
+
+\item{greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer}{Common arguments passed to \code{\link[=chat_ui]{chat_ui()}}.}
 
 \item{history}{Whether a history-enabled \code{\link[=chat_server]{chat_server()}} will drive this
 chat. When \code{TRUE} (the default), the message box stays locked until the
@@ -190,7 +193,7 @@ artifact_content <- function(label) {
 
 ui <- page_chat(
   "Assistant",
-  messages = "Welcome! Ask a question to get started.",
+  greeting = "Welcome! Ask a question to get started.",
   # This example answers with a hand-written loop, so unlock the composer
   # at startup rather than waiting for a history-enabled chat_server().
   history = FALSE,

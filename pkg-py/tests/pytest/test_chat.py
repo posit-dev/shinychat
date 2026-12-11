@@ -1808,12 +1808,7 @@ def test_response_settlement_ignores_nonterminal_transcript_mutations():
     settled: list[str] = []
 
     with session_context(test_session):
-        with pytest.warns(Warning, match="Chat\\(messages"):
-            chat = Chat(
-                "response_settlement_nonterminal",
-                history=False,
-                messages=["initial"],
-            )
+        chat = Chat("response_settlement_nonterminal", history=False)
 
         async def on_settled() -> None:
             settled.append("settled")
@@ -4353,7 +4348,6 @@ def test_send_append_message_serializes_attachments():
     models, so _send_append_message must call model_dump() before building the
     wire payload.
     """
-    import json
 
     from shinychat._attachments import Attachment
 
@@ -4703,84 +4697,14 @@ def test_messages_surfaces_attachments():
 
 
 # ---------------------------------------------------------------------------
-# chat_ui(messages=) with structured blocks: data-initial-messages
+# Turn normalization preserves interleaved part order
 # ---------------------------------------------------------------------------
 
 
-def _tool_result_block() -> Any:
-    return {
-        "type": "tool_result",
-        "version": 1,
-        "request_id": "r1",
-        "tool_name": "my_tool",
-        "status": "success",
-        "value": "42",
-        "value_type": "code",
-    }
-
-
-def _initial_messages_attr(tag: Any) -> Any:
-    from htmltools import Tag
-
-    assert isinstance(tag, Tag)
-    attr = tag.attrs.get("data-initial-messages")
-    assert isinstance(attr, str)
-    return json.loads(attr)
-
-
-def test_chat_ui_string_messages_keep_static_tags():
-    from shinychat import chat_ui
-
-    tag = chat_ui("chat_p5_str", messages=["Hello there", "another"])
-    html = tag.get_html_string()
-    assert html.count("<shiny-chat-message ") == 2
-    assert "Hello there" in html
-    assert "data-initial-messages" not in tag.attrs
-
-
-def test_chat_ui_block_carrying_messages_embed_json_attr():
-    from shinychat import chat_ui
-
-    block = _tool_result_block()
-    tag = chat_ui(
-        "chat_p5_block",
-        messages=[ChatMessage(content="", role="assistant", blocks=[block])],
-    )
-    html = tag.get_html_string()
-    assert "<shiny-chat-message " not in html
-    entries = _initial_messages_attr(tag)
-    assert len(entries) == 1
-    assert entries[0]["role"] == "assistant"
-    segments = entries[0]["segments"]
-    assert segments[0] == {"content": "", "content_type": "markdown"}
-    assert segments[1] == block
-    assert "html_deps" not in json.dumps(entries)
-
-
-def test_chat_ui_mixed_list_embeds_whole_list_to_preserve_order():
-    from shinychat import chat_ui
-
-    block = _tool_result_block()
-    tag = chat_ui(
-        "chat_p5_mixed",
-        messages=[
-            "welcome",
-            ChatMessage(content="", role="assistant", blocks=[block]),
-        ],
-    )
-    assert "<shiny-chat-message " not in tag.get_html_string()
-    entries = _initial_messages_attr(tag)
-    assert [e["role"] for e in entries] == ["assistant", "assistant"]
-    assert entries[0]["segments"] == [
-        {"content": "welcome", "content_type": "markdown"}
-    ]
-    assert entries[1]["segments"][1] == block
-
-
-def test_chat_ui_initial_messages_preserve_interleaved_part_order():
+def test_message_content_preserves_interleaved_turn_part_order():
     from chatlas import Turn
     from chatlas.types import ContentToolRequest, ContentToolResult
-    from shinychat import chat_ui
+    from shinychat import message_content
 
     req = ContentToolRequest(id="x", name="get_weather", arguments={})
     turn = Turn(
@@ -4791,53 +4715,15 @@ def test_chat_ui_initial_messages_preserve_interleaved_part_order():
             "Done.",
         ],
     )
-    tag = chat_ui("chat_p5_turn", messages=[turn])
-    entries = _initial_messages_attr(tag)
-    assert len(entries) == 1
-    segments = entries[0]["segments"]
-    kinds = [s.get("type") if "type" in s else "text" for s in segments]
+    msg = message_content(turn)
+    segments = cast(
+        "list[dict[str, Any]]",
+        StoredMessage.from_chat_message(msg).wire_segments(),
+    )
+    kinds = [s.get("type", "text") for s in segments]
     assert kinds == ["text", "tool_result", "text"]
     assert segments[0]["content"] == "Let me check."
     assert segments[2]["content"] == "Done."
-
-
-def test_chat_ui_initial_message_html_deps_attach_to_container():
-    from htmltools import HTML, Tag
-    from shinychat import chat_ui
-
-    dep = HTMLDependency(
-        "init-island-dep",
-        "1.0.0",
-        head=HTML("<meta name='init-island-dep'>"),
-    )
-    msg = ChatMessage(content=Tag("div", dep, "island"), role="assistant")
-    assert [b["type"] for b in msg.blocks] == ["html_block"]
-
-    tag = chat_ui("chat_p5_deps", messages=[msg])
-    assert any(d.name == "init-island-dep" for d in tag.get_dependencies())
-    entries = _initial_messages_attr(tag)
-    assert "html_deps" not in json.dumps(entries)
-    block = [s for s in entries[0]["segments"] if "type" in s][0]
-    assert block["type"] == "html_block"
-    assert "island" in block["content"]
-
-
-def test_chat_ui_initial_messages_icon_mirrors_static_path():
-    from htmltools import HTML
-    from shinychat import chat_ui
-
-    block = _tool_result_block()
-    tag = chat_ui(
-        "chat_p5_icon",
-        messages=[
-            ChatMessage(content="", role="user", blocks=[block]),
-            ChatMessage(content="", role="assistant", blocks=[block]),
-        ],
-        icon_assistant=HTML("<svg></svg>"),
-    )
-    entries = _initial_messages_attr(tag)
-    assert "icon" not in entries[0]
-    assert entries[1]["icon"] == "<svg></svg>"
 
 
 def test_no_module_level_init_message_queue():
@@ -5064,55 +4950,4 @@ def test_bookmark_legacy_path_persists_ui_for_state_only_client():
             "role": "user",
             "segments": [{"content": "hi", "content_type": "markdown"}],
         }
-    ]
-
-
-def test_bookmark_restore_without_chat_state_appends_init_messages():
-    from shiny._deprecated import ShinyDeprecationWarning
-    from shinychat import chat_ui
-
-    tag = chat_ui(
-        "chat_bm_empty",
-        messages=[
-            ChatMessage(
-                content="", role="assistant", blocks=[_tool_result_block()]
-            )
-        ],
-    )
-    assert "data-initial-messages" in tag.attrs
-
-    session = cast(Session, _BookmarkStubSession())
-    with session_context(session):
-        with pytest.warns(ShinyDeprecationWarning):
-            chat = Chat(
-                id="chat_bm_empty",
-                messages=["constructor message"],
-                history=False,
-            )
-        chat.enable_bookmarking(_bare_chatlas_client([]), bookmark_on=None)
-        sent: list[dict[str, Any]] = []
-
-        async def _capture(action: Any, deps: Any = None) -> None:
-            sent.append(action)
-
-        chat._send_action = _capture  # type: ignore[method-assign]
-
-    bookmark = cast(Any, session).bookmark
-
-    class _State:
-        values: dict[str, Any] = {}  # no chat state in this bookmark
-
-    async def _exercise() -> None:
-        for cb in bookmark.on_restore_cbs:
-            res = cb(_State())
-            if inspect.isawaitable(res):
-                await res
-
-    run_async(_exercise)
-
-    message_actions = [a for a in sent if a["type"] == "message"]
-    assert len(message_actions) == 1
-    segments = message_actions[0]["message"]["segments"]
-    assert segments == [
-        {"content": "constructor message", "content_type": "markdown"}
     ]

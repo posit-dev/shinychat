@@ -24,7 +24,7 @@ chat_ui(
   submit_key = c("enter", "enter+modifier"),
   allow_attachments = NULL,
   tool_grouping = c("tool", "none", "all"),
-  messages = NULL
+  messages = deprecated()
 )
 }
 \arguments{
@@ -148,31 +148,8 @@ annotation, e.g. \code{ellmer::tool(..., annotations = ellmer::tool_annotations(
 takes precedence over every annotation and disables grouping for the whole
 chat.}
 
-\item{messages}{Deprecated. A list of messages to prepopulate the chat with.
-Startup messages can't be recorded by the conversation-history feature.
-Use \code{greeting} for a startup message, \code{chat_append()} to replay messages
-from the server, or set \code{history = FALSE} in \code{\link[=chat_server]{chat_server()}} if you're
-managing conversation state yourself. Each message can be one of the following:
-\itemize{
-\item A string, which is interpreted as markdown and rendered to HTML on the
-client.
-\itemize{
-\item To prevent interpreting as markdown, mark the string as
-\code{\link[htmltools:HTML]{htmltools::HTML()}}.
-}
-\item A UI element.
-\itemize{
-\item This includes \code{\link[htmltools:tagList]{htmltools::tagList()}}, which takes UI elements
-(including strings) as children. Strings inside a tagList are
-literal text (HTML-escaped), not markdown. Use
-\code{\link[htmltools:HTML]{htmltools::HTML()}} for trusted raw HTML strings.
-}
-\item A named list of \code{content} and \code{role}. The \code{content} can contain content
-as described above, and the \code{role} can be "assistant" or "user".
-\item Advanced: a \code{list()} mixing bare strings and UI elements interleaves
-markdown and HTML in one message, in order. This API is provisional
-and may change in a future release.
-}}
+\item{messages}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Removed; supplying \code{messages} is an error. Use \code{greeting}
+for a startup message, or \code{\link[=chat_append]{chat_append()}} to add messages from the server.}
 }
 \value{
 A Shiny tag object, suitable for inclusion in a Shiny UI

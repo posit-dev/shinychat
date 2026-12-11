@@ -21,6 +21,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from _history_test_helpers import settle_chat
 from shiny import reactive
 from shiny.module import ResolvedId
 from shiny.session import session_context
@@ -172,19 +173,7 @@ class _Harness:
         await reactive.flush()
 
     async def settled(self) -> None:
-        async def wait() -> None:
-            while True:
-                with reactive.isolate():
-                    status = self.chat.latest_message_stream.status()
-                if (
-                    status != "running"
-                    and self.chat._transcript.active_stream_id is None
-                ):
-                    return
-                await asyncio.sleep(0.01)
-
-        await asyncio.wait_for(wait(), timeout=5)
-        await reactive.flush()
+        await settle_chat(self.chat)
 
     def client_user_texts(self) -> list[str]:
         return [

@@ -340,26 +340,8 @@ chat_greeting <- function(
 #'
 #' @param id The ID of the chat element
 #' @param ... Extra HTML attributes to include on the chat element
-#' @param messages Deprecated. A list of messages to prepopulate the chat with.
-#'   Startup messages can't be recorded by the conversation-history feature.
-#'   Use `greeting` for a startup message, `chat_append()` to replay messages
-#'   from the server, or set `history = FALSE` in [chat_server()] if you're
-#'   managing conversation state yourself. Each message can be one of the following:
-#'
-#'   * A string, which is interpreted as markdown and rendered to HTML on the
-#'     client.
-#'     * To prevent interpreting as markdown, mark the string as
-#'       [htmltools::HTML()].
-#'   * A UI element.
-#'     * This includes [htmltools::tagList()], which takes UI elements
-#'       (including strings) as children. Strings inside a tagList are
-#'       literal text (HTML-escaped), not markdown. Use
-#'       [htmltools::HTML()] for trusted raw HTML strings.
-#'   * A named list of `content` and `role`. The `content` can contain content
-#'     as described above, and the `role` can be "assistant" or "user".
-#'   * Advanced: a `list()` mixing bare strings and UI elements interleaves
-#'     markdown and HTML in one message, in order. This API is provisional
-#'     and may change in a future release.
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying `messages` is an error. Use `greeting`
+#'   for a startup message, or [chat_append()] to add messages from the server.
 #'
 #' @param greeting An optional greeting to display when the chat first loads.
 #'   Can be a [chat_greeting()] object, or a plain string (which is auto-wrapped
@@ -483,7 +465,7 @@ chat_ui <- function(
   submit_key = c("enter", "enter+modifier"),
   allow_attachments = NULL,
   tool_grouping = c("tool", "none", "all"),
-  messages = NULL
+  messages = deprecated()
 ) {
   submit_key <- rlang::arg_match(submit_key)
   tool_grouping <- rlang::arg_match(tool_grouping)
@@ -498,13 +480,13 @@ chat_ui <- function(
       "`show_thinking_after_s` must be a finite number no greater than 60 seconds."
     )
   }
-  if (!is.null(messages)) {
-    lifecycle::deprecate_warn(
+  if (lifecycle::is_present(messages)) {
+    lifecycle::deprecate_stop(
       "0.5.0",
       "chat_ui(messages = )",
       details = c(
         "Startup messages can't be recorded by the conversation-history feature.",
-        "Use `greeting` for a startup message, `chat_append()` to replay messages from the server, or set `history = FALSE` in `chat_server()` if you're managing conversation state yourself."
+        "Use `greeting` for a startup message, or `chat_append()` to add messages from the server."
       )
     )
   }
@@ -526,81 +508,6 @@ chat_ui <- function(
   }
 
   icon_attr <- resolve_icon_attr(icon_assistant)
-
-  # Block-carrying initial messages go into data-initial-messages JSON
-  # (static tags carry strings only); html deps attach to the container.
-  # Mirrors Python's chat_ui().
-  initial_messages_attr <- NULL
-  initial_message_deps <- list()
-
-  any_blocks <- FALSE
-  if (!is.null(messages) && length(messages) > 0) {
-    for (msg in messages) {
-      content <- msg
-      if (
-        is.list(msg) &&
-          !inherits(msg, "shinychat_block") &&
-          ("content" %in% names(msg))
-      ) {
-        content <- msg[["content"]]
-      }
-      if (message_has_blocks(content)) {
-        any_blocks <- TRUE
-        break
-      }
-    }
-  }
-
-  if (any_blocks) {
-    initial_entries <- list()
-    for (msg in messages) {
-      payload <- initial_message_payload(msg, icon_attr)
-      initial_entries[[length(initial_entries) + 1]] <- payload$entry
-      initial_message_deps <- c(initial_message_deps, payload$deps)
-    }
-    initial_messages_attr <- jsonlite::toJSON(
-      initial_entries,
-      auto_unbox = TRUE,
-      null = "null"
-    )
-  }
-
-  message_tags <- if (any_blocks) {
-    list()
-  } else {
-    lapply(messages, function(x) {
-      role <- "assistant"
-      content <- x
-      if (
-        is.list(x) &&
-          !inherits(x, "shinychat_block") &&
-          ("content" %in% names(x))
-      ) {
-        content <- x[["content"]]
-        role <- x[["role"]] %||% role
-      }
-
-      # `content` is most likely a string, so avoid overhead in that case
-      # (it's also important that we *don't escape HTML* here).
-      if (is.character(content)) {
-        ui <- list(html = paste(content, collapse = "\n"), deps = list())
-      } else {
-        ui <- render_island_string(content)
-      }
-
-      tag(
-        "shiny-chat-message",
-        rlang::list2(
-          `data-role` = role,
-          content = ui[["html"]],
-          # The assistant default must not leak onto user messages, which render
-          # `message.icon` directly (no assistant fallback chain).
-          icon = if (!identical(role, "user")) icon_attr,
-          ui[["deps"]],
-        )
-      )
-    })
-  }
 
   toolbar_tag <- NULL
   if (!is.null(toolbar_input)) {
@@ -711,12 +618,11 @@ chat_ui <- function(
       `max-attachment-size` = max_attachment_size,
       # Also include icon on the parent so that when messages are dynamically added,
       # we know the default icon has changed
-      `icon-assistant` = resolve_icon_attr(icon_assistant),
+      `icon-assistant` = icon_attr,
       `icon-send` = resolve_send_icon_attr(icon_send),
       greeting = greeting_attr,
-      `data-initial-messages` = initial_messages_attr,
       ...,
-      tag("shiny-chat-messages", message_tags),
+      tag("shiny-chat-messages", list()),
       tag(
         "shiny-chat-input",
         list(id = paste0(id, "_user_input"), placeholder = placeholder)
@@ -727,8 +633,7 @@ chat_ui <- function(
       shinychat_deps(),
       htmltools::findDependencies(icon_assistant),
       htmltools::findDependencies(icon_send),
-      greeting_deps,
-      initial_message_deps
+      greeting_deps
     )
   )
 
@@ -1302,141 +1207,6 @@ build_html_island_segments_static <- function(content) {
   }
 
   list(segments = segments, deps = all_deps)
-}
-
-# Session-free variant of build_wire_segments for the static chat_ui() path.
-# Returns list(segments, deps) where deps are raw html_dependency objects for
-# the caller to attach to the container tag. Mirrors Python's
-# initial_message_payload().
-build_wire_segments_static <- function(content) {
-  all_deps <- list()
-
-  if (inherits(content, "shinychat_block")) {
-    block <- as.list(content)
-    result <- process_block_deps_static(block)
-    all_deps <- c(all_deps, result$deps)
-    list(segments = list(result$block), deps = all_deps)
-  } else {
-    segments <- list()
-    for (item in content) {
-      if (inherits(item, "shinychat_block")) {
-        block <- as.list(item)
-        result <- process_block_deps_static(block)
-        all_deps <- c(all_deps, result$deps)
-        segments[[length(segments) + 1]] <- result$block
-      } else if (is.character(item) && !inherits(item, "html")) {
-        segments <- append_markdown_segment(segments, as.character(item))
-      } else if (
-        inherits(item, c("html", "shiny.tag", "shiny.tag.list", "htmlwidget"))
-      ) {
-        island_result <- build_html_island_segments_static(item)
-        all_deps <- c(all_deps, island_result$deps)
-        segments <- c(segments, island_result$segments)
-      } else {
-        segments <- append_markdown_segment(segments, as.character(item))
-      }
-    }
-    list(segments = segments, deps = all_deps)
-  }
-}
-
-# Detect whether a message's content carries any shinychat_block content.
-# Any blocks at all → the whole list goes to JSON. Checks four forms
-# chat_ui() accepts: direct block, mixed list with blocks, string-typed
-# HTML, and non-string HTML that produces islands.
-message_has_blocks <- function(content) {
-  if (inherits(content, "shinychat_block")) {
-    return(TRUE)
-  }
-  if (
-    is.list(content) &&
-      !inherits(content, c("shiny.tag", "shiny.tag.list", "html", "htmlwidget"))
-  ) {
-    return(any(vapply(content, inherits, logical(1), "shinychat_block")))
-  }
-  # String-typed HTML: becomes a single html_block via the island derivation.
-  if (is.character(content) && inherits(content, "html")) {
-    return(TRUE)
-  }
-  # Non-string HTML content: check whether island splitting would produce
-  # any islands.
-  if (inherits(content, c("shiny.tag", "shiny.tag.list", "htmlwidget"))) {
-    islands <- split_html_islands(content)
-    return(any(vapply(islands, inherits, logical(1), "shinychat_island")))
-  }
-  FALSE
-}
-
-# Build one data-initial-messages JSON entry for a message, session-free.
-# Returns list(entry, deps) where entry = {role, segments, icon?, attachments?}
-# with html_deps stripped from every block, and deps = raw html_dependency
-# objects for the caller to attach to the container. Mirrors Python's
-# initial_message_payload().
-initial_message_payload <- function(msg, icon_attr) {
-  role <- "assistant"
-  content <- msg
-  if (
-    is.list(msg) &&
-      !inherits(msg, "shinychat_block") &&
-      ("content" %in% names(msg))
-  ) {
-    content <- msg[["content"]]
-    role <- msg[["role"]] %||% role
-  }
-
-  is_block <- inherits(content, "shinychat_block")
-  is_mixed_list <- is.list(content) &&
-    !is_block &&
-    !inherits(content, c("shiny.tag", "shiny.tag.list", "html", "htmlwidget"))
-  is_non_string_html <- inherits(
-    content,
-    c("shiny.tag", "shiny.tag.list", "htmlwidget")
-  )
-  is_string_html <- is.character(content) && inherits(content, "html")
-
-  if (is_block || is_mixed_list || is_non_string_html || is_string_html) {
-    if (is_non_string_html || is_string_html) {
-      segments_result <- build_html_island_segments_static(content)
-    } else {
-      segments_result <- build_wire_segments_static(content)
-    }
-    wire_segments <- segments_result$segments
-    all_deps <- segments_result$deps
-  } else {
-    # Plain character content (markdown string).
-    wire_segments <- list(list(
-      content = paste(content, collapse = "\n"),
-      content_type = "markdown"
-    ))
-    all_deps <- list()
-  }
-
-  # Strip html_deps from every block segment so they don't enter the JSON.
-  # Raw dep objects are collected separately and attached to the container.
-  segments <- lapply(wire_segments, function(seg) {
-    if ("type" %in% names(seg) && "html_deps" %in% names(seg)) {
-      seg[names(seg) != "html_deps"]
-    } else {
-      seg
-    }
-  })
-
-  entry <- list(role = role, segments = segments)
-  # Mirror the static tag path: the assistant-icon default must not leak onto
-  # user messages.
-  if (!identical(role, "user") && !is.null(icon_attr)) {
-    entry$icon <- icon_attr
-  }
-  # Attachments (when present on the message list form)
-  if (
-    is.list(msg) &&
-      !is.null(msg[["attachments"]]) &&
-      length(msg$attachments) > 0
-  ) {
-    entry$attachments <- msg$attachments
-  }
-
-  list(entry = entry, deps = all_deps)
 }
 
 #' Low-level function to append a message to a chat control

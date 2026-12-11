@@ -22,6 +22,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
+from _history_test_helpers import settle_chat
 from shiny import reactive
 from shiny.input_handler import input_handlers
 from shiny.module import ResolvedId
@@ -170,29 +171,7 @@ class _Harness:
         await self.settled()
 
     async def settled(self) -> None:
-        # A submission publishes its accepted input without flushing, so the
-        # handler that starts the provider stream has not run yet. Flush
-        # first, or the wait below sees an idle chat and returns early.
-        await reactive.flush()
-
-        async def wait() -> None:
-            while True:
-                with reactive.isolate():
-                    status = self.chat.latest_message_stream.status()
-                if (
-                    status != "running"
-                    and self.chat._transcript.active_stream_id is None
-                ):
-                    return
-                await asyncio.sleep(0.01)
-
-        await asyncio.wait_for(wait(), timeout=5)
-        await reactive.flush()
-        # Deliver the response settlement the stream's end scheduled; the
-        # production wake-up needs a real server flush.
-        await asyncio.wait_for(
-            self.chat._join_response_settlement_pump(), timeout=5
-        )
+        await settle_chat(self.chat)
 
     def client_user_texts(self) -> list[str]:
         client = cast(Any, self.chat.client).value

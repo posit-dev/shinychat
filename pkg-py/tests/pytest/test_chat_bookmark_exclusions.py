@@ -69,3 +69,15 @@ def test_enable_bookmarking_does_not_exclude_messages_input() -> None:
         chat.enable_bookmarking(_Client())
 
     assert "bookmark_chat_messages" not in session.bookmark.exclude
+
+
+def test_enable_bookmarking_keeps_the_history_disabled_startup_update() -> None:
+    """`_init_chat` releases the held composer for a `history=False` chat."""
+    session = _Session()
+    with session_context(cast(Any, session)):
+        chat = Chat("bookmark_chat_history_off", history=False)
+        destroyed: list[bool] = []
+        chat._init_chat.destroy = lambda: destroyed.append(True)  # pyright: ignore[reportPrivateUsage]
+        chat.enable_bookmarking(_Client())
+
+    assert destroyed == []

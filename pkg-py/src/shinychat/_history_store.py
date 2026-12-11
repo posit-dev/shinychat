@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import shutil
+import tempfile
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Literal
@@ -25,6 +27,71 @@ from ._history_types import (
 )
 
 logger = logging.getLogger(__name__)
+
+_RECORD_TMP_PREFIX = ".record."
+_RECORD_TMP_SUFFIX = ".tmp"
+
+
+def _is_record_tmp(path: Path) -> bool:
+    return path.name.startswith(_RECORD_TMP_PREFIX) and path.name.endswith(
+        _RECORD_TMP_SUFFIX
+    )
+
+
+# A live write holds its temp file for milliseconds, so a temp file this old
+# was abandoned by a process that died before it could rename or remove it.
+_STALE_RECORD_TMP_SECONDS = 3600.0
+
+
+def _remove_stale_record_tmps(conv_dir: Path) -> None:
+    """Delete temp record files abandoned by an interrupted write."""
+    cutoff = time.time() - _STALE_RECORD_TMP_SECONDS
+    try:
+        entries = list(conv_dir.iterdir())
+    except OSError:
+        return
+    for path in entries:
+        try:
+            if _is_record_tmp(path) and path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _conv_dir_size(conv_dir: Path) -> int:
+    """Total bytes of a conversation's files, ignoring in-flight/leftover temps."""
+    return sum(
+        f.stat().st_size
+        for f in conv_dir.iterdir()
+        if f.is_file() and not _is_record_tmp(f)
+    )
+
+
+def _write_record_tmp(conv_dir: Path, text: str) -> Path:
+    """Write `text` to a uniquely named temp file in `conv_dir`.
+
+    A unique name keeps concurrent puts of one conversation from sharing a
+    temp file. The caller atomically `os.replace()`s the result into place and
+    unlinks it on failure.
+    """
+    f = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=conv_dir,
+        prefix=_RECORD_TMP_PREFIX,
+        suffix=".json" + _RECORD_TMP_SUFFIX,
+        delete=False,
+    )
+    tmp = Path(f.name)
+    try:
+        # Closing flushes buffered data, so a full disk can fail there too.
+        with f:
+            f.write(text)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
+
 
 HISTORY_BOOKMARK_ID = "shinychat-conversations"
 
@@ -333,9 +400,7 @@ class FileConversationStore(ConversationStore):
                     )
                     if schema_version == 2:
                         rec = ConversationRecordV2.model_validate(raw)
-                        size_bytes = sum(
-                            f.stat().st_size for f in d.iterdir() if f.is_file()
-                        )
+                        size_bytes = _conv_dir_size(d)
                         metas.append(rec.meta(size_bytes=size_bytes))
                         continue
                     nodes_raw = raw.get("nodes", {})
@@ -359,9 +424,7 @@ class FileConversationStore(ConversationStore):
                         values=raw.get("values", {}),
                         bookmark_state_id=raw.get("bookmark_state_id"),
                     )
-                    size_bytes = sum(
-                        f.stat().st_size for f in d.iterdir() if f.is_file()
-                    )
+                    size_bytes = _conv_dir_size(d)
                     metas.append(rec.meta(size_bytes=size_bytes))
                 except Exception as e:
                     logger.warning("Unreadable conversation %s: %s", d.name, e)
@@ -537,29 +600,32 @@ class FileConversationStore(ConversationStore):
             )
             for path in (turns_file, ui_file)
         ]
-        tmp = conv_dir / ".record.json.tmp"
+        tmp: Path | None = None
         try:
             # Serialize and write the replacement record before appending
             # journal entries. A later append or rename failure rolls those
             # entries back to these snapshots.
-            tmp.write_text(record_json, encoding="utf-8")
+            tmp = _write_record_tmp(conv_dir, record_json)
             _append_jsonl(turns_file, new_turns_lines)
             _append_jsonl(ui_file, new_ui_lines)
             os.replace(tmp, record_file)
         except Exception:
-            for path, existed, size in reversed(jsonl_snapshots):
-                _rollback_jsonl(path, existed=existed, size=size)
-            tmp.unlink(missing_ok=True)
-            if not had_write_state:
-                self._write_state.pop(ws_key, None)
+            try:
+                for path, existed, size in reversed(jsonl_snapshots):
+                    _rollback_jsonl(path, existed=existed, size=size)
+            finally:
+                # A failed rollback must not strand the unique temp file.
+                if tmp is not None:
+                    tmp.unlink(missing_ok=True)
+                if not had_write_state:
+                    self._write_state.pop(ws_key, None)
             raise
 
         self._write_state[ws_key] = staged_ws
+        _remove_stale_record_tmps(conv_dir)
 
         if partition in self._meta_cache:
-            size_bytes = sum(
-                f.stat().st_size for f in conv_dir.iterdir() if f.is_file()
-            )
+            size_bytes = _conv_dir_size(conv_dir)
             self._upsert_meta(partition, record, size_bytes)
 
     def _upsert_meta(
@@ -584,16 +650,18 @@ class FileConversationStore(ConversationStore):
     ) -> None:
         conv_dir.mkdir(parents=True, exist_ok=True)
         record_file = conv_dir / "record.json"
-        tmp = conv_dir / ".record.json.tmp"
+        tmp: Path | None = None
         try:
-            tmp.write_text(
-                record.model_dump_json(exclude_none=True), encoding="utf-8"
+            tmp = _write_record_tmp(
+                conv_dir, record.model_dump_json(exclude_none=True)
             )
             os.replace(tmp, record_file)
         except Exception:
-            tmp.unlink(missing_ok=True)
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
             raise
 
+        _remove_stale_record_tmps(conv_dir)
         if partition in self._meta_cache:
             self._upsert_meta(partition, record, record_file.stat().st_size)
 

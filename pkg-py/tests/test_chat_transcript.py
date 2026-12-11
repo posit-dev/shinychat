@@ -222,6 +222,41 @@ async def test_failed_stream_transport_emits_no_start_or_update_capture_event() 
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "expected_status", "expected_error"),
+    [
+        (None, "error", "Could not send message stream end."),
+        ("cancelled", "cancelled", None),
+    ],
+)
+async def test_unsent_stream_end_reports_the_resolved_terminal_status(
+    status: str | None,
+    expected_status: str,
+    expected_error: str | None,
+) -> None:
+    finished: list[tuple[str, str | None]] = []
+
+    async def stream_finished(
+        _stream_id: str, status: str, error: str | None
+    ) -> None:
+        finished.append((status, error))
+
+    async def unsent() -> bool:
+        return False
+
+    transcript = ChatTranscript(on_stream_finished=stream_finished)
+    await start_stream(transcript)
+    assert not await transcript.end_stream(
+        stream_id="stream",
+        status=status,  # pyright: ignore[reportArgumentType]
+        error=None,
+        send=unsent,
+    )
+
+    assert finished == [(expected_status, expected_error)]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("path", ["normal", "failed", "abort"])
 async def test_stream_terminal_callback_runs_when_persistence_fails(
     path: str,

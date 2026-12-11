@@ -80,6 +80,9 @@
 #'   limitations; or disable bookmarking by setting this to `"disable"`.
 #' @param app_options A list passed to the `options` argument of
 #'   [shiny::shinyApp()].
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying
+#'   `messages` is an error. Use `greeting` for a startup message, or
+#'   [chat_append()] to add messages from the server.
 #'
 #' @returns
 #'   * `chat_app()` returns a [shiny::shinyApp()] object.
@@ -241,16 +244,21 @@ chat_app <- function(
   greeting = NULL,
   history = TRUE,
   bookmark_store = "url",
-  app_options = list()
+  app_options = list(),
+  messages = deprecated()
 ) {
   check_ellmer_chat(client)
   dots <- rlang::dots_list(...)
   check_chat_app_dots(dots)
-  if (!isFALSE(history) && !is.null(dots$messages)) {
-    cli::cli_abort(c(
-      "{.code chat_app(messages = ...)} requires {.code history = FALSE}: startup messages can't be recorded by the conversation-history feature.",
-      "Use the {.arg greeting} argument for a startup message, or set {.code history = FALSE} if you're managing conversation state yourself."
-    ))
+  if (lifecycle::is_present(messages)) {
+    lifecycle::deprecate_stop(
+      "0.5.0",
+      "chat_app(messages = )",
+      details = c(
+        "Startup messages can't be recorded by the conversation-history feature.",
+        "Use the `greeting` argument for a startup message."
+      )
+    )
   }
   if (isFALSE(history) && !"sidebar" %in% rlang::names2(dots)) {
     dots$sidebar <- FALSE
@@ -390,8 +398,8 @@ set_client_conversation_id <- function(client, id) {
 #'
 #' @param id The chat module ID.
 #' @param client Deprecated. The client state is now managed by [chat_server()].
-#' @param messages Initial messages shown in the chat, used only when `client`
-#'   doesn't already contain turns. Passed to `messages` in [chat_ui()].
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying `messages` is an error. Use `greeting`
+#'   for a startup message, or [chat_append()] to add messages from the server.
 #' @param greeting See [chat_server()].
 #' @param bookmark_on_input See [chat_server()].
 #' @param bookmark_on_response See [chat_server()].
@@ -405,7 +413,7 @@ chat_mod_ui <- function(
   id,
   ...,
   client = deprecated(),
-  messages = NULL,
+  messages = deprecated(),
   allow_attachments = TRUE
 ) {
   lifecycle::deprecate_soft(
@@ -422,9 +430,16 @@ chat_mod_ui <- function(
     )
   }
 
+  if (lifecycle::is_present(messages)) {
+    lifecycle::deprecate_stop(
+      "0.5.0",
+      "chat_mod_ui(messages = )",
+      details = "Use `greeting` for a startup message, or `chat_append()` to add messages from the server."
+    )
+  }
+
   chat_ui(
     shiny::NS(id, "chat"),
-    messages = messages,
     enable_cancel = TRUE,
     `effective-id` = id,
     allow_attachments = allow_attachments,

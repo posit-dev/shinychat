@@ -41,7 +41,7 @@ ui <- page_chat(
   id = "chat",
   # Hand-built loop, no history server: unlock the composer at startup.
   history = FALSE,
-  messages = "Welcome!",
+  greeting = "Welcome!",
   sidebar = chat_sidebar(
     div(id = "home-sidebar", "Home sidebar"),
     history = FALSE,

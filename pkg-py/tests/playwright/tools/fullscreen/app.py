@@ -7,7 +7,7 @@ from shinychat.types import ToolResultDisplay
 ui.page_opts(fillable=True, title="Fullscreen Tool Test")
 
 chat = Chat(id="chat")
-chat.ui(messages=["Click the button to add a tool result card."])
+chat.ui(greeting="Click the button to add a tool result card.")
 
 ui.input_action_button("add_tool", "Add tool result")
 

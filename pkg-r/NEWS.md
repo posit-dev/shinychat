@@ -6,6 +6,8 @@
 
 * `chat_enable_history()` is now defunct and always errors. Configure history when you call `chat_server()`: `chat_server(id, client, history = history_options(...))`, and register `on_save` and `on_restore` callbacks with `chat$history$on_save()` and `chat$history$on_restore()`. History can no longer be attached after `chat_server(history = FALSE)`, so a `history = FALSE` chat is history-off for the whole session. There is no drop-in dynamic replacement: apps that attached history conditionally in mid-session, or used the `cancel()` function it returned to withdraw history, must be restructured to decide up front. An app with its own chat loop has no history to wire up: pass `chat_ui(history = FALSE)` instead.
 
+* The deprecated `messages` argument is removed from `chat_ui()`, `page_chat()`, `chat_mod_ui()`, and `chat_app()`. Supplying it now errors. Use `greeting` for a startup message, or `chat_append()` to add messages from the server. Replace `chat_ui("chat", messages = "Hello!")` with `chat_ui("chat", greeting = "Hello!")`. A greeting is dismissed when the conversation starts, including when the server appends or streams a message, so use `chat_greeting("Hello!", persistent = TRUE)` to keep it on screen.
+
 ## New features and improvements
 
 * `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first message is admitted, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)

@@ -36,7 +36,7 @@ async def _tool_call_stream():
 
 chat = Chat(id="chat")
 chat.ui(
-    messages=["Click the button to run a tool call with fully custom output."]
+    greeting="Click the button to run a tool call with fully custom output."
 )
 
 ui.input_action_button("add_tool", "Run tool call")

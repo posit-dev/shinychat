@@ -22,7 +22,6 @@ from typing import (
     Literal,
     NamedTuple,
     Optional,
-    Sequence,
     Union,
     cast,
     overload,
@@ -86,7 +85,6 @@ from ._chat_types import (
     _assemble_stored_message,
     chat_greeting,
     flatten_segments_content,
-    initial_message_payload,
     is_structured_segment,
     serialize_html_deps,
 )
@@ -367,12 +365,9 @@ class Chat:
         continues: the chat (or New chat, or delete) still completes, without
         a greeting.
     messages
-        Deprecated. When non-empty startup messages are provided, they can't be
-        recorded by the conversation-history feature, so ``messages`` requires
-        ``history=False``. Use the ``greeting`` parameter for a startup
-        message, use ``.append_message()`` to replay messages from the server, or
-        set ``history=False`` if you're managing conversation state
-        yourself.
+        Removed. Raises ``TypeError`` if provided. Use the ``greeting`` parameter
+        for a startup message, or ``.append_message()`` to add messages from the
+        server.
     on_error
         How to handle errors that occur in response to user input. When `"unhandled"`,
         the app will stop running when an error occurs. Otherwise, a notification
@@ -395,30 +390,21 @@ class Chat:
         client: "chatlas.Chat[Any, Any] | None" = None,
         history: "bool | HistoryOptions" = True,
         greeting: "str | HTML | Tag | TagList | ChatGreeting | Callable[..., Any] | None" = None,
-        messages: Sequence[Any] = (),
+        messages: DEPRECATED_TYPE = DEPRECATED,
         on_error: Literal["auto", "actual", "sanitize", "unhandled"] = "auto",
         tokenizer: DEPRECATED_TYPE = DEPRECATED,
     ):
-        from shiny._deprecated import warn_deprecated
         from shiny.module import ResolvedId, resolve_id
         from shiny.session import require_active_session
 
         if not isinstance(id, str):
             raise TypeError("`id` must be a string.")
 
-        if messages:
-            if history is not False:
-                raise ValueError(
-                    "`Chat(messages=...)` requires `history=False`: startup "
-                    "messages can't be recorded by the conversation-history "
-                    "feature. Use the `greeting` parameter for a startup "
-                    "message, use `.append_message()` to replay messages from the "
-                    "server, or set `history=False` if you're managing "
-                    "conversation state yourself."
-                )
-            warn_deprecated(
-                "`Chat(messages=...)` is deprecated and will be removed in a "
-                "future release. Use `.append_message()` instead."
+        if not isinstance(messages, DEPRECATED_TYPE):
+            raise TypeError(
+                "`Chat(messages=...)` has been removed. "
+                "Use `Chat(greeting=...)` for a startup message, or "
+                "`.append_message()` to add messages from the server."
             )
 
         if not isinstance(tokenizer, DEPRECATED_TYPE):
@@ -516,19 +502,8 @@ class Chat:
                 reactive.ExtendedTask[[], str]
             ] = reactive.Value(_mock_task)
 
-            # TODO: deprecate messages once we start promoting managing LLM message
-            # state through other means
-            async def _append_init_messages(
-                transaction: object | None = None,
-            ) -> None:
-                for msg in messages:
-                    await self._append_complete_message(
-                        msg, settle=False, transaction=transaction
-                    )
-
             @reactive.effect
             async def _init_chat():
-                await _append_init_messages()
                 if not self._history_enabled:
                     await self._send_action(
                         {
@@ -551,7 +526,6 @@ class Chat:
                         }
                     )
 
-            self._append_init_messages = _append_init_messages
             self._init_chat = _init_chat
 
             # Record accepted raw input before effects that consume the
@@ -1399,27 +1373,18 @@ class Chat:
         :::
         """
         if not self.history._history_action_admitted():
-            # Warn here, at the public entry point, so stacklevel=2 names the
-            # caller; internal callers of _append_complete_message (init
-            # seeding, restore replay) stay silent.
             warnings.warn(_SUPPRESSED_APPEND_WARNING, stacklevel=2)
             return
-        await self._append_complete_message(message, icon=icon, settle=True)
+        await self._append_complete_message(message, icon=icon)
 
     async def _append_complete_message(
         self,
         message: Any,
         *,
         icon: HTML | Tag | TagList | bool | None = None,
-        settle: bool,
-        transaction: object | None = None,
     ) -> None:
-        if not self.history._history_action_admitted():
-            return
         exchange_id = self._transcript.open_exchange_id
-        transaction, release = self._transcript._use_transaction(
-            transaction, self._transcript._reserve_complete_append
-        )
+        transaction = self._transcript._reserve_complete_append()
         try:
             msg = normalize_message(message)
             msg = await self._transform_message(msg)
@@ -1446,7 +1411,6 @@ class Chat:
             )
             if (
                 committed
-                and settle
                 and stored.role == "assistant"
                 # A pre-reply append is retained in its pending exchange; the
                 # real response schedules the one settlement.
@@ -1454,8 +1418,7 @@ class Chat:
             ):
                 self._schedule_response_settlement()
         finally:
-            if release:
-                self._transcript._release_transaction(transaction)
+            self._transcript._release_transaction(transaction)
 
     @asynccontextmanager
     async def message_stream_context(self):
@@ -3503,9 +3466,6 @@ class Chat:
                 )
 
             with reactive.isolate():
-                # This does NOT contain the `chat.ui(messages=)` values.
-                # When restoring, the `chat.ui(messages=)` values will need to be kept
-                # and the `ui.Chat(messages=)` values will need to be reset
                 state.values[resolved_bookmark_id_msgs_str] = (
                     self._messages_for_bookmark()
                 )
@@ -3519,31 +3479,17 @@ class Chat:
                     "content": self._greeting_content
                 }
 
-        # Attempt to stop the initialization of the `ui.Chat(messages=)` messages
-        self._init_chat.destroy()
-
         @root_session.bookmark.on_restore
         async def _on_restore_ui(state: RestoreState):
-            # Do not call `self.clear_messages()` as it will clear the
-            # `chat.ui(messages=)` in addition to the `self.messages()`
-            # (which is not what we want).
-
-            # We always want to keep the `chat.ui(messages=)` values
-            # and `self.messages()` are never initialized due to
-            # calling `self._init_chat.destroy()` above
-
-            async with self._destructive_history_mutation() as transaction:
+            async with self._destructive_history_mutation():
                 if turns_adapter is not None:
                     # Re-derive the UI from the client's turns.
                     if resolved_bookmark_id_str not in state.values:
-                        await self._append_init_messages(transaction)
                         return
                     await self._restore_turns_ui(turns_adapter)
                     return
 
                 if resolved_bookmark_id_msgs_str not in state.values:
-                    # If no messages to restore, display the `__init__(messages=)` messages
-                    await self._append_init_messages(transaction)
                     return
 
                 msgs: list[Any] = state.values[resolved_bookmark_id_msgs_str]
@@ -3602,9 +3548,7 @@ class ChatExpress(Chat):
         submit_key: 'Literal["enter", "enter+modifier"]' = "enter",
         allow_attachments: "bool | list[str] | MISSING_TYPE" = MISSING,
         tool_grouping: 'Literal["none", "tool", "all"]' = "tool",
-        messages: Optional[
-            Iterable[str | TagChild | ChatMessageDict | ChatMessage | Any]
-        ] = None,
+        messages: DEPRECATED_TYPE = DEPRECATED,
         **kwargs: TagAttrValue,
     ) -> Tag:
         """
@@ -3613,7 +3557,9 @@ class ChatExpress(Chat):
         Parameters
         ----------
         messages
-            Deprecated.
+            Removed. Raises ``TypeError`` if provided. Use ``greeting`` for a
+            startup message, or ``Chat.append_message()`` to add messages from
+            the server.
         greeting
             An optional greeting to display at the top of the chat before any conversation
             messages. Can be a markdown string or a :func:`~shinychat.chat_greeting`
@@ -3881,9 +3827,7 @@ def chat_ui(
     submit_key: 'Literal["enter", "enter+modifier"]' = "enter",
     allow_attachments: "bool | list[str] | MISSING_TYPE" = MISSING,
     tool_grouping: 'Literal["none", "tool", "all"]' = "tool",
-    messages: Optional[
-        Iterable[str | TagChild | ChatMessageDict | ChatMessage | Any]
-    ] = None,
+    messages: DEPRECATED_TYPE = DEPRECATED,
     **kwargs: TagAttrValue,
 ) -> Tag:
     """
@@ -3898,34 +3842,9 @@ def chat_ui(
     id
         A unique identifier for the chat UI.
     messages
-        Deprecated. Non-empty startup messages can't be recorded by the
-        conversation-history feature. Use ``greeting`` for a startup message,
-        use ``.append_message()`` to replay messages from the server, or set
-        ``history=False`` on the server-side :class:`~shinychat.Chat` if
-        you're managing conversation state yourself.
-
-        A sequence of messages to display in the chat. A given message can be
-        one of the following:
-
-        * A string, which is interpreted as markdown and rendered to HTML on the client.
-            * To prevent interpreting as markdown, mark the string as
-              :class:`~shiny.ui.HTML`.
-        * A UI element (specifically, a :class:`~shiny.ui.TagChild`).
-            * This includes :class:`~shiny.ui.TagList`, which takes UI elements
-              (including strings) as children. TagList content is treated as
-              HTML: strings inside it are literal text (HTML-escaped), not
-              markdown. Use :class:`~shiny.ui.HTML` for trusted raw HTML strings.
-        * A dictionary with `content` and `role` keys. The `content` key can contain a
-          content as described above, and the `role` key can be "assistant" or "user".
-        * Advanced: to interleave markdown and UI in one message, construct a
-          :class:`~shinychat.types.ChatMessage` with ``parts=[...]`` — an
-          ordered list of bare strings (markdown segments) and structured
-          block dicts. This segment API is provisional and may change in a
-          future release.
-        * More generally, any type registered with :func:`shinychat.message_content`.
-
-        **NOTE:** content may include specially formatted **input suggestion** links
-        (see :method:`~shiny.ui.Chat.append_message` for more info).
+        Removed. Raises ``TypeError`` if provided. Use ``greeting`` for a
+        startup message, or ``Chat.append_message()`` to add messages from the
+        server.
     greeting
         An optional greeting to display at the top of the chat before any conversation
         messages. Can be a markdown string or a :func:`~shinychat.chat_greeting` object.
@@ -4084,19 +4003,15 @@ def chat_ui(
     kwargs
         Additional attributes for the chat container element.
     """
-    from shiny._deprecated import warn_deprecated
     from shiny.module import resolve_id
     from shiny.ui.css import as_css_unit
     from shiny.ui.fill import as_fill_item, as_fillable_container
 
-    if messages:
-        warn_deprecated(
-            "`chat_ui(messages=...)` is deprecated. Startup messages can't "
-            "be recorded by the conversation-history feature. Use "
-            "`greeting=` for a startup message, `Chat.append_message()` to replay "
-            "messages from the server, or set `history=False` on "
-            "the server-side `Chat` if you're managing conversation state "
-            "yourself."
+    if not isinstance(messages, DEPRECATED_TYPE):
+        raise TypeError(
+            "`chat_ui(messages=...)` has been removed. "
+            "Use `greeting=` for a startup message, or "
+            "`Chat.append_message()` to add messages from the server."
         )
 
     id = resolve_id(id)
@@ -4153,39 +4068,6 @@ def chat_ui(
     icon_send_deps = None
     if isinstance(icon_send, (Tag, TagList)):
         icon_send_deps = icon_send.get_dependencies()
-
-    message_tags: list[Tag] = []
-    initial_messages_attr: Optional[str] = None
-    initial_message_deps: list[HTMLDependency] = []
-    if messages is None:
-        messages = []
-    normalized_messages = [normalize_message(x) for x in messages]
-    if any(msg.blocks for msg in normalized_messages):
-        # Block-carrying messages can't use static <shiny-chat-message> tags;
-        # embed the whole list as JSON in `data-initial-messages` so the
-        # client replays it through the same path as server-sent messages.
-        # Html deps attach to the container tag below, not the JSON.
-        initial_entries: list[dict[str, Any]] = []
-        for msg in normalized_messages:
-            entry, deps = initial_message_payload(msg)
-            # The assistant-icon default must not leak onto user messages.
-            if msg.role != "user" and icon_attr is not None:
-                entry["icon"] = icon_attr
-            initial_entries.append(entry)
-            initial_message_deps.extend(deps)
-        initial_messages_attr = json.dumps(initial_entries)
-    else:
-        for msg in normalized_messages:
-            message_tags.append(
-                Tag(
-                    "shiny-chat-message",
-                    *msg.html_deps,
-                    content=msg.content,
-                    icon=icon_attr if msg.role != "user" else None,
-                    data_role=msg.role,
-                    content_type=msg.content_type,
-                )
-            )
 
     toolbar_tag = None
     if toolbar_input is not None:
@@ -4247,8 +4129,7 @@ def chat_ui(
     res = Tag(
         "shiny-chat-container",
         *greeting_deps,
-        *initial_message_deps,
-        Tag("shiny-chat-messages", *message_tags),
+        Tag("shiny-chat-messages"),
         Tag(
             "shiny-chat-input",
             id=f"{id}_user_input",
@@ -4265,7 +4146,6 @@ def chat_ui(
         placeholder=placeholder,
         fill=fill,
         greeting=greeting_attr,
-        data_initial_messages=initial_messages_attr,
         aside_favicon=aside_favicon_attr,
         enable_cancel=enable_cancel_attr,
         allow_attachments=allow_attachments_attr,

@@ -15,7 +15,8 @@ chat_app(
   greeting = NULL,
   history = TRUE,
   bookmark_store = "url",
-  app_options = list()
+  app_options = list(),
+  messages = deprecated()
 )
 
 chat_server(
@@ -69,6 +70,10 @@ limitations; or disable bookmarking by setting this to \code{"disable"}.}
 
 \item{app_options}{A list passed to the \code{options} argument of
 \code{\link[shiny:shinyApp]{shiny::shinyApp()}}.}
+
+\item{messages}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Removed; supplying
+\code{messages} is an error. Use \code{greeting} for a startup message, or
+\code{\link[=chat_append]{chat_append()}} to add messages from the server.}
 
 \item{bookmark_on_input}{A logical value determines if the bookmark should be updated when the user submits a message. Default is \code{TRUE}.}
 

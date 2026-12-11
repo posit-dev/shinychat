@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 
 import faicons
+from shiny import reactive
 from shiny.express import app_opts, input, ui
 from shinychat.express import Chat
 
@@ -16,8 +17,13 @@ with ui.layout_columns():
     with ui.div():
         ui.h2("Default Bot")
         chat_default.ui(
-            messages=["Hello! I'm Default Bot. How can I help you today?"],
             icon_assistant=True,
+        )
+
+    @reactive.effect
+    async def _():
+        await chat_default.append_message(
+            "Hello! I'm Default Bot. How can I help you today?"
         )
 
     @chat_default.on_user_submit
@@ -31,11 +37,16 @@ with ui.layout_columns():
     with ui.div():
         ui.h2("Animal Bot")
         chat_animal.ui(
-            messages=["Hello! I'm Animal Bot. How can I help you today?"],
             icon_assistant=faicons.icon_svg("otter").add_class("icon-otter"),
         )
         ui.input_select(
             "animal", "Animal", choices=["Otter", "Hippo", "Frog", "Dove"]
+        )
+
+    @reactive.effect
+    async def _():
+        await chat_animal.append_message(
+            "Hello! I'm Animal Bot. How can I help you today?"
         )
 
     @chat_animal.on_user_submit
@@ -65,8 +76,13 @@ with ui.layout_columns():
     with ui.div():
         ui.h2("SVG Bot")
         chat_svg.ui(
-            messages=["Hello! I'm SVG Bot. How can I help you today?"],
             icon_assistant=ui.HTML(bs_icon_info_circle_fill),
+        )
+
+    @reactive.effect
+    async def _():
+        await chat_svg.append_message(
+            "Hello! I'm SVG Bot. How can I help you today?"
         )
 
     @chat_svg.on_user_submit
@@ -79,13 +95,18 @@ with ui.layout_columns():
     with ui.div():
         ui.h2("Image Bot")
         chat_image.ui(
-            messages=["Hello! I'm Image Bot. How can I help you today?"],
             icon_assistant=ui.img(
                 src="img/grace-hopper.jpg",
                 class_="icon-image grace-hopper",
             ),
         )
         ui.input_select("image", "Image", choices=["Grace Hopper", "Shiny"])
+
+    @reactive.effect
+    async def _():
+        await chat_image.append_message(
+            "Hello! I'm Image Bot. How can I help you today?"
+        )
 
     @chat_image.on_user_submit
     async def handle_user_input_image(user_input: str):

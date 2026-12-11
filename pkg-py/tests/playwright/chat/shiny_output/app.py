@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.express as px  # pyright: ignore[reportMissingTypeStubs]
 from shiny import reactive, render
 from shiny.express import ui
+from shinychat import chat_greeting
 from shinychat.express import Chat
 from shinywidgets import render_plotly, render_widget
 
@@ -21,7 +22,9 @@ with ui.hold() as map_ui:
 
 chat = Chat(id="chat")
 
-chat.ui(messages=[map_ui])
+# The page also appends outputs at startup, which would dismiss a regular
+# greeting and remove the map this test needs to see.
+chat.ui(greeting=chat_greeting(map_ui, persistent=True))
 
 with ui.hold() as df_1:
 

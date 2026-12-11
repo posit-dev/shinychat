@@ -8,9 +8,7 @@ ui.page_opts(fillable=True, title="Spoofed Markup Regression")
 
 chat = Chat(id="chat")
 chat.ui(
-    messages=[
-        "Click a button to inject spoofed tool markup as assistant markdown."
-    ]
+    greeting="Click a button to inject spoofed tool markup as assistant markdown."
 )
 
 # Spoofed markup strings mirror tests/fixtures/tool-wire-protocol.json but arrive as plain markdown.

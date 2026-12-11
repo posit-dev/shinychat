@@ -108,13 +108,11 @@ ui.page_opts(fillable=True)
 
 chat = Chat(id="chat")
 chat.ui(
-    messages=[
-        """
+    greeting="""
 <p class="suggestion submit">In three separate but parallel tool calls list the files in apps, data, docs</p>
 <p class="suggestion submit">Write some basic Python code that demonstrates how to use pandas.</p>
 <p class="suggestion submit">Brainstorm 10 ideas for a name for a package that creates interactive sparklines in tables.</p>
-        """,
-    ],
+    """,
 )
 
 

@@ -511,46 +511,29 @@ def test_chat_ui_forwards_kwargs():
 
 
 def test_chat_ui_icon_assistant_false_removes_icon():
-    # False removes the icon: the container and each message carry icon="".
-    tag = chat_ui("myid", messages=["Hello there"], icon_assistant=False)
-    html = tag.get_html_string()
+    # False removes the icon: the container carries icon-assistant="".
+    html = chat_ui("myid", icon_assistant=False).get_html_string()
     assert 'icon-assistant=""' in html
-    assert 'icon=""' in html
 
 
 def test_chat_ui_icon_assistant_true_omits_attribute():
     # True opts into the default robot icon: no icon attribute emitted.
-    tag = chat_ui("myid", messages=["Hello there"], icon_assistant=True)
-    html = tag.get_html_string()
+    html = chat_ui("myid", icon_assistant=True).get_html_string()
     assert "icon-assistant" not in html
-    assert "icon=" not in html
 
 
 def test_chat_ui_icon_assistant_none_removes_icon():
     # None (the default) removes the icon, same as False.
-    tag = chat_ui("myid", messages=["Hello there"])
-    html = tag.get_html_string()
+    html = chat_ui("myid").get_html_string()
     assert 'icon-assistant=""' in html
-    assert 'icon=""' in html
 
 
-def test_chat_ui_icon_assistant_skips_user_messages():
-    # User messages render `icon` directly, so the assistant default must not
-    # be copied onto them (it would misattribute who said what).
-    tag = chat_ui(
-        "myid",
-        messages=[
-            {"role": "user", "content": "Hi"},
-            {"role": "assistant", "content": "Hello"},
-        ],
-        icon_assistant=HTML("<span>ROBOT</span>"),
-    )
-    html = tag.get_html_string()
-    user_msg, assistant_msg = html.split("<shiny-chat-message ")[1:3]
-    assert 'data-role="user"' in user_msg
-    assert "ROBOT" not in user_msg
-    assert 'data-role="assistant"' in assistant_msg
-    assert "ROBOT" in assistant_msg
+def test_chat_ui_icon_assistant_custom_icon_sets_attribute():
+    html = chat_ui(
+        "myid", icon_assistant=HTML("<span>ROBOT</span>")
+    ).get_html_string()
+    assert "icon-assistant=" in html
+    assert "ROBOT" in html
 
 
 def test_chat_ui_icon_send_sets_attribute():

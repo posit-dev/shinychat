@@ -1,4 +1,5 @@
 import shiny.express  # noqa: F401
+from shiny import reactive
 from shinychat.express import Chat
 
 suggestions1 = """
@@ -14,7 +15,13 @@ And <span data-testid="fifth" data-suggestion="another suggestion" data-suggesti
 
 chat = Chat("chat")
 
-chat.ui(messages=[suggestions1, suggestion2])
+chat.ui()
+
+
+@reactive.effect
+async def _():
+    await chat.append_message(suggestions1)
+    await chat.append_message(suggestion2)
 
 
 @chat.on_user_submit

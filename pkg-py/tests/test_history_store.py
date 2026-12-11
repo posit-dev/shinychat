@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import shutil
+import tempfile
+import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -17,6 +21,7 @@ from shinychat._history_store import (
     ConversationPartition,
     FileConversationStore,
     InMemoryConversationStore,
+    _write_record_tmp,  # pyright: ignore[reportPrivateUsage]
     resolve_store,
     safe_conv_path,
     sanitize_scope,
@@ -347,7 +352,7 @@ async def test_v2_put_failure_keeps_previous_document(
         await store.put(part(scope="alice"), rec)
 
     assert (conv_dir / "record.json").read_bytes() == before
-    assert not (conv_dir / ".record.json.tmp").exists()
+    assert not list(conv_dir.glob(".record.*.tmp"))
     monkeypatch.setattr(os, "replace", original_replace)
     await store.put(part(scope="alice"), rec)
 
@@ -357,6 +362,90 @@ async def test_v2_put_failure_keeps_previous_document(
     assert reloaded is not None
     assert isinstance(reloaded, ConversationRecordV2)
     assert reloaded.nodes["exchange-1"].status == "ok"
+
+
+def test_concurrent_puts_of_one_conversation_use_distinct_temp_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    store = FileConversationStore(dir=tmp_path)
+    rec = new_conversation_record_v2(title="race", client_info={})
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+
+    # Hold both puts between "temp file written" and "temp file renamed" so a
+    # shared temp name would be overwritten/renamed out from under one of them.
+    barrier = threading.Barrier(2, timeout=10)
+    seen_tmps: list[str] = []
+    original_replace = os.replace
+
+    def replace_after_both_wrote(src: Any, dst: Any) -> None:
+        seen_tmps.append(Path(src).name)
+        barrier.wait()
+        original_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace_after_both_wrote)
+
+    errors: list[BaseException] = []
+
+    def run_put() -> None:
+        try:
+            asyncio.run(store.put(part(scope="alice"), rec))
+        except BaseException as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=run_put) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20)
+
+    assert not errors
+    assert len(set(seen_tmps)) == 2
+    assert not list(conv_dir.glob(".record.*.tmp"))
+    on_disk = json.loads((conv_dir / "record.json").read_text(encoding="utf-8"))
+    assert on_disk["id"] == rec.id
+
+    monkeypatch.setattr(os, "replace", original_replace)
+    got = asyncio.run(
+        FileConversationStore(dir=tmp_path).get(part(scope="alice"), rec.id)
+    )
+    assert got is not None
+    assert got.id == rec.id
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("make_v2", [True, False])
+async def test_leftover_temp_file_is_not_counted_in_size_bytes(
+    tmp_path: Path, make_v2: bool
+):
+    store = FileConversationStore(dir=tmp_path)
+    if make_v2:
+        rec = new_conversation_record_v2(title="size", client_info={})
+    else:
+        rec = new_conversation_record(title="size")
+        rec.append_linear([{"role": "user", "content": "hi"}])
+    await store.put(part(scope="alice"), rec)
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+    expected = sum(f.stat().st_size for f in conv_dir.iterdir() if f.is_file())
+
+    # A crash mid-put leaves a uniquely named temp file behind.
+    (conv_dir / ".record.deadbeef.json.tmp").write_bytes(b"x" * 4096)
+
+    cold = await FileConversationStore(dir=tmp_path).list(part(scope="alice"))
+    assert [m.size_bytes for m in cold] == [expected]
+
+    # Warm-cache path: a put after list() recomputes size from the directory.
+    await store.list(part(scope="alice"))
+    await store.put(part(scope="alice"), rec)
+    warm = await store.list(part(scope="alice"))
+    assert warm[0].size_bytes == sum(
+        f.stat().st_size
+        for f in conv_dir.iterdir()
+        if f.is_file() and not f.name.endswith(".tmp")
+    )
 
 
 @pytest.mark.anyio
@@ -552,7 +641,7 @@ async def test_failed_v2_overwrite_of_v1_leaves_the_v1_record_intact(
     monkeypatch.undo()
 
     assert _file_snapshot(conv_dir) == before
-    assert not (conv_dir / ".record.json.tmp").exists()
+    assert not list(conv_dir.glob(".record.*.tmp"))
     assert ws_key in store._write_state
 
     await store.put(part(scope="alice"), upgraded)
@@ -977,6 +1066,72 @@ async def test_put_failure_leaves_files_unchanged(
     got = await FileConversationStore(dir=tmp_path).get(part(), rec.id)
     assert got is not None
     assert len(got.nodes) == 2
+
+
+@pytest.mark.anyio
+async def test_failed_rollback_still_removes_the_temp_record_file(
+    store: FileConversationStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A journal that can't be rolled back must not strand the temp file."""
+    rec = new_conversation_record(title="rollback failure")
+    rec.append_linear(
+        [{"role": "user", "content": "first"}],
+        ui=[{"role": "user", "segments": []}],
+    )
+    await store.put(part(), rec)
+    conv_dir = _conv_dir(tmp_path, rec)
+
+    rec.append_linear(
+        [{"role": "assistant", "content": "second"}],
+        ui=[{"role": "assistant", "segments": []}],
+    )
+
+    def fail_append(path: Path, lines: list[str]) -> None:
+        raise OSError("injected append failure")
+
+    def fail_rollback(path: Path, *, existed: bool, size: int) -> None:
+        raise OSError("injected rollback failure")
+
+    monkeypatch.setattr(history_store_module, "_append_jsonl", fail_append)
+    monkeypatch.setattr(history_store_module, "_rollback_jsonl", fail_rollback)
+
+    with pytest.raises(OSError, match="rollback failure"):
+        await store.put(part(), rec)
+
+    assert not list(conv_dir.glob(".record.*.tmp"))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("make_v2", [True, False])
+async def test_save_removes_abandoned_temp_files_but_not_fresh_ones(
+    tmp_path: Path, make_v2: bool
+):
+    """A crash can strand a temp record; a later save reclaims it."""
+    store = FileConversationStore(dir=tmp_path)
+    if make_v2:
+        rec = new_conversation_record_v2(title="stale tmp", client_info={})
+    else:
+        rec = new_conversation_record(title="stale tmp")
+        rec.append_linear([{"role": "user", "content": "hi"}])
+    await store.put(part(scope="alice"), rec)
+    conv_dir = (
+        tmp_path / sanitize_scope("chat") / sanitize_scope("alice") / rec.id
+    )
+
+    stale = conv_dir / ".record.abandoned.json.tmp"
+    fresh = conv_dir / ".record.inflight.json.tmp"
+    stale.write_text("{}", encoding="utf-8")
+    fresh.write_text("{}", encoding="utf-8")
+    two_hours_ago = time.time() - 2 * 3600
+    os.utime(stale, (two_hours_ago, two_hours_ago))
+
+    await store.put(part(scope="alice"), rec)
+
+    assert not stale.exists()
+    assert fresh.exists()
+    assert (conv_dir / "record.json").exists()
 
 
 @pytest.mark.anyio
@@ -1623,3 +1778,32 @@ async def test_memory_total_size_shrinks_with_delete(
     total = await mem_store.total_size(part(scope="alice"))
     await mem_store.delete(part(scope="alice"), rec1.id)
     assert await mem_store.total_size(part(scope="alice")) < total
+
+
+def test_failing_close_while_writing_a_record_leaves_no_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Closing flushes buffered data, so a full disk can fail on close."""
+    real_named_temporary_file = tempfile.NamedTemporaryFile
+
+    class _FailsOnClose:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._real = real_named_temporary_file(*args, **kwargs)
+            self.name = self._real.name
+
+        def write(self, text: str) -> int:
+            return self._real.write(text)
+
+        def __enter__(self) -> _FailsOnClose:
+            return self
+
+        def __exit__(self, *exc_info: object) -> None:
+            self._real.close()
+            raise OSError("no space left on device")
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", _FailsOnClose)
+
+    with pytest.raises(OSError, match="no space left"):
+        _write_record_tmp(tmp_path, "{}")
+
+    assert list(tmp_path.iterdir()) == []

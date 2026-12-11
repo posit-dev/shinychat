@@ -15,12 +15,10 @@ app_ui = ui.page_fillable(
     chat_ui(
         "chat",
         allow_attachments=True,
-        messages=[
-            ui.HTML(
-                '<span id="held-submit-suggestion" class="suggestion submit">'
-                "submit suggestion</span>"
-            )
-        ],
+        greeting=ui.HTML(
+            '<span id="held-submit-suggestion" class="suggestion submit">'
+            "submit suggestion</span>"
+        ),
     ),
 )
 

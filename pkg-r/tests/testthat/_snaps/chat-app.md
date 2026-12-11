@@ -1,11 +1,12 @@
-# chat_app() rejects startup messages while history is enabled
+# chat_app(messages = ) is removed
 
     Code
       chat_app(client, messages = list("Hi!"))
     Condition
-      Error in `chat_app()`:
-      ! `chat_app(messages = ...)` requires `history = FALSE`: startup messages can't be recorded by the conversation-history feature.
-      Use the `greeting` argument for a startup message, or set `history = FALSE` if you're managing conversation state yourself.
+      Error:
+      ! The `messages` argument of `chat_app()` was deprecated in shinychat 0.5.0 and is now defunct.
+      i Startup messages can't be recorded by the conversation-history feature.
+      i Use the `greeting` argument for a startup message.
 
 # chat_app() forwards app options and bookmark store
 
