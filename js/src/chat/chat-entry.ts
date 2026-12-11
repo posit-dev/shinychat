@@ -3,15 +3,9 @@ import { createElement } from "react"
 import { ChatApp } from "./ChatApp"
 import type { ChatAppProps, InitialGreeting } from "./ChatApp"
 import { getShinyTransport } from "../transport/shiny-transport"
-import type { ChatDrawerState, ChatMessageData, ToolGrouping } from "./state"
-import { messagePayloadToData } from "./state"
-import type {
-  ContentType,
-  GreetingOptions,
-  MessagePayload,
-} from "../transport/types"
+import type { ChatDrawerState, ToolGrouping } from "./state"
+import type { ContentType, GreetingOptions } from "../transport/types"
 import { uuid } from "../utils/uuid"
-import { parseJsonArray } from "../utils/json"
 import { DeferredTeardown } from "../utils/deferredTeardown"
 import { DEFAULT_UPLOAD_ACCEPT } from "./attachments"
 import {
@@ -47,81 +41,10 @@ function getBrowserToken(): string {
 }
 
 const CHAT_INPUT_TAG = "shiny-chat-input"
-const CHAT_MESSAGE_TAG = "shiny-chat-message"
 const CHAT_TOOLBAR_TAG = "shiny-chat-input-toolbar"
 const CHAT_FOOTER_TAG = "shiny-chat-footer"
 const CHAT_DRAWER_TAG = "shiny-chat-drawer"
 export const MAX_THINKING_SHOW_AFTER_S = 60
-
-/**
- * Parse the `data-initial-messages` attribute. A JSON array of message
- * payloads the server embeds when any initial message carries structured
- * blocks. Each entry replays through `messagePayloadToData()`. Returns null
- * when malformed so the caller can fall back to static tags.
- */
-function parseInitialMessagesAttr(
-  raw: string,
-  toolGrouping?: ToolGrouping,
-): ChatMessageData[] | null {
-  const parsed = parseJsonArray(raw, "data-initial-messages attribute")
-  if (parsed === null) return null
-
-  const messages: ChatMessageData[] = []
-  for (const entry of parsed) {
-    if (
-      typeof entry !== "object" ||
-      entry === null ||
-      !Array.isArray((entry as { segments?: unknown }).segments)
-    ) {
-      console.warn(
-        "Skipping malformed entry in data-initial-messages: expected an object with a segments array",
-      )
-      continue
-    }
-    messages.push(messagePayloadToData(entry as MessagePayload, toolGrouping))
-  }
-  return messages
-}
-
-function parseInitialMessages(
-  container: HTMLElement,
-  toolGrouping?: ToolGrouping,
-): ChatMessageData[] {
-  // When the server embeds initial messages as JSON (any message carries
-  // structured blocks), the attribute is authoritative and no static
-  // <shiny-chat-message> tags are emitted.
-  const attr = container.getAttribute("data-initial-messages")
-  if (attr !== null) {
-    const messages = parseInitialMessagesAttr(attr, toolGrouping)
-    if (messages) return messages
-    // Malformed payload: fall through to the static-tag path.
-  }
-
-  const messageEls = container.querySelectorAll(CHAT_MESSAGE_TAG)
-  const messages: ChatMessageData[] = []
-
-  messageEls.forEach((el) => {
-    const content = el.getAttribute("content") ?? ""
-    const role =
-      (el.getAttribute("data-role") as "user" | "assistant") ?? "assistant"
-    const contentType =
-      (el.getAttribute("content-type") as ContentType) ?? "markdown"
-    const icon = el.getAttribute("icon") ?? undefined
-
-    messages.push(
-      messagePayloadToData(
-        {
-          role,
-          icon,
-          segments: [{ content, content_type: contentType }],
-        },
-        toolGrouping,
-      ),
-    )
-  })
-
-  return messages
-}
 
 function parseInitialGreeting(
   container: HTMLElement,
@@ -266,7 +189,6 @@ class ChatContainerElement extends HTMLElement {
       ? parsedMax
       : null
 
-    const initialMessages = parseInitialMessages(this, toolGrouping)
     const initialDrawer = parseInitialDrawer(this)
 
     if (!this.toolbarEl) {
@@ -337,7 +259,6 @@ class ChatContainerElement extends HTMLElement {
       uploadAccept,
       maxUploadSize,
       placeholder,
-      initialMessages,
       initialGreeting,
       initialDrawer: initialDrawer?.state,
       drawerSource: this.drawerEl ?? undefined,

@@ -16,15 +16,44 @@ import {
 } from "../../src/chat/historyStore"
 
 let parseShowThinkingAfterS: (value: string | null) => number
+// The shared transport registers one `shinyChatMessage` handler when the entry
+// module loads; tests call it directly to deliver server messages.
+let shinyChatMessage: (envelope: unknown) => Promise<void> | void
 
 beforeAll(async () => {
   installShinyWindowStub()
   ;({ parseShowThinkingAfterS } = await import("../../src/chat/chat-entry"))
+  const registered = vi
+    .mocked(window.Shiny!.addCustomMessageHandler)
+    .mock.calls.find(([name]) => name === "shinyChatMessage")?.[1]
+  if (!registered) throw new Error("shinyChatMessage handler not registered")
+  shinyChatMessage = registered as typeof shinyChatMessage
 })
 
 beforeEach(() => {
   installShinyWindowStub()
 })
+
+// Deliver a complete message to a mounted chat the way the server does.
+async function deliverMessage(
+  id: string,
+  role: "assistant" | "user",
+  content: string,
+  contentType: string = "markdown",
+) {
+  await act(async () => {
+    await shinyChatMessage({
+      id,
+      action: {
+        type: "message",
+        message: {
+          role,
+          segments: [{ content, content_type: contentType }],
+        },
+      },
+    })
+  })
+}
 
 afterEach(async () => {
   await act(async () => {
@@ -159,19 +188,13 @@ describe("chat-entry custom element boot", () => {
   })
 
   it.each([-1, 10])(
-    "hides static thinking with show-thinking-after-s=%i",
+    "hides thinking with show-thinking-after-s=%i",
     async (showAfter) => {
       const host = document.createElement("shiny-chat-container")
       host.setAttribute("id", "thinking-entry")
       host.setAttribute("show-thinking-after-s", String(showAfter))
       host.innerHTML = `
-        <shiny-chat-messages>
-          <shiny-chat-message
-            data-role="assistant"
-            content-type="thinking"
-            content="Reasoning"
-          ></shiny-chat-message>
-        </shiny-chat-messages>
+        <shiny-chat-messages></shiny-chat-messages>
         <shiny-chat-input></shiny-chat-input>
       `
 
@@ -182,6 +205,12 @@ describe("chat-entry custom element boot", () => {
       await waitFor(() => {
         expect(host.querySelector('[role="textbox"]')).not.toBeNull()
       })
+      await deliverMessage(
+        "thinking-entry",
+        "assistant",
+        "Reasoning",
+        "thinking",
+      )
       expect(host.querySelector(".shiny-chat-thinking")).toBeNull()
       expect(host.textContent).not.toContain("Reasoning")
     },
@@ -214,7 +243,7 @@ describe("chat-entry custom element boot", () => {
     expect(host.querySelector('[role="textbox"]')).not.toBeNull()
   })
 
-  it("boots from server-rendered HTML using child input attributes and initial messages", async () => {
+  it("boots from server-rendered HTML using child input attributes", async () => {
     const host = document.createElement("shiny-chat-container")
     host.setAttribute("id", "chat-entry-test")
     host.setAttribute(
@@ -222,18 +251,7 @@ describe("chat-entry custom element boot", () => {
       '<span class="assistant-icon">assistant</span>',
     )
     host.innerHTML = `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content-type="markdown"
-          content="Hello from the server"
-        ></shiny-chat-message>
-        <shiny-chat-message
-          data-role="user"
-          content-type="markdown"
-          content="User reply"
-        ></shiny-chat-message>
-      </shiny-chat-messages>
+      <shiny-chat-messages></shiny-chat-messages>
       <shiny-chat-input
         id="server-input-id"
         placeholder="Server placeholder"
@@ -258,6 +276,12 @@ describe("chat-entry custom element boot", () => {
       "Server placeholder",
     )
 
+    await deliverMessage(
+      "chat-entry-test",
+      "assistant",
+      "Hello from the server",
+    )
+    await deliverMessage("chat-entry-test", "user", "User reply")
     expect(host.textContent).toContain("Hello from the server")
     expect(host.textContent).toContain("User reply")
     expect(host.querySelector(".assistant-icon")).not.toBeNull()
@@ -430,18 +454,21 @@ describe("chat-entry custom element boot", () => {
     host.setAttribute("id", "aside-favicon-off")
     host.setAttribute("aside-favicon", "false")
     host.innerHTML = `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content='A claim<shiny-aside label="Source" url="https://source.example"></shiny-aside>.'
-        ></shiny-chat-message>
-      </shiny-chat-messages>
+      <shiny-chat-messages></shiny-chat-messages>
       <shiny-chat-input></shiny-chat-input>
     `
 
     await act(async () => {
       document.body.appendChild(host)
     })
+    await waitFor(() => {
+      expect(host.querySelector('[role="textbox"]')).not.toBeNull()
+    })
+    await deliverMessage(
+      "aside-favicon-off",
+      "assistant",
+      'A claim<shiny-aside label="Source" url="https://source.example"></shiny-aside>.',
+    )
 
     await waitFor(() => {
       expect(host.querySelector(".shiny-aside-pill")).not.toBeNull()
@@ -456,18 +483,21 @@ describe("chat-entry custom element boot", () => {
     host.setAttribute("id", "aside-explicit-icon")
     host.setAttribute("aside-favicon", "false")
     host.innerHTML = `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content='A claim<shiny-aside label="Source" url="https://source.example" icon="https://assets.example/source.svg"></shiny-aside>.'
-        ></shiny-chat-message>
-      </shiny-chat-messages>
+      <shiny-chat-messages></shiny-chat-messages>
       <shiny-chat-input></shiny-chat-input>
     `
 
     await act(async () => {
       document.body.appendChild(host)
     })
+    await waitFor(() => {
+      expect(host.querySelector('[role="textbox"]')).not.toBeNull()
+    })
+    await deliverMessage(
+      "aside-explicit-icon",
+      "assistant",
+      'A claim<shiny-aside label="Source" url="https://source.example" icon="https://assets.example/source.svg"></shiny-aside>.',
+    )
 
     await waitFor(() => {
       expect(host.querySelector(".shiny-aside-pill img")).not.toBeNull()
@@ -486,19 +516,17 @@ describe("chat-entry custom element boot", () => {
     const host = document.createElement("shiny-chat-container")
     host.setAttribute("id", "move-chat")
     host.innerHTML = `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content-type="markdown"
-          content="Hello from the server"
-        ></shiny-chat-message>
-      </shiny-chat-messages>
+      <shiny-chat-messages></shiny-chat-messages>
       <shiny-chat-input id="move-input"></shiny-chat-input>
     `
 
     await act(async () => {
       left.appendChild(host)
     })
+    await waitFor(() => {
+      expect(host.querySelector('[role="textbox"]')).not.toBeNull()
+    })
+    await deliverMessage("move-chat", "assistant", "Hello from the server")
 
     await waitFor(() => {
       expect(host.textContent).toContain("Hello from the server")
@@ -522,303 +550,6 @@ describe("chat-entry custom element boot", () => {
     expect(host.textContent).toContain("Hello from the server")
     // Same DOM node => React state (including any streamed messages) preserved.
     expect(host.querySelector(".shiny-chat-message")).toBe(messageBefore)
-  })
-})
-
-describe("data-initial-messages attribute", () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
-  })
-
-  async function bootContainer(
-    id: string,
-    attrValue: string | null,
-    innerHTML = `
-      <shiny-chat-messages></shiny-chat-messages>
-      <shiny-chat-input></shiny-chat-input>
-    `,
-    extraAttrs: Record<string, string> = {},
-  ) {
-    const host = document.createElement("shiny-chat-container")
-    host.setAttribute("id", id)
-    if (attrValue !== null) {
-      host.setAttribute("data-initial-messages", attrValue)
-    }
-    for (const [name, value] of Object.entries(extraAttrs)) {
-      host.setAttribute(name, value)
-    }
-    host.innerHTML = innerHTML
-
-    await act(async () => {
-      document.body.appendChild(host)
-    })
-
-    await waitFor(() => {
-      expect(host.querySelector('[role="textbox"]')).not.toBeNull()
-    })
-    return host
-  }
-
-  it("replays structured blocks into rendered messages, preserving segment order", async () => {
-    const entries = [
-      {
-        role: "assistant",
-        segments: [
-          { content: "Before the call. ", content_type: "markdown" },
-          {
-            type: "tool_request",
-            version: 1,
-            request_id: "call-1",
-            tool_name: "get_weather",
-            title: "Looking up weather",
-            intent: "check weather",
-            arguments: '{"location":"Duluth"}',
-          },
-          {
-            type: "tool_result",
-            version: 1,
-            request_id: "call-1",
-            tool_name: "get_weather",
-            status: "success",
-            value: "72F and sunny",
-            value_type: "text",
-            title: "Looked up weather",
-            expanded: true,
-          },
-          { content: " After the call.", content_type: "markdown" },
-          {
-            type: "html_block",
-            version: 1,
-            content: "<p class='island'>Island HTML</p>",
-          },
-        ],
-      },
-    ]
-
-    const host = await bootContainer(
-      "attr-blocks-chat",
-      JSON.stringify(entries),
-    )
-
-    expect(host.querySelector(".shiny-chat-tool-group")).not.toBeNull()
-    expect(host.querySelector(".shiny-tool-card")).not.toBeNull()
-    expect(host.textContent).toContain("72F and sunny")
-
-    const island = host.querySelector(".island")
-    expect(island).not.toBeNull()
-    expect(island!.innerHTML).toBe("Island HTML")
-
-    const text = host.textContent ?? ""
-    expect(text.indexOf("Before the call.")).toBeLessThan(
-      text.indexOf("72F and sunny"),
-    )
-    expect(text.indexOf("72F and sunny")).toBeLessThan(
-      text.indexOf("After the call."),
-    )
-    expect(text.indexOf("After the call.")).toBeLessThan(
-      text.indexOf("Island HTML"),
-    )
-  })
-
-  it("honors the container tool-grouping attribute for embedded blocks", async () => {
-    const makeEntries = () => [
-      {
-        role: "assistant",
-        segments: [
-          {
-            type: "tool_result",
-            version: 1,
-            request_id: "call-1",
-            tool_name: "get_weather",
-            status: "success",
-            value: "72F and sunny",
-            value_type: "text",
-          },
-          {
-            type: "tool_result",
-            version: 1,
-            request_id: "call-2",
-            tool_name: "get_time",
-            status: "success",
-            value: "noon",
-            value_type: "text",
-          },
-        ],
-      },
-    ]
-
-    const grouped = await bootContainer(
-      "attr-grouping-default",
-      JSON.stringify(makeEntries()),
-    )
-    expect(grouped.querySelectorAll(".shiny-chat-tool-group")).toHaveLength(2)
-
-    const all = await bootContainer(
-      "attr-grouping-all",
-      JSON.stringify(makeEntries()),
-      undefined,
-      { "tool-grouping": "all" },
-    )
-    expect(all.querySelectorAll(".shiny-chat-tool-group")).toHaveLength(1)
-  })
-
-  it("ignores non-html_block structured blocks in user-role entries but keeps html_block", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-    const entries = [
-      {
-        role: "user",
-        segments: [
-          { content: "User says hi", content_type: "markdown" },
-          {
-            type: "tool_result",
-            version: 1,
-            request_id: "r1",
-            tool_name: "my_tool",
-            status: "success",
-            value: "42",
-          },
-          {
-            type: "html_block",
-            version: 1,
-            content: "<p class='island'>User island</p>",
-          },
-        ],
-      },
-    ]
-
-    const host = await bootContainer(
-      "attr-user-gate-chat",
-      JSON.stringify(entries),
-    )
-
-    expect(warn).toHaveBeenCalledWith(
-      "Ignoring non-html_block structured block in a user-role message",
-    )
-    expect(host.querySelector(".shiny-chat-tool-group")).toBeNull()
-    expect(host.querySelector(".shiny-tool-card")).toBeNull()
-    expect(host.textContent).toContain("User says hi")
-    const island = host.querySelector(".island")
-    expect(island).not.toBeNull()
-    expect(island!.innerHTML).toBe("User island")
-  })
-
-  it("warns and skips a block with an unsupported version but keeps the message", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-    const entries = [
-      {
-        role: "assistant",
-        segments: [
-          { content: "just text", content_type: "markdown" },
-          {
-            type: "html_block",
-            version: 2,
-            content: "<p class='island'>Future island</p>",
-          },
-        ],
-      },
-    ]
-
-    const host = await bootContainer(
-      "attr-version-chat",
-      JSON.stringify(entries),
-    )
-
-    expect(warn).toHaveBeenCalledWith(
-      "Ignoring html_block block with unsupported version: 2",
-    )
-    expect(host.textContent).toContain("just text")
-    expect(host.querySelector(".island")).toBeNull()
-  })
-
-  it("warns and falls back to static tags when the attribute is malformed JSON", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-
-    const host = await bootContainer(
-      "attr-malformed-chat",
-      "not json {",
-      `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content="Static fallback"
-        ></shiny-chat-message>
-      </shiny-chat-messages>
-      <shiny-chat-input></shiny-chat-input>
-    `,
-    )
-
-    expect(warn).toHaveBeenCalledWith(
-      "Ignoring malformed data-initial-messages attribute: not valid JSON",
-    )
-    expect(host.textContent).toContain("Static fallback")
-  })
-
-  it("warns and falls back to static tags when the attribute is not an array", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-
-    const host = await bootContainer(
-      "attr-nonarray-chat",
-      '{"role":"assistant","segments":[]}',
-      `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content="Static fallback"
-        ></shiny-chat-message>
-      </shiny-chat-messages>
-      <shiny-chat-input></shiny-chat-input>
-    `,
-    )
-
-    expect(warn).toHaveBeenCalledWith(
-      "Ignoring malformed data-initial-messages attribute: expected a JSON array",
-    )
-    expect(host.textContent).toContain("Static fallback")
-  })
-
-  it("warns and skips malformed entries but keeps the surviving messages", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-    const entries = [
-      "oops",
-      { role: "assistant" },
-      {
-        role: "assistant",
-        segments: [{ content: "Good message", content_type: "markdown" }],
-      },
-    ]
-
-    const host = await bootContainer(
-      "attr-bad-entry-chat",
-      JSON.stringify(entries),
-    )
-
-    expect(warn).toHaveBeenCalledTimes(2)
-    expect(warn).toHaveBeenCalledWith(
-      "Skipping malformed entry in data-initial-messages: expected an object with a segments array",
-    )
-    expect(host.textContent).toContain("Good message")
-  })
-
-  it("uses the static-tag path unchanged when the attribute is absent", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-
-    const host = await bootContainer(
-      "attr-absent-chat",
-      null,
-      `
-      <shiny-chat-messages>
-        <shiny-chat-message
-          data-role="assistant"
-          content-type="markdown"
-          content="Static only"
-        ></shiny-chat-message>
-      </shiny-chat-messages>
-      <shiny-chat-input></shiny-chat-input>
-    `,
-    )
-
-    expect(host.textContent).toContain("Static only")
-    expect(warn).not.toHaveBeenCalled()
   })
 })
 
