@@ -1,3 +1,5 @@
+# shinychat (development version)
+
 # shinychat 0.5.1
 
 ## New features and improvements
