@@ -291,7 +291,7 @@ async def test_key_order_still_counts_as_exact_prefix():
 
 
 @pytest.mark.anyio
-async def test_repeated_same_node_recapture_keeps_delta_and_converts_no_child():
+async def test_repeated_leaf_recapture_keeps_delta():
     adapter = _FakeAdapter()
     controller, _ = _make_controller(adapter=adapter)
     recorder = controller._exchange_recorder
@@ -305,32 +305,20 @@ async def test_repeated_same_node_recapture_keeps_delta_and_converts_no_child():
     assert before_first.mode == "delta"
     assert before_second.mode == "delta"
 
-    # Recapture with the node's own recorded context live is idempotent
-    # and converts no delta child; the baseline is always the parent
-    # branch, so the same delta is rewritten byte for byte.
-    adapter.turns = [*SEED, *_own_turns("one")]
-    async with recorder.lock:
-        assert await recorder.capture_state_locked(
-            first, "node_close", model_only=True
-        )
-        assert await recorder.capture_state_locked(
-            first, "node_close", model_only=True
-        )
-    assert _turn_entry(record, first) == before_first
-    assert _turn_entry(record, second) == before_second
-
-    # Recapture at the leaf with the full live context is idempotent too.
-    adapter.turns = [*SEED, *_own_turns("one", "two")]
     async with recorder.lock:
         assert await recorder.capture_state_locked(
             second, "node_close", model_only=True
         )
+        assert await recorder.capture_state_locked(
+            second, "node_close", model_only=True
+        )
+
     assert _turn_entry(record, first) == before_first
     assert _turn_entry(record, second) == before_second
 
 
 @pytest.mark.anyio
-async def test_parent_recapture_preserves_mixed_children_and_descendants():
+async def test_admission_from_interior_preserves_mixed_children_and_descendants():
     adapter = _FakeAdapter()
     controller, _ = _make_controller(adapter=adapter)
     recorder = controller._exchange_recorder
@@ -379,64 +367,32 @@ async def test_parent_recapture_preserves_mixed_children_and_descendants():
         ),
     )
     record.set_active_leaf(node_a)
-    c_inherit = add_child("ex_c_inherit", None)
+    add_child("ex_c_inherit", None)
     grandchild = add_child("ex_g", delta("g1"))
     record.set_active_leaf(node_a)
-    c_pending = add_child("ex_c_pending", None, finish=False)
+    add_child("ex_c_pending", None, finish=False)
 
     recorder.record = record
     controller._active_id.set(record.id)
 
-    # Rewrite the parent's own suffix: still an extension of the root
-    # baseline, but a change to what existing descendants inherit.
+    record.set_active_leaf(node_a)
+    old_states = {key: dict(node.state) for key, node in record.nodes.items()}
     adapter.turns = [
         {"role": "system", "content": "s"},
         {"role": "user", "content": "a rewritten"},
     ]
-    async with recorder.lock:
-        assert await recorder.capture_state_locked(
-            node_a, "node_close", model_only=True
-        )
-
-    assert _turn_entry(record, node_a) == delta("a rewritten")
-    # Delta and inheritance-only children are pinned to their pre-capture
-    # materialized contexts; the deeper delta descendant folds from its
-    # pinned parent and stays untouched.
-    assert _turn_entry(record, c_delta) == StateEntry(
-        kind="turns",
-        version=1,
-        mode="snapshot",
-        data=cast(
-            JsonValue,
-            [
-                {"role": "system", "content": "s"},
-                {"role": "user", "content": "a"},
-                {"role": "user", "content": "c1"},
-            ],
-        ),
+    new_child = await _transcript(recorder).record_accepted_input_and_notify(
+        _stored_message("user", "new branch")
     )
-    assert _turn_entry(record, c_inherit) == StateEntry(
-        kind="turns",
-        version=1,
-        mode="snapshot",
-        data=cast(
-            JsonValue,
-            [
-                {"role": "system", "content": "s"},
-                {"role": "user", "content": "a"},
-            ],
-        ),
-    )
-    assert _turn_entry(record, grandchild) == delta("g1")
-    # Snapshot-holding children and unresolved pending children are not
-    # touched; a pending node never gains invented model state.
-    assert _turn_entry(record, c_snap).data == [
-        {"role": "user", "content": "x"}
-    ]
-    assert TURNS_STATE_KEY not in record.nodes[c_pending].state
 
-    # Every dependent branch still restores exactly its pre-recapture
-    # context through the production restore path.
+    assert record.nodes[new_child].parent_id == node_a
+    assert _turn_entry(record, new_child).mode == "snapshot"
+    assert _turn_entry(record, new_child).data == adapter.turns
+    assert {key: record.nodes[key].state for key in old_states} == old_states
+    record.finish_exchange(new_child, "ok", None)
+    record.nodes[new_child].checkpoint = "valid"
+
+    # Deltas, snapshots, and inheritance still resolve the old branches.
     store = InMemoryConversationStore()
     await store.put(part(), record)
     conv_id = record.id
@@ -453,10 +409,57 @@ async def test_parent_recapture_preserves_mixed_children_and_descendants():
     assert await _point_and_restore(store, conv_id, c_snap) == [
         {"role": "user", "content": "x"}
     ]
-    assert await _point_and_restore(store, conv_id, node_a) == [
+    assert await _point_and_restore(store, conv_id, new_child) == [
         {"role": "system", "content": "s"},
         {"role": "user", "content": "a rewritten"},
     ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "omit_children", [False, True], ids=["linked", "parent-only"]
+)
+async def test_later_input_captures_model_drift_on_new_child(
+    omit_children: bool,
+) -> None:
+    store = InMemoryConversationStore()
+    adapter = _FakeAdapter()
+    controller, _ = _make_controller(adapter=adapter, store=store)
+    record = new_conversation_record_v2(
+        title="Branch", id="c_branch", client_info={}
+    )
+    before = [{"role": "user", "content": "before"}]
+    record.open_exchange("parent", _stored_message("user", "first"))
+    record.nodes["parent"].state[TURNS_STATE_KEY] = StateEntry(
+        kind="turns", version=1, mode="snapshot", data=cast(JsonValue, before)
+    )
+    record.finish_exchange("parent", "ok", None)
+    record.nodes["parent"].checkpoint = "valid"
+    record.open_exchange("old-child", _stored_message("user", "second"))
+    record.finish_exchange("old-child", "ok", None)
+    record.nodes["old-child"].checkpoint = "valid"
+    record.set_active_leaf("parent")
+    if omit_children:
+        raw = record.model_dump(mode="json")
+        del raw["nodes"]["parent"]["children"]
+        record = ConversationRecordV2.model_validate(raw)
+    await store.put(part(), record)
+    await controller.switch_to(record.id)
+    adapter.turns = [{"role": "user", "content": "after"}]
+
+    transcript = _transcript(controller._exchange_recorder)
+    new_child = await transcript.record_accepted_input_and_notify(
+        _stored_message("user", "new branch")
+    )
+
+    saved = await store.get(part(), record.id)
+    assert isinstance(saved, ConversationRecordV2)
+    assert saved.active_leaf == new_child
+    assert saved.nodes[new_child].parent_id == "parent"
+    assert TURNS_STATE_KEY not in saved.nodes["old-child"].state
+    assert await _point_and_restore(store, record.id, "old-child") == before
+    assert _turn_entry(saved, new_child).mode == "snapshot"
+    assert _turn_entry(saved, new_child).data == adapter.turns
 
 
 @pytest.mark.anyio
@@ -674,187 +677,31 @@ async def test_chatlas_tool_result_deltas_and_prompt_only_change_round_trip():
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("intermediate", [None, "ok", "pending"])
-async def test_entryless_ancestor_recapture_preserves_legacy_delta_child(
-    intermediate,
-):
-    """An ancestor without recorded entries still must not rewrite a legacy
-    delta child's saved context, while entryless children keep the
-    first-capture inheritance semantic."""
-    adapter = _FakeAdapter()
-    controller, _ = _make_controller(adapter=adapter)
+@pytest.mark.parametrize("links", ["linked", "parent-only", "children-only"])
+async def test_state_capture_guard_rejects_interior_target_before_running_hooks(
+    links: str,
+) -> None:
+    controller, _ = _make_controller()
     recorder = controller._exchange_recorder
     record = new_conversation_record_v2(
-        title="entryless", id="c_entryless", client_info={}
+        title="Interior", id="c_interior", client_info={}
     )
-    if intermediate is not None:
-        record.open_exchange("ex_middle", _stored_message("user", "middle"))
-        if intermediate == "ok":
-            record.finish_exchange("ex_middle", "ok", None)
-            record.nodes["ex_middle"].checkpoint = "valid"
-    legacy = "ex_legacy"
-    record.open_exchange(legacy, _stored_message("user", "legacy"))
-    record.nodes[legacy].state[TURNS_STATE_KEY] = StateEntry(
-        kind="turns",
-        version=1,
-        mode="delta",
-        data=cast(JsonValue, [{"role": "user", "content": "saved"}]),
-    )
-    record.finish_exchange(legacy, "ok", None)
-    record.nodes[legacy].checkpoint = "valid"
-    record.set_active_leaf(record.root_id)
-    inheriting = "ex_inheriting"
-    record.open_exchange(inheriting, _stored_message("user", "inheriting"))
-    record.finish_exchange(inheriting, "ok", None)
-    record.nodes[inheriting].checkpoint = "valid"
+    record.open_exchange("child", _stored_message("user", "child"))
+    root_id = record.root_id
+    if links == "parent-only":
+        record.nodes[root_id].children.clear()
+    elif links == "children-only":
+        record.set_active_leaf(root_id)
+        del record.nodes["child"]
     recorder.record = record
-    controller._active_id.set(record.id)
-
-    async with recorder.lock:
-        assert await recorder.capture_state_locked(
-            record.root_id, "root_close", model_only=True
-        )
-
-    root_entry = _turn_entry(record, record.root_id)
-    assert root_entry.mode == "snapshot"
-    assert root_entry.data == SEED
-    # The legacy child's saved context is pinned, not extended by SEED.
-    assert _turn_entry(record, legacy) == StateEntry(
-        kind="turns",
-        version=1,
-        mode="snapshot",
-        data=cast(JsonValue, [{"role": "user", "content": "saved"}]),
-    )
-    # The entryless child had no saved context: it simply inherits the
-    # newly established one (no invented pin).
-    assert TURNS_STATE_KEY not in record.nodes[inheriting].state
-    if intermediate is not None:
-        assert TURNS_STATE_KEY not in record.nodes["ex_middle"].state
-        assert record.nodes["ex_middle"].status == intermediate
-
-    store = InMemoryConversationStore()
-    await store.put(part(), record)
-    assert await _point_and_restore(store, record.id, legacy) == [
-        {"role": "user", "content": "saved"}
-    ]
-    assert await _point_and_restore(store, record.id, inheriting) == SEED
-
-
-@pytest.mark.anyio
-async def test_pending_intermediate_traversal_preserves_captured_descendant():
-    """A pending entryless intermediate gains no state, but its captured
-    descendants keep their exact saved context across a parent rewrite."""
-    adapter = _FakeAdapter()
-    controller, _ = _make_controller(adapter=adapter)
-    recorder = controller._exchange_recorder
-    record = new_conversation_record_v2(
-        title="pending intermediate", id="c_pending_mid", client_info={}
-    )
-    record.nodes[record.root_id].state[TURNS_STATE_KEY] = StateEntry(
-        kind="turns",
-        version=1,
-        mode="snapshot",
-        data=cast(JsonValue, [{"role": "system", "content": "s"}]),
-    )
-    node_a = "ex_a"
-    record.open_exchange(node_a, _stored_message("user", "a"))
-    record.nodes[node_a].state[TURNS_STATE_KEY] = StateEntry(
-        kind="turns",
-        version=1,
-        mode="delta",
-        data=cast(JsonValue, [{"role": "user", "content": "a"}]),
-    )
-    record.finish_exchange(node_a, "ok", None)
-    record.nodes[node_a].checkpoint = "valid"
-    # A still-pending exchange with a newer input accepted beneath it, the
-    # newer one already finished (the late-finish shape).
-    pending = "ex_pending"
-    record.open_exchange(pending, _stored_message("user", "pending"))
-    grandchild = "ex_grandchild"
-    record.open_exchange(grandchild, _stored_message("user", "g"))
-    record.nodes[grandchild].state[TURNS_STATE_KEY] = StateEntry(
-        kind="turns",
-        version=1,
-        mode="delta",
-        data=cast(JsonValue, [{"role": "assistant", "content": "g answer"}]),
-    )
-    record.finish_exchange(grandchild, "ok", None)
-    record.nodes[grandchild].checkpoint = "valid"
-    recorder.record = record
-    controller._active_id.set(record.id)
-
-    adapter.turns = [
-        {"role": "system", "content": "s"},
-        {"role": "user", "content": "a rewritten"},
-    ]
-    async with recorder.lock:
-        assert await recorder.capture_state_locked(
-            node_a, "node_close", model_only=True
-        )
-
-    assert _turn_entry(record, node_a).mode == "delta"
-    # The pending intermediate is untouched.
-    assert TURNS_STATE_KEY not in record.nodes[pending].state
-    assert record.nodes[pending].status == "pending"
-    # The captured descendant under it is pinned to its saved context.
-    assert _turn_entry(record, grandchild) == StateEntry(
-        kind="turns",
-        version=1,
-        mode="snapshot",
-        data=cast(
-            JsonValue,
-            [
-                {"role": "system", "content": "s"},
-                {"role": "user", "content": "a"},
-                {"role": "assistant", "content": "g answer"},
-            ],
-        ),
-    )
-
-    store = InMemoryConversationStore()
-    await store.put(part(), record)
-    assert await _point_and_restore(store, record.id, grandchild) == [
-        {"role": "system", "content": "s"},
-        {"role": "user", "content": "a"},
-        {"role": "assistant", "content": "g answer"},
-    ]
-
-
-@pytest.mark.anyio
-async def test_unpreservable_inherited_child_fails_capture_without_mutation():
-    """When a dependent child's saved context cannot be materialized for
-    preservation, capture fails loudly and commits nothing."""
-    from shinychat._history_recorder import _ModelCaptureError
-
-    adapter = _FakeAdapter()
-    controller, _ = _make_controller(adapter=adapter)
-    recorder = controller._exchange_recorder
-    record = new_conversation_record_v2(
-        title="unpreservable", id="c_unpreservable", client_info={}
-    )
-    incompatible = StateEntry(
-        kind="chatlas",
-        version=1,
-        mode="snapshot",
-        data=cast(JsonValue, [{"role": "user", "content": "other client"}]),
-    )
-    record.nodes[record.root_id].state[TURNS_STATE_KEY] = incompatible
-    record.nodes[record.root_id].checkpoint = "valid"
-    child = "ex_child"
-    record.open_exchange(child, _stored_message("user", "child"))
-    record.finish_exchange(child, "ok", None)
-    record.nodes[child].checkpoint = "valid"
-    recorder.record = record
-    controller._active_id.set(record.id)
     before = record.model_dump(mode="json")
 
-    async with recorder.lock:
-        with pytest.raises(_ModelCaptureError):
-            await recorder.capture_state_locked(
-                record.root_id, "root_close", model_only=True
-            )
+    def unexpected_capture(_context):
+        pytest.fail("An interior state capture must not run any hooks")
 
-    # Nothing staged was committed: entries and checkpoints are unchanged.
+    recorder._register_capture_hook(TURNS_STATE_KEY, unexpected_capture)
+    async with recorder.lock:
+        with pytest.raises(AssertionError, match="with children"):
+            await recorder.capture_state_locked(root_id, "root_close")
+
     assert record.model_dump(mode="json") == before
-    assert record.nodes[record.root_id].checkpoint == "valid"
-    assert TURNS_STATE_KEY not in record.nodes[child].state

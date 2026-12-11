@@ -5,14 +5,14 @@ on:
     branches: ["main", "rc-*"]
     paths:
       - "js/**/*"
-      - "tests/shared/history-behavior-matrix.json"
-      - "pkg-r/tests/testthat/fixtures/history-behavior-matrix.json"
+      - "tests/shared/**"
+      - "pkg-r/tests/testthat/fixtures/**"
       - .github/workflows/verify-js-built.yaml
   pull_request:
     paths:
       - "js/**/*"
-      - "tests/shared/history-behavior-matrix.json"
-      - "pkg-r/tests/testthat/fixtures/history-behavior-matrix.json"
+      - "tests/shared/**"
+      - "pkg-r/tests/testthat/fixtures/**"
       - .github/workflows/verify-js-built.yaml
 
 jobs:
@@ -45,6 +45,11 @@ jobs:
 
       - name: 🏭 Build
         run: make js-build
+
+      # Runs before the sync so a drifted copy fails here with a direct
+      # message, instead of surfacing later as an opaque uncommitted diff.
+      - name: 🔎 Check shared fixtures are synced into R package
+        run: make r-check-fixtures
 
       - name: 🔄 Sync test fixtures into R package
         run: make r-sync-fixtures

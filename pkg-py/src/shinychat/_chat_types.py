@@ -436,7 +436,6 @@ class HistoryUpdateAction(TypedDict):
     enabled: bool
     conversations: list[dict[str, Any]]  # ConversationMeta dumps
     active_id: str | None
-    transition_protocol: NotRequired[Literal["completion-v1", "completion-v2"]]
     # True only while the active record is view-only (its saved model
     # context is unavailable, or its app state could not be restored);
     # absent/false means writable, so older peers that never send it keep
@@ -495,6 +494,11 @@ class ExchangeMetadata(TypedDict):
     # rather than in the provider: the row offers Retry/Edit while ordinary
     # continuation stays blocked by the read-only state.
     preparation_failed: NotRequired[bool]
+    # True on the selected leaf whose accepted input has an invalid checkpoint
+    # but was sent (an ``ok`` or provider ``error`` exchange): typed
+    # follow-up is denied and the row offers Retry/Edit through its valid
+    # parent. Never set on a ``preparation_failed`` row.
+    follow_up_denied: NotRequired[bool]
 
 
 class UpdateExchangeMetadataAction(TypedDict):

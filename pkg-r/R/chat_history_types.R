@@ -27,7 +27,8 @@ utcnow_iso <- function() {
 }
 
 # size_bytes must stay double, never integer -- narrowing overflows R's
-# 32-bit integer range at ~2GB (see chat_history.R max_store_mb handling).
+# 32-bit integer range at ~2GB (see HistoryOwnerV2's max_store_mb handling
+# in chat_history_v2.R).
 new_conversation_meta <- function(
   id,
   title,
@@ -58,7 +59,11 @@ record_meta <- function(record, size_bytes) {
 }
 
 MIN_SCHEMA_VERSION <- 1L
-MAX_SCHEMA_VERSION <- 1L
+# Version 2 is the exchange-tree record written by the native v2 owner
+# (chat_history_v2.R); the widened gate exists so stores can accept its
+# snapshots. Version 1 records are only read, through the v1 importer
+# (chat_history_v1_import.R).
+MAX_SCHEMA_VERSION <- 2L
 
 # Current version marker for stored UI messages. Older or unversioned UI is
 # discarded at replay time and re-derived from the node's stored turns.
@@ -74,13 +79,12 @@ build_stored_message_from_content <- function(
 ) {
   parts <- content_to_parts(content)
   all_deps <- list()
-  has_blocks <- any(vapply(parts, inherits, logical(1), "shinychat_block"))
-  has_thinking <- any(vapply(
+  has_blocks <- any(map_lgl(parts, inherits, "shinychat_block"))
+  has_thinking <- any(map_lgl(
     parts,
     function(p) {
       is.character(p) && inherits(p, "shinychat_thinking")
-    },
-    logical(1)
+    }
   ))
 
   if (!has_blocks) {
@@ -88,12 +92,11 @@ build_stored_message_from_content <- function(
       # Fast path: no thinking parts, so all character parts can be pasted
       # into a single segment (existing behavior).
       text <- paste(unlist(parts), collapse = "\n\n")
-      is_html <- any(vapply(
+      is_html <- any(map_lgl(
         parts,
         function(p) {
           is.character(p) && inherits(p, "html")
-        },
-        logical(1)
+        }
       ))
       content_type <- if (is_html) "html" else "markdown"
 
@@ -237,10 +240,9 @@ build_stored_message_from_content <- function(
     # Blocks-only (no string segments): add an empty string segment so
     # htmlDeps can ride on it and the wire always carries at least one
     # string segment.
-    has_string_segment <- any(vapply(
+    has_string_segment <- any(map_lgl(
       segments,
-      function(seg) !"type" %in% names(seg),
-      logical(1)
+      function(seg) !"type" %in% names(seg)
     ))
     if (!has_string_segment) {
       segments <- c(
@@ -265,6 +267,43 @@ build_stored_message_from_content <- function(
   }
 
   message
+}
+
+# The shared record keeps a message's server-serialized HTML dependencies on
+# its first string segment as `html_deps` (Python's `StoredSegment.html_deps`),
+# so a fresh browser session can register them on replay. `deps` are the
+# serialized dependencies a message collected while it was built or emitted.
+# A message with no string segment gets an empty markdown one to carry them,
+# as the wire always carries at least one string segment.
+segments_with_html_deps <- function(segments, deps) {
+  deps <- unique(deps)
+  if (length(deps) == 0) {
+    return(segments)
+  }
+  is_string <- map_lgl(
+    segments,
+    function(seg) !"type" %in% names(seg)
+  )
+  if (!any(is_string)) {
+    segments <- c(list(list(content = "", content_type = "markdown")), segments)
+    is_string <- c(TRUE, is_string)
+  }
+  first <- which(is_string)[[1]]
+  segments[[first]]$html_deps <- deps
+  segments
+}
+
+# Every dependency the string segments of a stored message carry, in order.
+# `NULL` when there are none, so the replay envelope omits `html_deps`.
+segments_html_deps <- function(segments) {
+  deps <- list()
+  for (seg in segments) {
+    if (!"type" %in% names(seg)) {
+      deps <- c(deps, seg$html_deps)
+    }
+  }
+  deps <- unique(deps)
+  if (length(deps) > 0) deps
 }
 
 # Normalize content into a list of parts (strings and shinychat_block objects).
@@ -351,18 +390,16 @@ strip_stored_attachment_content <- function(message) {
     }
   }
 
-  keep <- vapply(
+  keep <- map_lgl(
     segments,
     function(segment) {
       "type" %in% names(segment) || nzchar(segment$content %||% "")
-    },
-    logical(1)
+    }
   )
   segments <- segments[keep]
-  has_string_segment <- any(vapply(
+  has_string_segment <- any(map_lgl(
     segments,
-    function(segment) !"type" %in% names(segment),
-    logical(1)
+    function(segment) !"type" %in% names(segment)
   ))
   if (!has_string_segment) {
     segments <- c(
@@ -441,252 +478,14 @@ check_schema_version <- function(version) {
   ) {
     version_label <- paste(utils::capture.output(dput(version)), collapse = " ")
     rlang::abort(
-      paste0(
-        "Unsupported conversation record schema version: ",
+      sprintf(
+        "Unsupported conversation record schema version: %s (supported: %d-%d)",
         version_label,
-        " (supported: ",
         MIN_SCHEMA_VERSION,
-        "-",
-        MAX_SCHEMA_VERSION,
-        ")"
+        MAX_SCHEMA_VERSION
       ),
       class = "shinychat_error_unsupported_schema_version"
     )
   }
   as.integer(version)
-}
-
-new_conversation_record <- function(title, client_info = list(), id = NULL) {
-  now <- utcnow_iso()
-  list(
-    schema_version = 1L,
-    id = id %||% new_conversation_id(),
-    title = title,
-    # NULL = timestamp-based title, no explicit source yet -- either LLM
-    # titling hasn't finished (or was never enabled) or nothing has renamed
-    # it. Distinct from "llm"/"user", which are always explicit and final.
-    title_source = NULL,
-    # Completed-response count for this conversation, incremented once per
-    # genuinely-new on_response() call. Drives the "title after the second
-    # response" trigger in HistoryController$on_response -- not derived from
-    # turn/node counts, since those vary by client and tool-call structure.
-    response_count = 0L,
-    created_at = now,
-    updated_at = now,
-    client_info = client_info,
-    nodes = list(),
-    current_leaf = NULL,
-    values = list(),
-    bookmark_state_id = NULL
-  )
-}
-
-record_path_node_ids <- function(record) {
-  if (is.null(record$current_leaf)) {
-    return(character(0))
-  }
-
-  ids <- character(0)
-  current <- record$current_leaf
-  seen <- character(0)
-  while (!is.null(current)) {
-    if (current %in% seen) {
-      rlang::abort("Cycle detected in conversation node graph")
-    }
-    seen <- c(seen, current)
-    ids <- c(current, ids)
-    current <- record$nodes[[current]]$parent
-  }
-  ids
-}
-
-record_path_turns <- function(record) {
-  ids <- record_path_node_ids(record)
-  unlist(
-    lapply(ids, function(id) record$nodes[[id]]$turns),
-    recursive = FALSE
-  )
-}
-
-record_turn_count <- function(record) {
-  ids <- record_path_node_ids(record)
-  sum(vapply(ids, function(id) length(record$nodes[[id]]$turns), integer(1)))
-}
-
-record_children_of <- function(record, node_id) {
-  if (is.null(node_id)) {
-    roots <- names(record$nodes)[
-      vapply(record$nodes, function(n) is.null(n$parent), logical(1))
-    ]
-    if (length(roots) == 0) {
-      return(character(0))
-    }
-    return(roots[order(as.integer(sub("^n_", "", roots)))])
-  }
-  children <- record$nodes[[node_id]]$children
-  if (length(children) == 0) {
-    return(character(0))
-  }
-  unlist(children, use.names = FALSE)
-}
-
-record_siblings_of <- function(record, node_id) {
-  record_children_of(record, record$nodes[[node_id]]$parent)
-}
-
-record_subtree_leaf <- function(record, node_id) {
-  children <- record_children_of(record, node_id)
-  if (length(children) == 0) {
-    return(node_id)
-  }
-  selected <- record$nodes[[node_id]]$selected_child
-  next_id <- if (!is.null(selected) && selected %in% children) {
-    selected
-  } else {
-    children[[length(children)]]
-  }
-  record_subtree_leaf(record, next_id)
-}
-
-# Move the active leaf and record, at every node on the new path, which child
-# leads toward it. record_subtree_leaf() replays those pointers so navigating
-# back into a sibling subtree returns to the last-viewed descendant. Off-path
-# nodes are untouched, so each subtree keeps its own remembered position.
-record_set_current_leaf <- function(record, node_id) {
-  record$current_leaf <- node_id
-  path <- record_path_node_ids(record)
-  n <- length(path)
-  for (i in seq_along(path)) {
-    record$nodes[[path[[i]]]]$selected_child <- if (i < n) {
-      path[[i + 1L]]
-    } else {
-      NULL
-    }
-  }
-  record
-}
-
-record_path_sibling_metadata <- function(record) {
-  result <- list()
-  for (nid in record_path_node_ids(record)) {
-    siblings <- record_siblings_of(record, nid)
-    if (length(siblings) > 1) {
-      result[[nid]] <- list(
-        index = match(nid, siblings) - 1L,
-        total = length(siblings)
-      )
-    }
-  }
-  result
-}
-
-# Rendered message count for a node. Mirrors replay_ui()'s NULL-ui fallback: a
-# missing/empty `ui` still renders one fabricated message, so index math
-# (record_node_id_for_message_index, send_sibling_metadata) stays aligned with
-# the restored UI.
-record_ui_message_count <- function(node) {
-  if (length(node$ui) > 0) length(node$ui) else 1L
-}
-
-record_node_id_for_message_index <- function(record, index) {
-  if (index < 0) {
-    rlang::abort(paste0("Message index ", index, " out of range"))
-  }
-  cumulative <- 0L
-  for (nid in record_path_node_ids(record)) {
-    n_ui <- record_ui_message_count(record$nodes[[nid]])
-    if (index < cumulative + n_ui) {
-      return(nid)
-    }
-    cumulative <- cumulative + n_ui
-  }
-  rlang::abort(paste0("Message index ", index, " out of range"))
-}
-
-extend_record_linear <- function(
-  record,
-  recorded_turns,
-  tools,
-  session = NULL,
-  attachments = NULL
-) {
-  existing_turn_count <- record_turn_count(record)
-  new_turns_recorded <- recorded_turns[
-    seq_along(recorded_turns) > existing_turn_count
-  ]
-
-  new_turns_live <- lapply(
-    new_turns_recorded,
-    ellmer::contents_replay,
-    tools = tools
-  )
-  live_groups <- group_ellmer_turns(new_turns_live)
-
-  new_groups <- list()
-  cursor <- 0L
-  for (i in seq_along(live_groups)) {
-    size <- length(live_groups[[i]])
-    new_groups[[i]] <- new_turns_recorded[(cursor + 1L):(cursor + size)]
-    cursor <- cursor + size
-  }
-
-  existing_nums <- as.integer(
-    sub("^n_", "", grep("^n_\\d+$", names(record$nodes), value = TRUE))
-  )
-  seq_start <- if (length(existing_nums) == 0) 1L else max(existing_nums) + 1L
-
-  new_node_ids <- character(0)
-  for (i in seq_along(new_groups)) {
-    node_id <- sprintf("n_%04d", seq_start + i - 1L)
-    record$nodes[[node_id]] <- list(
-      parent = record$current_leaf,
-      children = list(),
-      turns = new_groups[[i]],
-      ui = NULL
-    )
-    if (!is.null(record$current_leaf)) {
-      record$nodes[[record$current_leaf]]$children <- c(
-        record$nodes[[record$current_leaf]]$children,
-        node_id
-      )
-    }
-    record <- record_set_current_leaf(record, node_id)
-    new_node_ids <- c(new_node_ids, node_id)
-  }
-
-  # Derive stored UI messages server-side from the turn groups.
-  derived_messages <- derive_stored_ui_messages(
-    live_groups,
-    tools = tools,
-    session = session
-  )
-
-  if (!is.null(attachments) && length(attachments) > 0) {
-    user_index <- which(vapply(
-      derived_messages,
-      function(message) identical(message$role, "user"),
-      logical(1)
-    ))
-    if (length(user_index) > 0) {
-      derived_messages[[user_index[[1]]]]$attachments <- attachments
-      derived_messages[[user_index[[1]]]] <-
-        strip_stored_attachment_content(
-          derived_messages[[user_index[[1]]]]
-        )
-    }
-  }
-
-  # Attach each derived message to its corresponding new node.
-  for (i in seq_along(derived_messages)) {
-    if (i <= length(new_node_ids)) {
-      target <- new_node_ids[[i]]
-      record$nodes[[target]]$ui <- c(
-        record$nodes[[target]]$ui,
-        list(derived_messages[[i]])
-      )
-    }
-  }
-
-  record$updated_at <- utcnow_iso()
-  record
 }

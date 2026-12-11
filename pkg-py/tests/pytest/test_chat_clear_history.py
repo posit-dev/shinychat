@@ -208,7 +208,6 @@ async def test_v2_new_chat_clears_state_after_initial_history_resolves():
     assert any(
         action.get("type") == "history_update"
         and action.get("active_id") is None
-        and action.get("transition_protocol") == "completion-v2"
         for action in chat.actions
     )
 

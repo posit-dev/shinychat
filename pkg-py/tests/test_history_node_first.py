@@ -412,10 +412,16 @@ async def test_retry_from_failed_stays_refused_for_unrelated_restrictions(
         ("error", "valid", True, True, False),
         ("error", "candidate", True, True, False),
         ("error", None, True, True, False),
-        # Only a failed status is terminal; a live pending producer is not.
+        # A live pending producer or invalid success is not terminal.
         ("pending", "invalid", True, True, False),
         ("ok", "invalid", True, True, False),
-        ("cancelled", "invalid", True, True, False),
+        # An explicit invalid cancelled exchange (R's Stop) is terminal with
+        # or without the marker; a legacy or valid cancelled one is not.
+        ("cancelled", "invalid", True, True, True),
+        ("cancelled", "invalid", None, True, True),
+        ("cancelled", "invalid", None, False, False),
+        ("cancelled", "valid", None, True, False),
+        ("cancelled", None, None, True, False),
     ],
     ids=[
         "terminal",
@@ -427,7 +433,11 @@ async def test_retry_from_failed_stays_refused_for_unrelated_restrictions(
         "no-checkpoint",
         "pending",
         "ok",
-        "cancelled",
+        "cancelled-not-sent",
+        "cancelled-invalid",
+        "cancelled-no-input",
+        "cancelled-valid",
+        "cancelled-legacy",
     ],
 )
 def test_terminal_incomplete_predicate_requires_status_input_checkpoint_not_sent(

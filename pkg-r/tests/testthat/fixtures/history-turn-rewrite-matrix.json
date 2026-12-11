@@ -69,5 +69,61 @@
       ],
       "response_count": 2
     }
+  },
+  {
+    "name": "below_admission_shrink_survives_switch_round_trip",
+    "steps": [
+      {
+        "op": "input",
+        "content": "What is the capital of France?",
+        "turns": [
+          {"role": "user", "content": "What is the capital of France?"}
+        ]
+      },
+      {
+        "op": "response",
+        "content": "The capital of France is Paris.",
+        "turns": [
+          {"role": "user", "content": "What is the capital of France?"},
+          {"role": "assistant", "content": "The capital of France is Paris."}
+        ]
+      },
+      {
+        "op": "input",
+        "content": "What is its population?",
+        "turns": [
+          {"role": "user", "content": "What is the capital of France?"},
+          {"role": "assistant", "content": "The capital of France is Paris."},
+          {"role": "user", "content": "What is its population?"}
+        ]
+      },
+      {
+        "op": "response",
+        "content": "Paris has about 2.1 million residents.",
+        "turns": [
+          {
+            "role": "assistant",
+            "content": "Summary: Paris is the capital of France and has about 2.1 million residents."
+          }
+        ]
+      },
+      {"op": "new_chat"},
+      {"op": "switch_to", "id": "$conversation"}
+    ],
+    "expect": {
+      "turns": [
+        {
+          "role": "assistant",
+          "content": "Summary: Paris is the capital of France and has about 2.1 million residents."
+        }
+      ],
+      "display": [
+        {"role": "user", "content": "What is the capital of France?"},
+        {"role": "assistant", "content": "The capital of France is Paris."},
+        {"role": "user", "content": "What is its population?"},
+        {"role": "assistant", "content": "Paris has about 2.1 million residents."}
+      ],
+      "response_count": 2
+    }
   }
 ]

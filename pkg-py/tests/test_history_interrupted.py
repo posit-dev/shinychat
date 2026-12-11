@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, NamedTuple, cast
 
 import pytest
+from shinychat._chat_transcript import TranscriptEntry
 from shinychat._history_controller import HistoryController
 from shinychat._history_store import (
     ConversationPartition,
@@ -326,6 +327,36 @@ async def test_isolated_viewer_save_is_refused_without_put(
 
     assert await viewer.save() is False
 
+    assert await _stored_json(store, SOURCE_ID) == checkpoint
+    assert puts == []
+
+
+@pytest.mark.anyio
+async def test_isolated_viewer_user_ui_is_not_captured(
+    store: ConversationStore,
+) -> None:
+    """An isolated viewer displays programmatic user UI but never captures it.
+
+    Both the complete append and the user-role stream are suppressed: the
+    restored record is not mutated and the writer's source record stays
+    unwritten.
+    """
+    viewer, puts, checkpoint = await _isolated_viewer(store)
+    recorder = viewer._exchange_recorder
+    assert recorder is not None
+    assert recorder.record is not None
+    before = recorder.record.model_dump_json()
+    user_entry = TranscriptEntry(
+        message=_stored_message("user", "viewer-side ui"), icon=None
+    )
+
+    await recorder.message_committed(None, user_entry)
+    await recorder.stream_started("s_ui", None, user_entry)
+    await recorder.stream_updated("s_ui", user_entry)
+    await recorder.stream_finished("s_ui", "ok", None)
+
+    assert recorder.record is not None
+    assert recorder.record.model_dump_json() == before
     assert await _stored_json(store, SOURCE_ID) == checkpoint
     assert puts == []
 

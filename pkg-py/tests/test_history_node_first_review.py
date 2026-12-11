@@ -192,7 +192,7 @@ def _assert_unaccepted(view: _View) -> None:
 
 
 @pytest.mark.anyio
-async def test_root_bookmark_recapture_preserves_ordinary_values(
+async def test_bookmarked_interior_save_preserves_ordinary_values(
     request: pytest.FixtureRequest, review_store: ConversationStore
 ) -> None:
     record = _record()
@@ -207,7 +207,16 @@ async def test_root_bookmark_recapture_preserves_ordinary_values(
     root_view.chat.history.on_restore(
         lambda values: observed.append(dict(values))
     )
-    root_view.chat.history.on_save(lambda values: values.update(NEW_VALUES))
+    saved_values: list[dict[str, Any]] = []
+    transient = object()
+
+    def on_save(values: dict[str, Any]) -> None:
+        values.update(NEW_VALUES)
+        # Discarded values don't have to be serializable.
+        values["transient"] = transient
+        saved_values.append(dict(values))
+
+    root_view.chat.history.on_save(on_save)
     await root_view.initialize()
     assert observed == [OLD_VALUES]
     assert _contents(root_view.chat) == []
@@ -217,23 +226,18 @@ async def test_root_bookmark_recapture_preserves_ordinary_values(
         == record.root_id
     )
 
-    # Public save is strict and recaptures the valid bookmarked root.
     assert await root_view.chat.history.save()
+    assert saved_values == [{**NEW_VALUES, "transient": transient}]
     rewritten = await _stored(review_store)
+    assert rewritten.active_leaf == record.root_id
     assert (
-        rewritten.nodes[record.root_id].state[VALUES_STATE_KEY].data
-        == NEW_VALUES
+        rewritten.nodes[record.root_id].state
+        == record.nodes[record.root_id].state
     )
     assert rewritten.nodes["failed"].not_sent is True
-    assert (
-        rewritten.nodes["ordinary"].state[VALUES_STATE_KEY].data == OLD_VALUES
-    )
+    assert VALUES_STATE_KEY not in rewritten.nodes["ordinary"].state
     assert resolve_path_values(rewritten, "ordinary") == OLD_VALUES
-    # The original's causal/display/model facts are untouched; only its
-    # formerly inherited app values may be anchored to preserve their meaning.
-    original_after = rewritten.nodes["original"].model_dump()
-    original_after["state"].pop(VALUES_STATE_KEY)
-    assert original_after == original
+    assert rewritten.nodes["original"].model_dump() == original
     _assert_unaccepted(root_view)
 
     rewritten.set_active_leaf("failed")

@@ -19,9 +19,27 @@ const conversations: ConversationMeta[] = [
 ]
 
 afterEach(() => {
+  vi.useRealTimers()
   resetHistoryStoreRegistryForTests()
   vi.restoreAllMocks()
 })
+
+/** Records the `shiny:client-message` events Shiny's listener would see. */
+function recordClientMessages() {
+  const events: Array<{
+    headline?: string
+    message: string
+    status?: string
+  }> = []
+  const listener = (event: Event) => {
+    events.push((event as CustomEvent).detail)
+  }
+  document.addEventListener("shiny:client-message", listener)
+  return {
+    events,
+    stop: () => document.removeEventListener("shiny:client-message", listener),
+  }
+}
 
 describe("historyStore", () => {
   it("replays the latest snapshot to late readers", () => {
@@ -144,44 +162,43 @@ describe("historyStore", () => {
     })
   })
 
-  it("seeds completion-v2 until the first authoritative history update", () => {
+  it("expects a history owner until the first authoritative history update", () => {
     const store = getHistoryStore("chat")
 
-    store.seedCompletionV2TransitionProtocol()
+    store.expectHistory()
     const seededSnapshot = store.getSnapshot()
     expect(seededSnapshot).toMatchObject({
       initialized: false,
       enabled: false,
       conversations: [],
       activeId: null,
-      transitionProtocol: "completion-v2",
+      holdsInputForServer: true,
       historyTransitionPending: null,
     })
     expect(isHistorySubmissionBlocked(seededSnapshot)).toBe(true)
 
-    store.seedCompletionV2TransitionProtocol()
+    store.expectHistory()
     expect(store.getSnapshot()).toBe(seededSnapshot)
 
     store.updateHistory({
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v2",
     })
     expect(store.getSnapshot()).toMatchObject({
       initialized: true,
       enabled: true,
-      transitionProtocol: "completion-v2",
+      holdsInputForServer: true,
       historyTransitionPending: null,
     })
     expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(false)
   })
 
-  it("withdraws a seed and clears a pending transition on a runtime update", () => {
+  it("withdraws the expected-owner seed and clears a pending transition on a runtime update", () => {
     const store = getHistoryStore("chat")
     vi.spyOn(uuidUtils, "uuid").mockReturnValue("seed-pending")
 
-    store.seedCompletionV2TransitionProtocol()
+    store.expectHistory()
     expect(store.beginEditTransition()).toBe("seed-pending")
     expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(true)
 
@@ -196,7 +213,7 @@ describe("historyStore", () => {
       enabled: false,
       conversations: [],
       activeId: null,
-      transitionProtocol: null,
+      holdsInputForServer: false,
       historyTransitionPending: null,
     })
     expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(false)
@@ -230,65 +247,7 @@ describe("historyStore", () => {
     expect(transport.sendHistoryDelete).toHaveBeenCalledTimes(1)
   })
 
-  it("uses completion-v1 only for active New/Delete transitions", () => {
-    const transport = createMockTransport()
-    const registration = acquireHistoryStore("chat", transport)
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-    })
-
-    registration.store.actions.create()
-    expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    registration.store.actions.delete("first")
-    expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "first")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    vi.spyOn(uuidUtils, "uuid")
-      .mockReturnValueOnce("request-new")
-      .mockReturnValueOnce("request-delete")
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-      transitionProtocol: "completion-v1",
-    })
-
-    registration.store.actions.create()
-    expect(transport.sendHistoryNew).toHaveBeenLastCalledWith(
-      "chat",
-      "request-new",
-    )
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-new",
-    )
-
-    registration.store.completeHistoryTransition("stale")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-new",
-    )
-    registration.store.completeHistoryTransition("request-new")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    registration.store.actions.delete("other")
-    expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "other")
-    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
-
-    registration.store.actions.delete("first")
-    expect(transport.sendHistoryDelete).toHaveBeenLastCalledWith(
-      "chat",
-      "first",
-      "request-delete",
-    )
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-delete",
-    )
-  })
-
-  it("replaces capability state and clears transitions on every protocol change", () => {
+  it("clears pending transitions whenever history ownership is withdrawn", () => {
     const transport = createMockTransport()
     const registration = acquireHistoryStore("chat", transport)
     const requestId = vi
@@ -299,7 +258,6 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
     })
     registration.store.actions.create()
     expect(requestId).toHaveBeenCalledOnce()
@@ -307,90 +265,79 @@ describe("historyStore", () => {
       "request-pending",
     )
 
+    // A same-ownership update keeps the pending transition.
     registration.store.updateHistory({
       enabled: true,
       conversations,
       activeId: "first",
     })
     expect(registration.store.getSnapshot()).toMatchObject({
-      transitionProtocol: null,
-      historyTransitionPending: null,
+      holdsInputForServer: true,
+      historyTransitionPending: "request-pending",
     })
 
+    // Withdrawing history ownership releases it.
     registration.store.updateHistory({
-      enabled: true,
+      enabled: false,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
-    })
-    registration.store.actions.create()
-    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
-      "request-pending",
-    )
-
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-      transitionProtocol: "unknown",
     })
     expect(registration.store.getSnapshot()).toMatchObject({
-      transitionProtocol: null,
+      holdsInputForServer: false,
       historyTransitionPending: null,
     })
 
+    // Regaining ownership allows a fresh transition...
     registration.store.updateHistory({
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v2",
     })
     expect(registration.store.beginEditTransition()).toBe("request-pending")
     expect(registration.store.getSnapshot().historyTransitionPending).toBe(
       "request-pending",
     )
 
+    // ...which a later withdrawal invalidates, including its projection.
     registration.store.updateHistory({
-      enabled: true,
+      enabled: false,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
     })
     expect(registration.store.getSnapshot()).toMatchObject({
-      transitionProtocol: "completion-v1",
+      holdsInputForServer: false,
       historyTransitionPending: null,
     })
     expect(registration.store.acceptEditProjection("request-pending")).toBe(
       false,
     )
+
+    // Without an owner, New/Delete take the legacy path with no transition.
+    registration.store.actions.create()
+    expect(transport.sendHistoryNew).toHaveBeenLastCalledWith("chat")
+    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
+    expect(registration.store.beginEditTransition()).toBeNull()
   })
 
-  it("uses completion-v2 for edit/navigation transitions while retaining v1 New/Delete", () => {
+  it("uses a history owner for every New/Delete/edit/navigation transition", () => {
     const transport = createMockTransport()
     const registration = acquireHistoryStore("chat", transport)
     const requestIds = vi
       .spyOn(uuidUtils, "uuid")
-      .mockReturnValueOnce("v1-new")
+      .mockReturnValueOnce("v2-new")
       .mockReturnValueOnce("v2-edit")
       .mockReturnValueOnce("v2-navigation")
+      .mockReturnValueOnce("v2-delete")
 
     registration.store.updateHistory({
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
     })
-    expect(registration.store.beginEditTransition()).toBeNull()
     registration.store.actions.create()
-    expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat", "v1-new")
-    registration.store.completeHistoryTransition("v1-new")
+    expect(transport.sendHistoryNew).toHaveBeenCalledWith("chat", "v2-new")
+    registration.store.completeHistoryTransition("v2-new")
 
-    registration.store.updateHistory({
-      enabled: true,
-      conversations,
-      activeId: "first",
-      transitionProtocol: "completion-v2",
-    })
     expect(registration.store.beginEditTransition()).toBe("v2-edit")
     expect(registration.store.getSnapshot().historyTransitionPending).toBe(
       "v2-edit",
@@ -406,6 +353,23 @@ describe("historyStore", () => {
     expect(transport.sendHistoryRename).not.toHaveBeenCalled()
     expect(transport.sendHistoryNew).toHaveBeenCalledTimes(1)
     expect(transport.sendHistoryDelete).not.toHaveBeenCalled()
+
+    registration.store.completeHistoryTransition("v2-navigation")
+    // Only the active conversation correlates its delete; any other
+    // conversation is sent without a request ID and stores no marker.
+    registration.store.actions.delete("other")
+    expect(transport.sendHistoryDelete).toHaveBeenCalledWith("chat", "other")
+    expect(registration.store.getSnapshot().historyTransitionPending).toBeNull()
+
+    registration.store.actions.delete("first")
+    expect(transport.sendHistoryDelete).toHaveBeenLastCalledWith(
+      "chat",
+      "first",
+      "v2-delete",
+    )
+    expect(registration.store.getSnapshot().historyTransitionPending).toBe(
+      "v2-delete",
+    )
   })
 
   it("accepts only the matching edit projection and keeps mutation busy", () => {
@@ -415,7 +379,6 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v2",
     })
 
     expect(registration.store.beginEditTransition()).toBe("edit-request")
@@ -463,7 +426,6 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
     })
     first.store.actions.create()
     expect(first.store.getSnapshot().historyTransitionPending).toBe(
@@ -479,7 +441,6 @@ describe("historyStore", () => {
       enabled: true,
       conversations,
       activeId: "first",
-      transitionProtocol: "completion-v1",
     })
     second.store.actions.create()
     expect(requestIds).toHaveBeenCalledTimes(2)
@@ -555,5 +516,131 @@ describe("historyStore", () => {
     unsubscribe()
     await Promise.resolve()
     expect(getHistoryStore("chat")).not.toBe(retained)
+  })
+
+  describe("uninitialized-history diagnostic warning", () => {
+    it("warns once through the client-message path after five seconds", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("my-chat")
+
+        store.expectHistory()
+        const seeded = store.getSnapshot()
+        expect(isHistorySubmissionBlocked(seeded)).toBe(true)
+
+        vi.advanceTimersByTime(4999)
+        expect(recorder.events).toHaveLength(0)
+
+        vi.advanceTimersByTime(1)
+        expect(recorder.events).toHaveLength(1)
+        const event = recorder.events[0]!
+        expect(event.status).toBe("warning")
+        expect(event.message).toContain('"my-chat"')
+        expect(event.message).toContain(
+          "still waiting for the server to initialize chat history",
+        )
+        // Suggestion is conditional on an app-managed loop, with both
+        // language examples, and never claims the server is absent.
+        expect(event.message).toContain("chat_ui(history = FALSE)")
+        expect(event.message).toContain("chat_ui(history = False)")
+        expect(event.message).toContain("may still be starting up")
+
+        // One-shot: no repeat however long the chat keeps waiting.
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(1)
+
+        // Diagnostic only: the snapshot object is untouched, so neither
+        // admission nor the composer state changed.
+        expect(store.getSnapshot()).toBe(seeded)
+        expect(isHistorySubmissionBlocked(store.getSnapshot())).toBe(true)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("uses an unnamed-chat fallback when the element has no id", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("")
+        store.expectHistory()
+        vi.advanceTimersByTime(5000)
+        expect(recorder.events).toHaveLength(1)
+        expect(recorder.events[0]!.message).toMatch(/^This chat /)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("cancels the warning on the first history_update, enabled or disabled", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const enabled = getHistoryStore("enabled-chat")
+        enabled.expectHistory()
+        enabled.updateHistory({
+          enabled: true,
+          conversations,
+          activeId: "first",
+        })
+
+        const disabled = getHistoryStore("disabled-chat")
+        disabled.expectHistory()
+        disabled.updateHistory({
+          enabled: false,
+          conversations: [],
+          activeId: null,
+        })
+
+        // A later re-seed cannot happen (initialized now stands), and the
+        // cancelled timers never fire.
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+        expect(enabled.getSnapshot().initialized).toBe(true)
+        expect(disabled.getSnapshot().initialized).toBe(true)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("cancels the warning when the store is torn down with its element", async () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const registration = acquireHistoryStore("chat", createMockTransport())
+        registration.store.expectHistory()
+
+        // Element unmount: ChatApp releases the owner and its subscription
+        // leaves no listeners, so the registry deletes the store.
+        registration.release()
+        await Promise.resolve()
+
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it("never arms the warning for a chat without the history expectation", () => {
+      vi.useFakeTimers()
+      const recorder = recordClientMessages()
+      try {
+        const store = getHistoryStore("legacy-chat")
+        const before = store.getSnapshot()
+
+        vi.advanceTimersByTime(60000)
+        expect(recorder.events).toHaveLength(0)
+        expect(store.getSnapshot()).toBe(before)
+      } finally {
+        recorder.stop()
+        vi.useRealTimers()
+      }
+    })
   })
 })

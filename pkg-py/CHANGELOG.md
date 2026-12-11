@@ -11,15 +11,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * Conversation history has been rewritten so that saved model context and application values follow the selected exchange and branch. Existing conversations continue to load and are converted to a new format when next saved. If possible, we recommend backing up the complete conversation history directory before upgrading: converted history cannot be read by shinychat v0.7.2, so downgrading requires restoring your backup and discarding any later changes. Apps with custom conversation stores must support the new record format. See [Conversation history](#conversation-history) below for an overview and [Migrating to v0.8.0](docs/migrating-to-0.8.0.qmd) for upgrade instructions. (#431, #433, #437)
 
+* `Chat.history.enable()` now requires a `client` and raises `ValueError` without one. This supersedes the 0.6.0 note that suggested wiring history up manually for apps that don't use `client=`. A `Chat` without a client has no history to wire up and unlocks the message box on its own; pass `history=False` to be explicit.
+
 ### New features
 
 * `Chat.history.title()` is a new reactive read of the active conversation's title. It is `None` until the conversation is first saved, then follows user renames, automatic retitling, restores, and conversation switches. (#471)
 * Text file attachments now use the model provider's native document support when available. (#415)
 * Tool call results that render HTML now syntax-highlight code blocks, matching how code looks elsewhere in the chat. (#455)
 * With conversation history enabled, a sent message stays in the (locked) message box until the app has accepted it, and only then moves into the chat. If the app rejects the message ("Message not sent"), it never appears in the chat, and your text and attachments are still in the message box, which becomes editable again. `Chat.update_user_input()` calls that change the message box while a message waits are applied after it is accepted, or discarded if it is not. (#453)
+* With conversation history enabled, a message you add with `Chat.append_message()` or `Chat.append_message_stream()` and `role="user"` now comes back after a reload or restore. It is saved as display content, never as a message the user sent, so it adds no model turn, does no provider work, never runs `@chat.history.on_save`, and cannot be edited or retried. A user-role message appended while a response is streaming stays display content of that exchange.
 
 ### Changes
 
+* `chat_ui()` and `Chat.ui()` gain `history: bool = True`, matching R's `chat_ui(history=)`. With history on, the message box stays locked until a server-side history owner is ready. A `Chat` with `client=` provides one, and a `Chat` without a client or with `history=False` unlocks the message box on its own. Pass `history=False` to `chat_ui()` only when no server-side `Chat` backs the message box, so it isn't left waiting for history. If the message box is still waiting after five seconds, the browser logs a warning that suggests this. The warning is a diagnostic: it never unlocks the message box, and a slow history restore can trigger it too.
 * `libsass` is no longer a required dependency. The default `page_chat()` theme now ships as precompiled CSS, so installing shinychat no longer compiles `libsass` from source on platforms without a wheel (such as ARM Linux). Passing a different `preset` or Sass variables to `page_chat_theme()`, or building a custom `shiny.ui.Theme`, still compiles Sass at runtime and requires `libsass`; install it with `pip install "shinychat[theme]"`. (#478)
 
 * Streamed responses now appear smoothly instead of in abrupt chunks. Stopping a response reveals any remaining text immediately, and the trailing activity dot appears only while waiting for more text. (#411)
@@ -36,9 +40,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * If model state cannot be saved before sending a message, the message is not sent or resent automatically, and previous history is kept. Starting a new chat now works even if the current model state cannot be saved; previously, that failure could prevent the reset. The app receives a warning, and previously saved history is kept. (#433, #439)
 
+* When standalone generic UI (for example, an appended greeting or note) precedes the first typed message, that message's saved starting frame now captures the model context and application values at the moment you submit it, not the older values from before the UI. Retrying or editing the first message and restoring after a disconnect now use the values and model context the app actually had.
+
+* With conversation history enabled, you can no longer type a follow-up from a message whose model context or application values could not be saved, even if the response itself completed. The response keeps its outcome, but the saved position isn't known to include it, so a follow-up could silently leave it out of later model context. The message box explains this, and **Retry** or editing the message continues from the valid message before it. If no valid message precedes it, start a new chat. The R package also refuses the follow-up.
+
 * Failed or cancelled responses now show a Retry control immediately, without reopening the conversation. Read-only conversations do not show it. (#444)
 
 * `Chat.clear_messages()` now raises `ValueError` when conversation history is enabled. Use `await chat.client.new_chat()` to start a new conversation instead. With `history=False` or no client, `clear_messages()` still clears the displayed messages. (#445)
+
+* With conversation history enabled, deleting the active conversation is now a fresh chat, the same as **New chat**: the configured greeting resolves again, as it already did in R. Deleting a different conversation still leaves the active chat alone.
+
+* With conversation history enabled, a failing callable greeting no longer fails the chat. At startup, after **New chat** (`chat.client.new_chat()`), and after deleting the active conversation, shinychat now warns with the original error and continues without a greeting, as the R package does. Cancellation and storage failures still propagate.
 
 ### Bug fixes
 

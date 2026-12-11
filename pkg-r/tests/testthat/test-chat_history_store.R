@@ -29,8 +29,32 @@ store_file_snapshot <- function(path) {
   snapshot
 }
 
+# A v1-shaped record as a plain-list literal, replacing the
+# new_conversation_record() helper deleted with the v1 runtime:
+# every field a v1 record carries, with a fresh id and timestamp pair.
+store_v1_record <- function(
+  title,
+  id = new_conversation_id(),
+  now = utcnow_iso()
+) {
+  list(
+    schema_version = 1L,
+    id = id,
+    title = title,
+    title_source = NULL,
+    response_count = 0L,
+    created_at = now,
+    updated_at = now,
+    client_info = list(),
+    nodes = list(),
+    current_leaf = NULL,
+    values = list(),
+    bookmark_state_id = NULL
+  )
+}
+
 store_test_record <- function() {
-  rec <- new_conversation_record("rollback")
+  rec <- store_v1_record("rollback")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),
@@ -57,7 +81,7 @@ store_test_record_add_node <- function(rec) {
 
 test_that("InMemoryConversationStore: put and get", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   store$put(part(), rec)
 
   result <- store$get(part(), rec$id)
@@ -79,7 +103,7 @@ test_that("InMemoryConversationStore handles recorded HTML widgets", {
   recorded_turn <- ellmer::contents_record(
     ellmer::UserTurn(contents = list(tool_result))
   )
-  rec <- new_conversation_record("Map")
+  rec <- store_v1_record("Map")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -102,9 +126,9 @@ test_that("InMemoryConversationStore handles recorded HTML widgets", {
 
 test_that("InMemoryConversationStore: list returns newest first", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -118,9 +142,9 @@ test_that("InMemoryConversationStore: list returns newest first", {
 
 test_that("InMemoryConversationStore: update does not reorder list", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -136,7 +160,7 @@ test_that("InMemoryConversationStore: update does not reorder list", {
 
 test_that("InMemoryConversationStore: delete removes conversation", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   store$delete(part(), rec$id)
 
@@ -151,7 +175,7 @@ test_that("InMemoryConversationStore: get returns NULL for missing", {
 
 test_that("InMemoryConversationStore: scopes are isolated", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(scope = "user1"), rec)
 
   expect_null(store$get(part(scope = "user2"), rec$id))
@@ -162,7 +186,7 @@ test_that("InMemoryConversationStore partitions by chat id with same scope", {
   store <- InMemoryConversationStore$new()
   chat_a <- conversation_partition("chat-a", "browser-1")
   chat_b <- conversation_partition("chat-b", "browser-1")
-  rec <- new_conversation_record("private to chat a")
+  rec <- store_v1_record("private to chat a")
 
   store$put(chat_a, rec)
 
@@ -175,7 +199,7 @@ test_that("InMemoryConversationStore partition keys avoid delimiter collisions",
   store <- InMemoryConversationStore$new()
   partition_a <- conversation_partition("a", "b\rc")
   partition_b <- conversation_partition("a\rb", "c")
-  rec <- new_conversation_record("private to a")
+  rec <- store_v1_record("private to a")
 
   store$put(partition_a, rec)
 
@@ -239,8 +263,8 @@ test_that("resolve_store('memory') returns a fresh memory store", {
 
 test_that("ConversationStore: search filters by title", {
   store <- InMemoryConversationStore$new()
-  rec1 <- new_conversation_record("Penguin analysis")
-  rec2 <- new_conversation_record("Weather data")
+  rec1 <- store_v1_record("Penguin analysis")
+  rec2 <- store_v1_record("Weather data")
   store$put(part(), rec1)
   store$put(part(), rec2)
 
@@ -251,7 +275,7 @@ test_that("ConversationStore: search filters by title", {
 
 test_that("InMemoryConversationStore: list does not reserialize on repeat calls", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("t")
+  rec <- store_v1_record("t")
   store$put(part(), rec)
   store$list(part()) # warm cache
 
@@ -272,11 +296,11 @@ test_that("InMemoryConversationStore: list does not reserialize on repeat calls"
 test_that("InMemoryConversationStore: put updates warm cache", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  a <- new_conversation_record("first")
+  a <- store_v1_record("first")
   store$put(part(), a)
   store$list(part()) # warm
 
-  b <- new_conversation_record("second")
+  b <- store_v1_record("second")
   store$put(part(), b)
 
   cache <- store$.__enclos_env__$private$meta_cache[[key]]
@@ -286,15 +310,65 @@ test_that("InMemoryConversationStore: put updates warm cache", {
 test_that("InMemoryConversationStore: put does not create cache for cold scope", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  rec <- new_conversation_record("cold")
+  rec <- store_v1_record("cold")
   store$put(part(), rec)
   expect_null(store$.__enclos_env__$private$meta_cache[[key]])
+})
+
+test_that("InMemoryConversationStore: put v1 over a stored v2 record is refused", {
+  store <- InMemoryConversationStore$new()
+  partition <- part()
+  v2 <- hist_v2_detach_record(new_hist_v2_record("v2", id = "conv-downgrade"))
+  store$put(partition, v2)
+  metas <- store$list(partition) # warm the meta cache
+
+  v1 <- store_test_record()
+  v1$id <- "conv-downgrade"
+  expect_error(
+    store$put(partition, v1),
+    "Cannot overwrite a conversation with a different schema version\\."
+  )
+
+  # The refusal must not touch the stored record or the metadata cache.
+  expect_identical(store$get(partition, v2$id), v2)
+  expect_identical(store$list(partition), metas)
+  expect_length(metas, 1L)
+})
+
+test_that("InMemoryConversationStore: same-version overwrite and the v2-over-v1 upgrade stay allowed", {
+  store <- InMemoryConversationStore$new()
+  partition <- part()
+
+  # v1 over v1 and v2 over v2: same-version overwrite remains allowed.
+  v1 <- store_v1_record("first", id = "conv-same")
+  store$put(partition, v1)
+  v1b <- store_v1_record("second", id = "conv-same")
+  store$put(partition, v1b)
+  expect_identical(store$get(partition, "conv-same"), v1b)
+
+  v2 <- hist_v2_detach_record(new_hist_v2_record("First", id = "conv-v2-same"))
+  store$put(partition, v2)
+  v2b <- v2
+  v2b$title <- "Second"
+  store$put(partition, v2b)
+  expect_identical(store$get(partition, "conv-v2-same"), v2b)
+
+  # The one allowed mismatch: a v2 record may overwrite the v1 record it
+  # was upgraded from on read (the lazy-conversion upgrade).
+  v1old <- store_v1_record("v1", id = "conv-upgrade")
+  store$put(partition, v1old)
+  v2up <- hist_v2_detach_record(new_hist_v2_record(
+    "Upgraded",
+    id = "conv-upgrade"
+  ))
+  expect_no_error(store$put(partition, v2up))
+  expect_identical(store$get(partition, "conv-upgrade"), v2up)
 })
 
 test_that("InMemoryConversationStore: delete updates warm cache", {
   store <- InMemoryConversationStore$new()
   key <- partition_key(part())
-  rec <- new_conversation_record("t")
+  rec <- store_v1_record("t")
   store$put(part(), rec)
   store$list(part()) # warm
   store$delete(part(), rec$id)
@@ -305,7 +379,7 @@ test_that("InMemoryConversationStore: delete updates warm cache", {
 test_that("FileConversationStore: put and get round-trip via JSON", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   store$put(part(), rec)
 
   result <- store$get(part(), rec$id)
@@ -317,7 +391,7 @@ test_that("FileConversationStore: put and get round-trip via JSON", {
 test_that("FileConversationStore: response_count round-trips via JSON", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   rec$response_count <- 2L
   store$put(part(), rec)
 
@@ -329,7 +403,7 @@ test_that("FileConversationStore preserves recorded turn types", {
   skip_if_not_installed("ellmer")
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   recorded <- ellmer::contents_record(
     ellmer::AssistantTurn(
       contents = list(ellmer::ContentText("hello")),
@@ -365,7 +439,7 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
       json = list(1, "two")
     )
   )
-  rec <- new_conversation_record("Test chat")
+  rec <- store_v1_record("Test chat")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -394,8 +468,11 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
 
   result <- FileConversationStore$new(dir = dir)$get(part(), rec$id)
 
+  # The record's path is the linear n_0001 -> n_0002 chain, so its turns
+  # round-trip in path order (the deleted v1 path-flattening helper
+  # produced exactly this).
   expect_identical(
-    record_path_turns(result),
+    c(result$nodes$n_0001$turns, result$nodes$n_0002$turns),
     list(first_turn, second_turn)
   )
 })
@@ -403,7 +480,7 @@ test_that("FileConversationStore appends exact recorded turns after a cold start
 test_that("FileConversationStore: files are written to disk", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Persisted")
+  rec <- store_v1_record("Persisted")
   store$put(part(), rec)
 
   chat_dir <- list.dirs(dir, recursive = FALSE)
@@ -420,7 +497,7 @@ test_that("FileConversationStore partitions by chat id on disk", {
   store <- FileConversationStore$new(dir = dir)
   chat_a <- conversation_partition("chat-a", "browser-1")
   chat_b <- conversation_partition("chat-b", "browser-1")
-  rec <- new_conversation_record("private to chat a")
+  rec <- store_v1_record("private to chat a")
 
   store$put(chat_a, rec)
 
@@ -433,7 +510,7 @@ test_that("FileConversationStore partitions by chat id on disk", {
 test_that("FileConversationStore: put errors when atomic rename fails", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("Persisted")
+  rec <- store_v1_record("Persisted")
 
   partition <- part()
   # Warm the store's write-state cache and create a real record.json first,
@@ -454,12 +531,176 @@ test_that("FileConversationStore: put errors when atomic rename fails", {
   )
 })
 
+test_that("FileConversationStore: put v2 over v1 upgrades the record", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+  expect_true(file.exists(file.path(cdir, "turns.jsonl")))
+  expect_true(file.exists(file.path(cdir, "ui.jsonl")))
+
+  # The lazy-conversion upgrade: a v2 record overwrites the v1 record it
+  # was upgraded from on read. The dead v1 side files must be gone.
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded title", id = v1$id))
+  store$put(partition, v2)
+
+  raw <- jsonlite::fromJSON(
+    file.path(cdir, "record.json"),
+    simplifyVector = FALSE
+  )
+  expect_identical(check_schema_version(raw$schema_version), 2L)
+  expect_false(file.exists(file.path(cdir, "turns.jsonl")))
+  expect_false(file.exists(file.path(cdir, "ui.jsonl")))
+  expect_identical(store$get(partition, v1$id), v2)
+
+  metas <- store$list(partition)
+  expect_length(metas, 1L)
+  expect_identical(metas[[1]]$id, v1$id)
+  expect_identical(metas[[1]]$title, "Upgraded title")
+})
+
+test_that("FileConversationStore: failed v2-over-v1 publication leaves the v1 record intact", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade-fail"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+  before <- store_file_snapshot(cdir)
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = v1$id))
+
+  # Fail the final publication rename without touching any v1 file: the
+  # temp file is never created, so file.rename() has no source and fails
+  # exactly where a collision would -- the abort path under test -- while all
+  # three v1 files stay readable for the byte-equal check. (Replacing
+  # record.json with a directory, the trick the v1 test above uses, would
+  # destroy the very bytes this test must compare.) The mock is scoped to
+  # this helper so a later v1 retry put writes normally.
+  fail_publication <- function() {
+    testthat::local_mocked_bindings(
+      history_write_temp_record = function(json, path) NULL
+    )
+    store$put(partition, v2)
+  }
+  expect_error(fail_publication(), "Failed to write conversation")
+
+  expect_identical(store_file_snapshot(cdir), before)
+  expect_length(list.files(cdir, pattern = "\\.json\\.tmp$"), 0L)
+
+  # The v1 record is still live: a v1 retry put (journal append + record
+  # rewrite) works as if nothing happened.
+  retry <- store_test_record_add_node(v1)
+  expect_no_warning(store$put(partition, retry))
+  restored <- store$get(partition, v1$id)
+  expect_identical(sort(names(restored$nodes)), c("n_0001", "n_0002"))
+})
+
+test_that("FileConversationStore: v2 upgrade warns when an old v1 side file cannot be removed", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v1 <- store_test_record()
+  v1$id <- "conv-upgrade-warning"
+  store$put(partition, v1)
+  cdir <- store_conv_dir(dir, partition, v1)
+
+  # turns.jsonl as a non-empty directory: file.remove() fails on it.
+  unlink(file.path(cdir, "turns.jsonl"))
+  dir.create(file.path(cdir, "turns.jsonl"))
+  cat("stuck\n", file = file.path(cdir, "turns.jsonl", "keep"))
+
+  v2 <- hist_v2_detach_record(new_hist_v2_record("Upgraded", id = v1$id))
+  expect_warning(
+    store$put(partition, v2),
+    "was upgraded to schema 2, but the old file turns.jsonl could not be removed"
+  )
+
+  # record.json is already published as v2, so the upgrade stands.
+  expect_identical(store$get(partition, v1$id), v2)
+  expect_false(file.exists(file.path(cdir, "ui.jsonl")))
+  expect_true(dir.exists(file.path(cdir, "turns.jsonl")))
+
+  # v2 over v2 afterwards works and does not warn: there is no v1 cleanup
+  # left to attempt, even though the stuck file is still on disk.
+  hist_v2_again <- v2
+  hist_v2_again$title <- "Upgraded again"
+  expect_no_warning(store$put(partition, hist_v2_again))
+  expect_identical(store$get(partition, v1$id), hist_v2_again)
+})
+
+test_that("FileConversationStore: put v1 over an on-disk v2 record is refused", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  v2 <- hist_v2_detach_record(new_hist_v2_record("v2", id = "conv-downgrade"))
+  store$put(partition, v2)
+  cdir <- store_conv_dir(dir, partition, v2)
+  before <- store_file_snapshot(cdir)
+
+  v1 <- store_test_record()
+  v1$id <- "conv-downgrade"
+  expect_error(
+    store$put(partition, v1),
+    "Cannot overwrite a conversation with a different schema version\\."
+  )
+  expect_identical(store_file_snapshot(cdir), before)
+  expect_identical(store$get(partition, v2$id), v2)
+})
+
+test_that("FileConversationStore: v2 put for a new id and v2 over v2", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+
+  v2 <- hist_v2_detach_record(new_hist_v2_record("First", id = "conv-v2-fresh"))
+  expect_no_warning(store$put(partition, v2))
+  cdir <- store_conv_dir(dir, partition, v2)
+  expect_identical(store$get(partition, v2$id), v2)
+  expect_identical(list.files(cdir), "record.json")
+
+  v2b <- v2
+  v2b$title <- "Second"
+  expect_no_warning(store$put(partition, v2b))
+  expect_identical(store$get(partition, v2$id), v2b)
+  metas <- store$list(partition)
+  expect_length(metas, 1L)
+  expect_identical(metas[[1]]$title, "Second")
+})
+
+test_that("FileConversationStore: get() miss after an external delete refreshes list()", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  rec <- store_test_record()
+  store$put(partition, rec)
+  expect_length(store$list(partition), 1L) # warm the meta cache
+
+  # Delete the conversation behind the store's back, like another process
+  # would. The get() miss must drop the cached metas so the stale entry
+  # stops showing up in list().
+  unlink(store_conv_dir(dir, partition, rec), recursive = TRUE)
+  expect_null(store$get(partition, rec$id))
+  expect_length(store$list(partition), 0L)
+
+  # In-process delete() keeps list() correct as before.
+  rec2 <- store_test_record()
+  rec2$id <- "conv-delete"
+  store$put(partition, rec2)
+  expect_length(store$list(partition), 1L)
+  store$delete(partition, rec2$id)
+  expect_length(store$list(partition), 0L)
+})
+
 test_that("FileConversationStore: list returns newest first, stable after update", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec1 <- new_conversation_record("First")
+  rec1 <- store_v1_record("First")
   rec1$created_at <- "2026-01-01T00:00:00Z"
-  rec2 <- new_conversation_record("Second")
+  rec2 <- store_v1_record("Second")
   rec2$created_at <- "2026-06-01T00:00:00Z"
 
   store$put(part(), rec1)
@@ -476,7 +717,7 @@ test_that("FileConversationStore: list returns newest first, stable after update
 test_that("FileConversationStore: delete removes file", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("To delete")
+  rec <- store_v1_record("To delete")
   store$put(part(), rec)
   store$delete(part(), rec$id)
 
@@ -494,12 +735,12 @@ test_that("FileConversationStore: total_size grows with put", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   size1 <- store$total_size(part())
   expect_gt(size1, 0)
 
-  rec2 <- new_conversation_record("Test2")
+  rec2 <- store_v1_record("Test2")
   store$put(part(), rec2)
   expect_gt(store$total_size(part()), size1)
 })
@@ -508,8 +749,8 @@ test_that("FileConversationStore: total_size shrinks with delete", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec1 <- new_conversation_record("A")
-  rec2 <- new_conversation_record("B")
+  rec1 <- store_v1_record("A")
+  rec2 <- store_v1_record("B")
   store$put(part(), rec1)
   store$put(part(), rec2)
   total <- store$total_size(part())
@@ -526,12 +767,12 @@ test_that("InMemoryConversationStore: total_size is 0 for missing scope", {
 test_that("InMemoryConversationStore: total_size grows with put", {
   store <- InMemoryConversationStore$new()
 
-  rec <- new_conversation_record("Test")
+  rec <- store_v1_record("Test")
   store$put(part(), rec)
   size1 <- store$total_size(part())
   expect_gt(size1, 0)
 
-  rec2 <- new_conversation_record("Test2")
+  rec2 <- store_v1_record("Test2")
   store$put(part(), rec2)
   expect_gt(store$total_size(part()), size1)
 })
@@ -539,8 +780,8 @@ test_that("InMemoryConversationStore: total_size grows with put", {
 test_that("InMemoryConversationStore: total_size shrinks with delete", {
   store <- InMemoryConversationStore$new()
 
-  rec1 <- new_conversation_record("A")
-  rec2 <- new_conversation_record("B")
+  rec1 <- store_v1_record("A")
+  rec2 <- store_v1_record("B")
   store$put(part(), rec1)
   store$put(part(), rec2)
   total <- store$total_size(part())
@@ -553,7 +794,7 @@ test_that("FileConversationStore persists turns and ui across multiple put()s wi
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -634,7 +875,7 @@ test_that("FileConversationStore re-appends a node's ui when it grows across sav
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -677,7 +918,7 @@ test_that("FileConversationStore re-appends a node's ui when it grows across sav
 test_that("store fixture matrix: doubles round-trip", {
   case <- store_fixture_case("doubles_round_trip")
   store <- FileConversationStore$new(dir = withr::local_tempdir())
-  rec <- new_conversation_record("doubles")
+  rec <- store_v1_record("doubles")
   rec$values <- list(pi = case$value)
 
   store$put(part(), rec)
@@ -703,7 +944,7 @@ test_that("store fixture matrix: unreplayable turn value persists", {
   case <- store_fixture_case("unreplayable_turn_value")
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("opaque turn")
+  rec <- store_v1_record("opaque turn")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),
@@ -735,6 +976,37 @@ test_that("store fixture matrix: malformed jsonl lines warn visibly", {
     paste0("turns.jsonl:2")
   )
   expect_equal(result$nodes$n_0001$turns, rec$nodes$n_0001$turns)
+})
+
+test_that("undecodable referenced turns mark the node turns_missing", {
+  dir <- withr::local_tempdir()
+  partition <- part()
+  store <- FileConversationStore$new(dir = dir)
+  rec <- store_test_record()
+  store$put(partition, rec)
+
+  # A clean read omits the marker entirely.
+  clean <- store$get(partition, rec$id)
+  expect_false("turns_missing" %in% names(clean$nodes$n_0001))
+
+  # Corrupt the node's recorded turn so the line parses as JSONL but the
+  # payload fails to deserialize: the turn_id has no decodable turn.
+  cdir <- store_conv_dir(dir, partition, rec)
+  turns_file <- file.path(cdir, "turns.jsonl")
+  lines <- readLines(turns_file)
+  entry <- jsonlite::fromJSON(lines[[1]], simplifyVector = FALSE)
+  entry$data <- "not a serialized turn"
+  writeLines(
+    jsonlite::toJSON(entry, auto_unbox = TRUE),
+    turns_file
+  )
+
+  expect_warning(
+    fetched <- FileConversationStore$new(dir = dir)$get(partition, rec$id),
+    "turns.jsonl:1"
+  )
+  expect_true(fetched$nodes$n_0001$turns_missing)
+  expect_equal(fetched$nodes$n_0001$turns, list())
 })
 
 test_that("store fixture matrix: changed UI content with same count re-persists", {
@@ -816,7 +1088,7 @@ test_that("FileConversationStore preserves schema_version and children on round 
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
 
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -855,7 +1127,7 @@ test_that("FileConversationStore preserves schema_version and children on round 
 test_that("FileConversationStore$get() treats a record.json missing schema_version as version 1", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   store$put(part(), rec)
 
   cdir <- file.path(
@@ -879,7 +1151,7 @@ test_that("FileConversationStore$get() treats a record.json missing schema_versi
 test_that("FileConversationStore$get() aborts on an unsupported schema_version", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   store$put(part(), rec)
 
   cdir <- file.path(
@@ -905,8 +1177,8 @@ test_that("FileConversationStore$get() aborts on an unsupported schema_version",
 test_that("FileConversationStore$list() skips a conversation with an unsupported schema_version", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  good <- new_conversation_record("good")
-  bad <- new_conversation_record("bad")
+  good <- store_v1_record("good")
+  bad <- store_v1_record("bad")
   store$put(part(), good)
   store$put(part(), bad)
 
@@ -934,7 +1206,7 @@ test_that("FileConversationStore$list() skips a conversation with an unsupported
 test_that("FileConversationStore$put() rejects an unsupported schema_version and creates no directory", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$schema_version <- 99L
 
   expect_error(
@@ -953,7 +1225,7 @@ test_that("FileConversationStore$put() rejects an unsupported schema_version and
 test_that("FileConversationStore$put() rejects overwriting an on-disk unsupported schema_version and leaves files untouched", {
   dir <- withr::local_tempdir()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$nodes <- list(
     n_0001 = list(
       parent = NULL,
@@ -994,7 +1266,7 @@ test_that("FileConversationStore$put() rejects overwriting an on-disk unsupporte
   before <- lapply(files, function(f) readBin(f, "raw", file.size(f)))
   names(before) <- basename(files)
 
-  new_rec <- new_conversation_record("attempted overwrite")
+  new_rec <- store_v1_record("attempted overwrite")
   new_rec$id <- rec$id
 
   expect_error(
@@ -1011,7 +1283,7 @@ test_that("FileConversationStore$put() rejects overwriting an on-disk unsupporte
 
 test_that("InMemoryConversationStore$put() rejects an unsupported schema_version", {
   store <- InMemoryConversationStore$new()
-  rec <- new_conversation_record("test")
+  rec <- store_v1_record("test")
   rec$schema_version <- 99L
 
   expect_error(
@@ -1087,7 +1359,7 @@ test_that("FileConversationStore round-trips a record with classed block segment
   dir <- withr::local_tempdir()
   partition <- part()
   store <- FileConversationStore$new(dir = dir)
-  rec <- new_conversation_record("tool call chat")
+  rec <- store_v1_record("tool call chat")
   rec$nodes$n_0001 <- list(
     parent = NULL,
     children = list(),

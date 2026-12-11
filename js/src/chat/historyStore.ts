@@ -3,14 +3,27 @@ import type {
   ChatTransport,
   ReadOnlyReason,
 } from "../transport/types"
+import { getShinyTransport } from "../transport/shiny-transport"
 import { uuid } from "../utils/uuid"
 
-type TransitionProtocol = "completion-v1" | "completion-v2"
+/**
+ * How long an expected-history chat may wait for the server's first
+ * `history_update` before the diagnostic warning fires. The warning is
+ * purely informational: it never changes admission or unlocks the composer.
+ */
+const HISTORY_INIT_WARNING_MS = 5000
 
-const completionTransitionProtocols: readonly TransitionProtocol[] = [
-  "completion-v1",
-  "completion-v2",
-]
+function historyInitWarningMessage(elementId: string): string {
+  const chat = elementId ? `Chat "${elementId}"` : "This chat"
+  return (
+    `${chat} is still waiting for the server to initialize chat history ` +
+    "(no history_update has arrived), so the message box stays locked. " +
+    "The server may still be starting up or restoring a conversation. " +
+    "If this app manages its own chat loop without chat_server(), " +
+    "disable history in the UI: chat_ui(history = FALSE) in R or " +
+    "chat_ui(history = False) in Python."
+  )
+}
 
 export interface HistorySnapshot {
   initialized: boolean
@@ -27,7 +40,16 @@ export interface HistorySnapshot {
   canResubmit: boolean
   busy: boolean
   connected: boolean
-  transitionProtocol: TransitionProtocol | null
+  /**
+   * True while a server-side history owner takes each submission and
+   * answers with acceptance or rejection: the composer holds the user's
+   * input until the server responds. Seeded from the markup-time
+   * `data-shinychat-history` attribute before the first `history_update`
+   * (the server may be restoring a conversation, so `enabled` alone cannot
+   * decide); derived from `enabled` afterwards. `enabled: false` withdraws
+   * the signal and releases any pending hold.
+   */
+  holdsInputForServer: boolean
   historyTransitionPending: string | null
 }
 
@@ -47,7 +69,7 @@ const initialSnapshot: HistorySnapshot = Object.freeze({
   canResubmit: false,
   busy: false,
   connected: false,
-  transitionProtocol: null,
+  holdsInputForServer: false,
   historyTransitionPending: null,
 })
 
@@ -58,6 +80,7 @@ export class HistoryStore {
   private listeners = new Set<Listener>()
   private transport: ChatTransport | null = null
   private editProjectionApplied = false
+  private initWarningTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(readonly elementId: string) {}
 
@@ -72,7 +95,7 @@ export class HistoryStore {
       const transport = this.activeTransport()
       if (!transport || this.isMutationBlocked()) return
       const requestId =
-        this.snapshot.activeId === null || !this.supportsCompletionProtocol()
+        this.snapshot.activeId === null || !this.hasHistoryOwner()
           ? undefined
           : this.beginTransition()
       if (requestId === undefined) {
@@ -90,8 +113,7 @@ export class HistoryStore {
       const transport = this.activeTransport()
       if (!transport || this.isMutationBlocked()) return
       const requestId =
-        conversationId === this.snapshot.activeId &&
-        this.supportsCompletionProtocol()
+        conversationId === this.snapshot.activeId && this.hasHistoryOwner()
           ? this.beginTransition()
           : undefined
       if (requestId === undefined) {
@@ -118,13 +140,37 @@ export class HistoryStore {
     this.publish({ ...this.snapshot, connected: transport !== null })
   }
 
-  seedCompletionV2TransitionProtocol(): void {
-    if (this.snapshot.initialized || this.snapshot.transitionProtocol !== null)
-      return
-    this.publish({
-      ...this.snapshot,
-      transitionProtocol: "completion-v2",
-    })
+  /**
+   * Seed the pre-initialization history-ownership signal from the
+   * markup-time `data-shinychat-history` attribute. Before the first
+   * `history_update` the store cannot know whether the server is
+   * restoring a conversation, so the attribute is the only signal that
+   * submissions must hold for the server's answer. The first
+   * `history_update` replaces the seed with `enabled`.
+   *
+   * Seeding also arms a one-shot diagnostic warning: if the server never
+   * sends `history_update` (for example a manual `chat_ui()` +
+   * `chat_append()` loop with the new history default), the developer
+   * should hear about it. The warning is cancelled by the first update and
+   * by teardown, never mutates state, and fires at most once per element
+   * lifecycle; a chat without the expectation attribute never arms it.
+   */
+  expectHistory(): void {
+    if (this.snapshot.initialized || this.snapshot.holdsInputForServer) return
+    this.publish({ ...this.snapshot, holdsInputForServer: true })
+    this.armInitWarning()
+  }
+
+  /**
+   * Stop the diagnostic warning without touching any history state. The
+   * registry teardown calls this so a store removed with its chat element
+   * cannot warn afterwards.
+   */
+  dispose(): void {
+    if (this.initWarningTimer !== null) {
+      clearTimeout(this.initWarningTimer)
+      this.initWarningTimer = null
+    }
   }
 
   updateHistory({
@@ -134,7 +180,6 @@ export class HistoryStore {
     readOnly = false,
     readOnlyReason,
     canResubmit = false,
-    transitionProtocol,
   }: {
     enabled: boolean
     conversations: ConversationMeta[]
@@ -142,8 +187,12 @@ export class HistoryStore {
     readOnly?: boolean
     readOnlyReason?: ReadOnlyReason
     canResubmit?: boolean
-    transitionProtocol?: string
   }): void {
+    // Any `history_update`, enabled or disabled, is the authoritative answer
+    // to "is a history owner coming?"; the diagnostic warning is no longer
+    // needed either way.
+    this.dispose()
+
     const nextConversations = conversationsEqual(
       this.snapshot.conversations,
       conversations,
@@ -153,9 +202,14 @@ export class HistoryStore {
           conversations.map((conversation) => ({ ...conversation })),
         )
 
-    const normalizedProtocol = normalizeTransitionProtocol(transitionProtocol)
-    const protocolChanged =
-      normalizedProtocol !== this.snapshot.transitionProtocol
+    // After initialization, `enabled` decides ownership: `true` means a
+    // history owner is attached. Losing it (`enabled: false`) withdraws the
+    // hold and releases any pending transition, mirroring the old
+    // protocol-change release; a legacy server that never sends
+    // `history_update` keeps its seeded/absent signal.
+    const holdsInputForServer = enabled
+    const holdsChanged =
+      holdsInputForServer !== this.snapshot.holdsInputForServer
     this.publish({
       initialized: true,
       enabled,
@@ -166,8 +220,8 @@ export class HistoryStore {
       canResubmit,
       busy: this.snapshot.busy,
       connected: this.snapshot.connected,
-      transitionProtocol: normalizedProtocol,
-      historyTransitionPending: !protocolChanged
+      holdsInputForServer,
+      historyTransitionPending: !holdsChanged
         ? this.snapshot.historyTransitionPending
         : null,
     })
@@ -178,14 +232,12 @@ export class HistoryStore {
   }
 
   beginEditTransition(): string | null {
-    if (!this.supportsEditProjectionProtocol() || this.isMutationBlocked())
-      return null
+    if (!this.hasHistoryOwner() || this.isMutationBlocked()) return null
     return this.beginTransition()
   }
 
   beginNavigationTransition(): string | null {
-    if (!this.supportsEditProjectionProtocol() || this.isMutationBlocked())
-      return null
+    if (!this.hasHistoryOwner() || this.isMutationBlocked()) return null
     return this.beginTransition()
   }
 
@@ -225,12 +277,25 @@ export class HistoryStore {
     return this.snapshot.historyTransitionPending !== null
   }
 
-  private supportsCompletionProtocol(): boolean {
-    return this.snapshot.transitionProtocol !== null
+  private hasHistoryOwner(): boolean {
+    return this.snapshot.holdsInputForServer
   }
 
-  private supportsEditProjectionProtocol(): boolean {
-    return this.snapshot.transitionProtocol === "completion-v2"
+  private armInitWarning(): void {
+    if (this.snapshot.initialized) return
+    this.dispose()
+    this.initWarningTimer = setTimeout(() => {
+      this.initWarningTimer = null
+      // One-shot: the timer is not rearmed, and expectHistory() early-returns
+      // while the seed stands, so a still-uninitialized chat warns at most
+      // once per element lifecycle. Re-emitting would not help a developer
+      // who has already seen the warning.
+      if (this.snapshot.initialized) return
+      getShinyTransport().showClientMessage({
+        status: "warning",
+        message: historyInitWarningMessage(this.elementId),
+      })
+    }, HISTORY_INIT_WARNING_MS)
   }
 
   private beginTransition(): string {
@@ -342,6 +407,7 @@ function cleanupRegistryEntry(elementId: string, store: HistoryStore): void {
       current.owners.size === 0 &&
       store.listenerCount === 0
     ) {
+      store.dispose()
       registry.delete(elementId)
     }
   })
@@ -381,26 +447,21 @@ function snapshotsEqual(a: HistorySnapshot, b: HistorySnapshot): boolean {
     a.canResubmit === b.canResubmit &&
     a.busy === b.busy &&
     a.connected === b.connected &&
-    a.transitionProtocol === b.transitionProtocol &&
+    a.holdsInputForServer === b.holdsInputForServer &&
     a.historyTransitionPending === b.historyTransitionPending
   )
 }
 
-function normalizeTransitionProtocol(
-  protocol: string | undefined,
-): TransitionProtocol | null {
-  return completionTransitionProtocols.includes(protocol as TransitionProtocol)
-    ? (protocol as TransitionProtocol)
-    : null
-}
-
 export function resetHistoryStoreRegistryForTests(): void {
+  for (const entry of registry.values()) {
+    entry.store.dispose()
+  }
   registry.clear()
 }
 
 export function isHistorySubmissionBlocked(snapshot: HistorySnapshot): boolean {
   return (
     snapshot.historyTransitionPending !== null ||
-    (snapshot.transitionProtocol === "completion-v2" && !snapshot.initialized)
+    (snapshot.holdsInputForServer && !snapshot.initialized)
   )
 }

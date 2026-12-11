@@ -76,7 +76,8 @@ library(shinychat)
 ui <- page_fillable(
   chat_ui(
     "chat",
-    greeting = chat_greeting("## Welcome!\n\nHow can I help you today?")
+    greeting = chat_greeting("## Welcome!\n\nHow can I help you today?"),
+    history = FALSE
   )
 )
 

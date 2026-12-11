@@ -1,7 +1,7 @@
 import { memo, useCallback, useState } from "react"
 import { ChatMessage } from "./ChatMessage"
 import { MessageErrorBoundary } from "./MessageErrorBoundary"
-import type { ChatMessageData } from "./state"
+import { exchangeOffersRecovery, type ChatMessageData } from "./state"
 import type { SubmitKey } from "./tiptap/submitShortcut"
 import type { AttachmentPayload } from "./attachments"
 
@@ -76,7 +76,7 @@ export const ChatMessages = memo(function ChatMessages({
             siblingNavigationPending={siblingNavigationPending}
             disabled={disabled}
             readOnly={
-              readOnly && !(canResubmit && msg.exchange?.preparation_failed)
+              readOnly && !(canResubmit && exchangeOffersRecovery(msg.exchange))
             }
             inputId={inputId}
             submitKey={submitKey}

@@ -342,7 +342,14 @@ class Chat:
         when the chat is visible and empty; if the callable accepts a ``client``
         parameter (and ``client=`` was provided), a deep-copy of the chatlas
         client with empty turns is passed so the greeting can be LLM-generated
-        without polluting conversation history.
+        without polluting conversation history. With conversation history
+        enabled, the greeting resolves once the fresh-or-restore decision is
+        made: when a chat starts fresh, after New chat, and after deleting the
+        active conversation (which is a fresh chat). It does not resolve
+        after a restore or after deleting a different conversation. If a
+        callable greeting raises, shinychat emits a ``UserWarning`` and
+        continues: the chat (or New chat, or delete) still completes, without
+        a greeting.
     messages
         Deprecated. When non-empty startup messages are provided, they can't be
         recorded by the conversation-history feature, so ``messages`` requires
@@ -482,6 +489,11 @@ class Chat:
                 tuple[int, StoredMessage] | None
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
+            self._user_submit_effects: list[Effect_] = []
+            # The exchange an earlier (non-last) handler raised for: the
+            # last live handler concludes it as an error even if it
+            # appended nothing itself.
+            self._failed_submit_exchange_id: str | None = None
 
             @reactive.extended_task
             async def _mock_task() -> str:
@@ -567,7 +579,9 @@ class Chat:
                         await self._send_input_received_after_failure(
                             client_message_id
                         )
-                    await self._handle_input_exception(e, client_message_id)
+                        await self._raise_exception(e)
+                    else:
+                        await self._handle_input_exception(e, client_message_id)
 
             @reactive.effect
             async def _sync_slash_commands():
@@ -590,6 +604,8 @@ class Chat:
                 user_text = data.get("userText", "")
                 echo = bool(data.get("echo", True))
                 committed = False
+                receipt_sent = False
+                handler_exchange_id: str | None = None
 
                 def mark_committed() -> None:
                     nonlocal committed
@@ -604,38 +620,32 @@ class Chat:
                         if echo:
                             await self._send_input_rejected(client_message_id)
                         return
+                    echoed_exchange_id: str | None = None
                     if echo:
                         full_text = f"/{command} {user_text}".rstrip()
                         msg = ChatMessage(content=full_text, role="user")
-                        from ._history_recorder import _ModelCaptureError
-
-                        try:
-                            admitted = await (
-                                self._record_accepted_user_input_with_capture(
-                                    msg,
-                                    dispatch_user_submit=False,
-                                    on_commit=mark_committed,
-                                )
+                        admitted = (
+                            await self._record_accepted_user_input_with_capture(
+                                msg,
+                                dispatch_user_submit=False,
+                                on_commit=mark_committed,
                             )
-                            if not admitted:
-                                # Defensive: the early admission check above
-                                # currently intercepts every refusal before
-                                # this call, with no await between, so this
-                                # branch is unreachable today. Keep it so the
-                                # echo is never acknowledged if that early
-                                # check ever changes or moves.
-                                await self._send_input_rejected(
-                                    client_message_id
-                                )
-                                return
-                            await self._send_input_received(client_message_id)
-                        except _ModelCaptureError as e:
-                            await self._handle_input_exception(
-                                e, client_message_id
-                            )
+                        )
+                        if not admitted:
+                            # Defensive: the early admission check above
+                            # currently intercepts every refusal before
+                            # this call, with no await between, so this
+                            # branch is unreachable today. Keep it so the
+                            # echo is never acknowledged if that early
+                            # check ever changes or moves.
+                            await self._send_input_rejected(client_message_id)
                             return
+                        echoed_exchange_id = self._transcript.open_exchange_id
+                        await self._send_input_received(client_message_id)
+                        receipt_sent = True
                     cmds = self._slash_commands()
                     reg = cmds.get(command) if cmds else None
+                    handler_exchange_id = echoed_exchange_id
                     if reg is not None and reg.handler is not None:
                         if reg.takes_args:
                             await _utils.wrap_async(
@@ -645,12 +655,32 @@ class Chat:
                             await _utils.wrap_async(
                                 cast(UserSubmitFunction0, reg.handler)
                             )()
+                    # R's dispatch_slash() concludes here too: a slash handler
+                    # that returned with only complete appends has nothing
+                    # left to wait for.
+                    handler_exchange_id = None
+                    await self._conclude_handler_exchange(echoed_exchange_id)
                 except Exception as e:
-                    if committed:
-                        await self._send_input_received_after_failure(
-                            client_message_id
+                    if handler_exchange_id is not None:
+                        # The handler raised: settle its exchange as an error
+                        # (R's on_response_error) instead of leaving it
+                        # pending. A conclusion failure is not a handler
+                        # failure and never reaches here.
+                        await self._conclude_failed_handler_exchange(
+                            handler_exchange_id
                         )
-                    await self._raise_exception(e)
+                    if committed:
+                        if not receipt_sent:
+                            await self._send_input_received_after_failure(
+                                client_message_id
+                            )
+                        await self._raise_exception(e)
+                    elif echo:
+                        # The held echo was never admitted: release it before
+                        # the error policy runs, whatever the failure was.
+                        await self._handle_input_exception(e, client_message_id)
+                    else:
+                        await self._raise_exception(e)
                 finally:
                     await self._remove_loading_message()
 
@@ -842,11 +872,14 @@ class Chat:
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
             async def handle_user_input():
+                exchange_id: str | None = None
+                concluding = False
                 try:
                     submission = self._normal_user_submission()
                     if submission is None:
                         return
                     _, stored = submission
+                    exchange_id = self._transcript.open_exchange_id
                     user_input = UserInput(
                         text=str(stored.content),
                         attachments=stored.attachments,
@@ -865,10 +898,34 @@ class Chat:
                     else:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
+                    if self._is_last_live_submit_handler(handle_user_input):
+                        concluding = True
+                        failed_earlier = (
+                            exchange_id is not None
+                            and self._failed_submit_exchange_id == exchange_id
+                        )
+                        await self._conclude_handler_exchange(
+                            exchange_id, failed=failed_earlier
+                        )
                 except Exception as e:
+                    # A handler that raised has finished: settle its exchange
+                    # as an error (as R's on_response_error does) rather than
+                    # leave it pending. A conclusion failure is not a handler
+                    # failure. An earlier handler leaves the exchange to a
+                    # later one, but records its failure so the last live
+                    # handler concludes the exchange as an error.
+                    if concluding:
+                        pass
+                    elif self._is_last_live_submit_handler(handle_user_input):
+                        await self._conclude_failed_handler_exchange(
+                            exchange_id
+                        )
+                    else:
+                        self._failed_submit_exchange_id = exchange_id
                     await self._raise_exception(e)
 
             self._effects.append(handle_user_input)
+            self._user_submit_effects.append(handle_user_input)
 
             return handle_user_input
 
@@ -1079,6 +1136,15 @@ class Chat:
                         raise delivery_error
                     raise
             return
+        # Any other failure before the input committed is still an unaccepted
+        # submission: complete the admission protocol, then apply on_error.
+        # Delivery failure must not replace the error being handled.
+        try:
+            await self._send_input_rejected(client_message_id)
+        except Exception as err:
+            warnings.warn(
+                f"Could not reject an unaccepted input: {err}", stacklevel=1
+            )
         await self._raise_exception(e)
 
     async def _raise_exception(
@@ -1362,7 +1428,14 @@ class Chat:
                 send=send,
                 transaction=transaction,
             )
-            if committed and settle and stored.role == "assistant":
+            if (
+                committed
+                and settle
+                and stored.role == "assistant"
+                # A pre-reply append is retained in its pending exchange; the
+                # real response schedules the one settlement.
+                and not self.history._append_awaits_response(exchange_id)
+            ):
                 self._schedule_response_settlement()
         finally:
             if release:
@@ -2265,6 +2338,68 @@ class Chat:
         self._pending_response_settlements.append(consumers)
         self._schedule_response_settlement_wakeup()
 
+    async def _conclude_handler_exchange(
+        self, exchange_id: str | None, *, failed: bool = False
+    ) -> None:
+        """Conclude a handler's exchange when it finished with no producer.
+
+        A stream opened by ``append_message_stream()`` is reserved in the
+        transcript synchronously, before the handler can return, so an active
+        stream means the real response will settle the exchange. Otherwise
+        the retained complete appends are the reply: settle the exchange now
+        and run the one response settlement it owes. ``failed`` settles the
+        exchange of a handler that raised, as an error outcome.
+
+        A failed model capture still leaves the exchange finished (its
+        checkpoint invalid), so the settlement runs and publishes the denial
+        before the capture error propagates.
+        """
+        if exchange_id is None or self._transcript.active_stream_id is not None:
+            return
+        was_pending = self.history._append_awaits_response(exchange_id)
+        try:
+            concluded = await self.history._conclude_handler_exchange(
+                exchange_id, failed=failed
+            )
+        except BaseException:
+            if was_pending and not self.history._append_awaits_response(
+                exchange_id
+            ):
+                self._schedule_response_settlement()
+            raise
+        if concluded:
+            self._schedule_response_settlement()
+
+    async def _conclude_failed_handler_exchange(
+        self, exchange_id: str | None
+    ) -> None:
+        """Settle the exchange of a handler that raised, then let the
+        handler's own error propagate.
+
+        A conclusion failure here must not replace the handler's error, which
+        is what the app's error policy reports.
+        """
+        try:
+            await self._conclude_handler_exchange(exchange_id, failed=True)
+        except Exception as error:
+            warnings.warn(
+                f"Could not settle the exchange of a failed handler: {error}",
+                stacklevel=2,
+            )
+
+    def _is_last_live_submit_handler(self, handler: Effect_) -> bool:
+        """Whether ``handler`` is the last live ``on_user_submit`` handler.
+
+        Handlers run in registration order, so only the last live one knows
+        no other handler will still produce a reply.
+        """
+        live = [
+            effect
+            for effect in self._user_submit_effects
+            if not effect._destroyed
+        ]
+        return bool(live) and live[-1] is handler
+
     def _schedule_response_settlement_wakeup(self) -> None:
         if self._cancel_response_settlement_wakeup is not None:
             return
@@ -2757,10 +2892,10 @@ class Chat:
 
         Notes
         -----
-        When the browser uses the ``completion-v2`` protocol, including when
-        conversation history is enabled, a submitted message stays in the
-        locked message box until the server accepts it. Calls containing
-        ``value`` or ``attachments`` that reach the browser during that time
+        When the chat's conversation history is owned by the server, a
+        submitted message stays in the locked message box until the server
+        accepts it. Calls containing ``value`` or ``attachments`` that reach the
+        browser during that time
         are held and applied in order once the message is accepted, after it
         leaves the message box. If the server rejects the message, or the wait
         ends without acceptance (for example, because of an error), the
@@ -3375,6 +3510,7 @@ class ChatExpress(Chat):
         footer: Optional[TagChild] = None,
         toolbar_input: Optional[TagChild] = None,
         show_history: bool = True,
+        history: bool = True,
         show_thinking_after_s: float = 0,
         width: "CssUnit" = "min(clamp(680px, 50vw, 760px), 100%)",
         height: "CssUnit" = "auto",
@@ -3500,6 +3636,14 @@ class ChatExpress(Chat):
             configuration.
         show_history
             Whether to render the chat's built-in history selector.
+        history
+            Whether a history-enabled :class:`~shinychat.Chat` server will
+            drive this chat. When ``True`` (the default), the message box stays
+            locked until the server says history is ready. Use ``False`` when
+            you write the chat loop yourself, without conversation history.
+            This does not change what a server-side ``Chat(history=False)``
+            sends, and ``show_history`` still only controls the history
+            selector.
         show_thinking_after_s
             Minimum seconds a contiguous thinking block must run before it is
             displayed. ``0`` (the default) displays thinking immediately;
@@ -3520,6 +3664,7 @@ class ChatExpress(Chat):
             footer=footer,
             toolbar_input=toolbar_input,
             show_history=show_history,
+            history=history,
             show_thinking_after_s=show_thinking_after_s,
             width=width,
             height=height,
@@ -3644,6 +3789,7 @@ def chat_ui(
     footer: Optional[TagChild] = None,
     toolbar_input: Optional[TagChild] = None,
     show_history: bool = True,
+    history: bool = True,
     show_thinking_after_s: float = 0,
     width: "CssUnit" = "min(clamp(680px, 50vw, 760px), 100%)",
     height: "CssUnit" = "auto",
@@ -3837,6 +3983,13 @@ def chat_ui(
         configuration.
     show_history
         Whether to render the chat's built-in history selector.
+    history
+        Whether a history-enabled :class:`~shinychat.Chat` server will drive
+        this chat. When ``True`` (the default), the message box stays locked
+        until the server says history is ready. Use ``False`` when you write
+        the chat loop yourself, without conversation history. This does not
+        change what a server-side ``Chat(history=False)`` sends, and
+        ``show_history`` still only controls the history selector.
     show_thinking_after_s
         Minimum seconds a contiguous thinking block must run before it is
         displayed. ``0`` (the default) displays thinking immediately. A
@@ -3898,6 +4051,10 @@ def chat_ui(
     if not isinstance(show_history, bool):
         raise TypeError(
             f"`show_history` must be a bool, not {type(show_history).__name__}."
+        )
+    if not isinstance(history, bool):
+        raise TypeError(
+            f"`history` must be a bool, not {type(history).__name__}."
         )
 
     # `None` (the default) means no assistant icon; `True` opts back into the
@@ -4033,7 +4190,9 @@ def chat_ui(
         allow_attachments=allow_attachments_attr,
         attachment_accept=attachment_accept_attr,
         max_attachment_size=max_attachment_size_attr,
-        data_shinychat_history_transition_protocol="completion-v2",
+        # Boolean presence marks this chat as history-owned: the browser holds
+        # a submission in the composer until the server accepts or rejects it.
+        data_shinychat_history=(True if history else None),
         # Also include icon on the parent so that when messages are dynamically added,
         # we know the default icon has changed
         icon_assistant=icon_attr,

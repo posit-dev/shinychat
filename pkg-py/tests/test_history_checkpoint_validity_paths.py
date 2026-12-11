@@ -189,7 +189,7 @@ async def test_projection_keeps_sparse_and_delta_ancestors_and_two_valid_branche
 
 
 @pytest.mark.anyio
-async def test_sdk_failure_after_prompt_pins_commits_nothing(
+async def test_sdk_failure_after_staging_leaf_prompt_commits_nothing(
     backend: _Backend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -199,12 +199,9 @@ async def test_sdk_failure_after_prompt_pins_commits_nothing(
     recorder = writer._exchange_recorder
     record = recorder.record
     assert record is not None
-    child = record.open_inputless_exchange()
-    record.nodes[child].state[TURNS_STATE_KEY] = _entry(
-        "turns", [{"role": "user", "content": "child"}], "delta"
-    )
-    record.set_active_leaf(node_id)
+    assert record.active_leaf == node_id
     before = record.model_dump_json()
+    durable_before = (await _saved(backend, record.id)).model_dump_json()
     writer.adapter.set_system_prompt("replacement prompt")
 
     def fail() -> Any:
@@ -214,7 +211,9 @@ async def test_sdk_failure_after_prompt_pins_commits_nothing(
     with pytest.raises(_ModelCaptureError, match="after prompt staging"):
         await recorder.save_current()
     assert record.model_dump_json() == before
-    assert SYSTEM_PROMPT_STATE_KEY not in record.nodes[child].state
+    assert (
+        await _saved(backend, record.id)
+    ).model_dump_json() == durable_before
 
 
 @pytest.mark.anyio

@@ -75,9 +75,9 @@ One tool-specific invariant: `status: "running"` is never a wire value. The wire
 
 Persisted UI markup is never scanned for trust. Python's exchange-tree history replays the recorded input and server-captured `CapturedMessage` content through `StoredMessage.wire_segments()`, preserving its ordered string segments and structured-block envelopes. It restores the model client's state separately; displayed content is not reconstructed by guessing from provider turns. See [Exchange-tree history](exchange-tree-history.md) for ownership, state capture, and checkpoint eligibility.
 
-R's current turns-based restore re-derives structured blocks from stored turns and restores them through `chat_restore()`. This is not proof that R has the Python exchange-tree implementation or the same history lifecycle.
+R's exchange-tree history (the default under `chat_server()`) follows the same contract: it stores the messages the exchange actually displayed (buffered programmatic UI plus the reply the stream emitted, in commit order), whatever the outcome and whatever the model turns say, and replays them with the recorded input through `restore_history_message()`. It never derives display from the exchange's model turns, and it restores model state separately. R's `chat_restore()` path, kept for apps without history, still re-derives structured blocks from the client's turns. See [Exchange-tree history](exchange-tree-history.md) for the shared lifecycle, the input/message record shape, and R's divergences.
 
-HTML dependencies are server-owned, not client-reported. The client renders dependencies on arrival and retains them per message (`ChatMessageData.htmlDeps`) so a re-render does not lose them. Python's captured `StoredSegment` data retains the server-serialized dependencies for replay in a fresh browser session; the current R turns-based path derives its stored UI-message dependencies server-side. Neither path treats client-reported dependency lists as the persistence authority.
+HTML dependencies are server-owned, not client-reported. The client renders dependencies on arrival and retains them per message (`ChatMessageData.htmlDeps`) so a re-render does not lose them. Python's captured `StoredSegment` data retains the server-serialized dependencies for replay in a fresh browser session; R's exchange-tree capture keeps the same server-serialized dependencies on the first string segment of each captured message, and replay sends them with the restored message. Neither path treats client-reported dependency lists as the persistence authority. See R divergences in [Exchange-tree history](exchange-tree-history.md) for the capture entry points and the resource-path caveat.
 
 ## Why RawHTML / innerHTML
 
@@ -139,7 +139,7 @@ String content is parsed by unified/rehype into HAST, then converted to React. F
 |---|---|
 | Island partition | `html_islands.R` (`split_html_islands`) |
 | Message construction | `chat.R`, `markdown-stream.R` |
-| Restore | `chat_restore.R` |
+| Restore | `chat_restore.R` (turns-based), `chat_history_v2.R` (exchange-tree capture/replay), `chat.R` (`restore_history_message`) |
 
 ## Design Boundaries
 

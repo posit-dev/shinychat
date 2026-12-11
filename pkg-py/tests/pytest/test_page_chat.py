@@ -299,6 +299,8 @@ def test_core_and_express_ui_signatures_include_page_chat_values() -> None:
         assert parameters["toolbar_input"].default is None
         assert parameters["drawer"].default is True
         assert parameters["show_history"].default is True
+        assert parameters["history"].default is True
+        assert parameters["history"].kind is inspect.Parameter.KEYWORD_ONLY
         assert parameters["drawer"].kind is inspect.Parameter.KEYWORD_ONLY
         assert parameters["show_history"].kind is inspect.Parameter.KEYWORD_ONLY
 

@@ -13,48 +13,6 @@ test_that("get_turns_recorded() serializes ellmer turns", {
   expect_true("contents" %in% names(recorded[[1]]$props))
 })
 
-test_that("set_turns_recorded() round-trips through record/replay", {
-  skip_if_not_installed("ellmer")
-  turn <- ellmer::UserTurn(list(ellmer::ContentText("hello")))
-  recorded <- ellmer::contents_record(turn)
-
-  turns_set <- NULL
-  client <- list(
-    get_tools = function() list(),
-    set_turns = function(value) {
-      turns_set <<- value
-    }
-  )
-  class(client) <- c("Chat", "R6")
-
-  set_turns_recorded(client, list(recorded))
-  expect_length(turns_set, 1)
-  expect_true(S7::S7_inherits(turns_set[[1]], ellmer::UserTurn))
-  expect_equal(turns_set[[1]]@contents[[1]]@text, "hello")
-})
-
-test_that("set_turns_recorded() preserves list-valued turn properties", {
-  skip_if_not_installed("ellmer")
-  turn <- ellmer::AssistantTurn(
-    contents = list(ellmer::ContentText("hello")),
-    json = list(1, "two")
-  )
-  recorded <- ellmer::contents_record(turn)
-
-  turns_set <- NULL
-  client <- list(
-    get_tools = function() list(),
-    set_turns = function(value) {
-      turns_set <<- value
-    }
-  )
-  class(client) <- c("Chat", "R6")
-
-  set_turns_recorded(client, list(recorded))
-
-  expect_identical(turns_set[[1]]@json, list(1, "two"))
-})
-
 test_that("get_client_info() reads provider name and model via public ellmer API", {
   skip_if_not_installed("ellmer")
   withr::local_envvar(OPENAI_API_KEY = NA)
@@ -101,4 +59,22 @@ test_that("turn_fallback_markdown() joins multiple text contents", {
     )
   )
   expect_equal(turn_fallback_markdown(recorded), "Part 1Part 2")
+})
+
+test_that("ellmer_record_from_json restores a JSON round-tripped partial turn", {
+  partial <- ellmer::AssistantPartialTurn(
+    contents = list(ellmer::ContentText("hi"))
+  )
+  round_tripped <- jsonlite::fromJSON(
+    history_json(ellmer::contents_record(partial)),
+    simplifyVector = FALSE
+  )
+
+  replayed <- ellmer::contents_replay(
+    ellmer_record_from_json(round_tripped),
+    tools = list()
+  )
+
+  expect_true(S7::S7_inherits(replayed, ellmer::AssistantPartialTurn))
+  expect_equal(ellmer::contents_text(replayed), "hi")
 })

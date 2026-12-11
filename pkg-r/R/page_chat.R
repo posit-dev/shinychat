@@ -112,6 +112,12 @@ HOME_PAGE_VALUE <- "__home__"
 #'   supplies its child content, width, initial open state, and resizability;
 #'   its history defaults to `FALSE`. A [chat_sidebar()] with `history = NULL`
 #'   defaults to `TRUE` here.
+#' @param history Whether a history-enabled [chat_server()] will drive this
+#'   chat. When `TRUE` (the default), the message box stays locked until the
+#'   server says history is ready. Use `FALSE` when you write the chat loop
+#'   yourself with `observeEvent(input$<id>_user_input)` and [chat_append()].
+#'   This is distinct from the `history` setting of [chat_sidebar()], which
+#'   only controls the history selector's presentation.
 #' @param messages,greeting,placeholder,width,icon_assistant,icon_send,enable_cancel,allow_attachments,footer,drawer
 #'   Common arguments passed to [chat_ui()].
 #' @param window_title A static browser-window title. The default, `NA`,
@@ -138,6 +144,9 @@ HOME_PAGE_VALUE <- "__home__"
 #' ui <- page_chat(
 #'   "Assistant",
 #'   messages = "Welcome! Ask a question to get started.",
+#'   # This example answers with a hand-written loop, so unlock the composer
+#'   # at startup rather than waiting for a history-enabled chat_server().
+#'   history = FALSE,
 #'   toolbar = bslib::toolbar(actionButton("show_preview", "Show preview")),
 #'   toolbar_global = actionButton("help", "Help"),
 #'   sidebar = chat_sidebar(
@@ -206,6 +215,7 @@ page_chat <- function(
   allow_attachments = NULL,
   footer = NULL,
   drawer = TRUE,
+  history = TRUE,
   window_title = NA,
   lang = NULL,
   theme = page_chat_theme()
@@ -270,6 +280,7 @@ page_chat <- function(
     toolbar_input = toolbar_input,
     footer = footer,
     drawer = drawer,
+    history = history,
     show_history = TRUE
   )
   sidebar_id <- paste0(resolved_id, "-sidebar")

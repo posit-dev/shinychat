@@ -113,8 +113,26 @@ export interface ChatMessageData {
     /** Parent checkpoint validity; absent on older servers. */
     parent_editable?: boolean
     preparation_failed?: boolean
+    /**
+     * The selected leaf's saved model context is invalid, so typed follow-up
+     * is denied even though its response may have completed. Recovery is
+     * Retry/Edit through the valid parent. Distinct from `preparation_failed`
+     * (a message that was never sent).
+     */
+    follow_up_denied?: boolean
     error_message?: string
   }
+}
+
+/**
+ * True when a Retry/Edit through the valid parent is the way to continue
+ * from this exchange: it was never sent (`preparation_failed`) or its
+ * follow-up was denied (`follow_up_denied`).
+ */
+export function exchangeOffersRecovery(
+  exchange: ChatMessageData["exchange"] | undefined,
+): boolean {
+  return !!(exchange?.preparation_failed || exchange?.follow_up_denied)
 }
 
 export interface GreetingData {
@@ -251,6 +269,7 @@ export type UIAction =
   | { type: "TRUNCATE_MESSAGES"; index: number }
   | { type: "greeting_dismissed" }
   | { type: "greeting_settle"; restored: boolean }
+  | { type: "history_withdrawn" }
   | { type: "CANCEL_REQUESTED" }
 
 export type AnyAction = ChatAction | UIAction
@@ -1494,6 +1513,27 @@ export function chatReducer(state: ChatState, action: AnyAction): ChatState {
             ? action.active_read_only_reason
             : undefined,
         },
+      }
+    }
+
+    case "history_withdrawn": {
+      // The server turned history off (`history_update` with enabled:
+      // false) while the user is still looking at a transcript. Branch
+      // navigation goes away with it, so a leftover "2 / 3" switcher would
+      // point at branches nothing can switch to. `siblings` exists only to
+      // drive that switcher, so clear it.
+      //
+      // Keep `exchange`: it records what happened to a message's content
+      // (not sent, errored), which stays true and useful without history.
+      // Edit/Retry are already hidden while history is disabled, so there
+      // is nothing else to undo here. Read-only conversations keep history
+      // enabled and never reach this case.
+      if (!state.messages.some((msg) => msg.siblings)) return state
+      return {
+        ...state,
+        messages: state.messages.map((msg) =>
+          msg.siblings ? { ...msg, siblings: undefined } : msg,
+        ),
       }
     }
 

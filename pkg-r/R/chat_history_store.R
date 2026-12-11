@@ -24,25 +24,36 @@ partition_key <- function(partition) {
 #' Abstract base class for conversation storage backends
 #'
 #' Subclass this to plug a custom persistence backend into
-#' [chat_enable_history()] via `history_options(store = )`. All methods
+#' [chat_server()] via `history_options(store = )`. All methods
 #' are partitioned by a `conversation_partition()` (chat id + owner scope);
 #' implementations should not need to know about users, sessions, or Shiny
 #' beyond that.
 #'
-#' A conversation record is a list with fields `schema_version`, `id`,
-#' `title`, `title_source` (`"llm"`, `"user"`, or `NULL`), `response_count`,
-#' `created_at`, `updated_at` (ISO 8601 strings), `client_info`, `nodes` (a
-#' named list of turn nodes forming the conversation tree), `current_leaf`
-#' (id of the most recent node, or `NULL`), `values` (the app state dict
-#' captured by `on_save`), and `bookmark_state_id`. A conversation meta list
+#' A schema-2 conversation record is a list with fields `schema_version`
+#' (`2`), `id`, `title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
+#' `response_count`, `created_at`, `updated_at` (ISO 8601 strings),
+#' `client_info`, `nodes`, `next_node_seq`, `active_leaf` (id of the selected
+#' leaf node), and `bookmark_state_id`. `nodes` is a named list of exchange
+#' nodes forming the conversation tree. Each node has fields such as
+#' `parent_id`, `children`, `selected_child`, `status`, `checkpoint`,
+#' `not_sent`, and `state`. App values captured by `on_save` are stored in a
+#' node's `state` under the `"shinychat:values"` entry, not in a record-level
+#' field. A conversation meta list
 #' is the lightweight summary returned by `list()`: `id`, `title`,
 #' `created_at`, `updated_at`, and `size_bytes` (the backend's storage
 #' footprint for that conversation, e.g. on-disk bytes).
 #'
-#' `schema_version` compatibility is enforced by the framework's
-#' `HistoryController`, not by this class -- it calls `check_schema_version()`
-#' on every record it reads from a store and every record it is about to
-#' write, so a custom store doesn't need to check it itself.
+#' `schema_version` compatibility is enforced by the framework's history
+#' owner (`hist_v2_attach_owner()` in `chat_history_v2.R`), not by this
+#' class -- its read gate, which lazily imports a v1-shaped record through
+#' the v1 importer (`chat_history_v1_import.R`), calls
+#' `check_schema_version()` on every record it reads from a store and every
+#' record it is about to write, so a custom store doesn't need to check it
+#' itself. Records come in
+#' two shapes: `get()` may return either a v1-shaped plain list (written by
+#' shinychat 0.5.0; the framework upgrades it on read) or a detached schema-2
+#' plain list, while `put()` only ever receives detached schema-2 plain lists
+#' -- a store never needs to convert between the two schemas.
 #' @export
 ConversationStore <- R6::R6Class(
   "ConversationStore",
@@ -67,8 +78,9 @@ ConversationStore <- R6::R6Class(
     #'   `partition`. A rename is just mutating `record$title` and calling
     #'   `put()` again.
     #' @param partition A `conversation_partition()`.
-    #' @param record A conversation record, in the same shape returned by
-    #'   `get()`.
+    #' @param record A detached schema-2 conversation record (a plain list).
+    #'   `put()` never receives v1-shaped records, although `get()` may return
+    #'   them.
     #' @returns `NULL`, invisibly.
     put = function(partition, record) {
       rlang::abort("ConversationStore$put() must be implemented by subclass")
@@ -102,7 +114,7 @@ ConversationStore <- R6::R6Class(
     #' @param partition A `conversation_partition()`.
     #' @returns The total size in bytes, as a double.
     total_size = function(partition) {
-      sum(vapply(self$list(partition), function(m) m$size_bytes, double(1L)))
+      sum(map_dbl(self$list(partition), function(m) m$size_bytes))
     }
   )
 )
@@ -134,7 +146,7 @@ InMemoryConversationStore <- R6::R6Class(
       metas <- lapply(partition_data, function(r) {
         record_meta(r, size_bytes = record_json_size(r))
       })
-      timestamps <- vapply(metas, function(m) m$created_at, character(1))
+      timestamps <- map_chr(metas, function(m) m$created_at)
       metas <- metas[order(timestamps, decreasing = TRUE)]
       private$meta_cache[[key]] <- metas
       metas
@@ -144,9 +156,27 @@ InMemoryConversationStore <- R6::R6Class(
       private$data[[key]][[id]]
     },
     put = function(partition, record) {
-      check_schema_version(record$schema_version)
+      schema_version <- check_schema_version(record$schema_version)
 
       key <- partition_key(partition)
+      # Check the stored schema version before any data or metadata-cache
+      # mutation -- a rejection here must leave the store untouched. The one
+      # allowed mismatch is the lazy-conversion upgrade: a v2 record may
+      # overwrite the v1 record it was upgraded from on read. Every other
+      # mismatch -- in practice v1 over v2 -- stays refused. Mirrors
+      # FileConversationStore.put().
+      existing <- private$data[[key]][[record$id]]
+      if (!is.null(existing)) {
+        existing_version <- check_schema_version(existing$schema_version)
+        if (existing_version == 1L && schema_version == 2L) {
+          # The lazy-conversion upgrade.
+        } else if (existing_version != schema_version) {
+          rlang::abort(
+            "Cannot overwrite a conversation with a different schema version."
+          )
+        }
+      }
+
       if (is.null(private$data[[key]])) {
         private$data[[key]] <- list()
       }
@@ -162,7 +192,7 @@ InMemoryConversationStore <- R6::R6Class(
           list(record_meta(record, size_bytes = record_json_size(record))),
           cache
         )
-        timestamps <- vapply(cache, function(m) m$created_at, character(1))
+        timestamps <- map_chr(cache, function(m) m$created_at)
         cache <- cache[order(timestamps, decreasing = TRUE)]
         private$meta_cache[[key]] <- cache
       }
@@ -185,13 +215,13 @@ record_json_size <- function(record) {
   as.double(nchar(jsonlite::serializeJSON(record), type = "bytes"))
 }
 
-history_json <- function(value) {
+history_json <- function(value, force = TRUE) {
   as.character(jsonlite::toJSON(
     value,
     auto_unbox = TRUE,
     null = "null",
     digits = 17,
-    force = TRUE
+    force = force
   ))
 }
 
@@ -200,12 +230,10 @@ history_json_digest <- function(value) {
 }
 
 history_warn_malformed_jsonl <- function(path, line_number, reason) {
-  rlang::warn(paste0(
-    "Skipping malformed JSONL line ",
+  rlang::warn(sprintf(
+    "Skipping malformed JSONL line %s:%d: %s",
     path,
-    ":",
     line_number,
-    ": ",
     reason
   ))
 }
@@ -263,7 +291,7 @@ sanitize_scope <- function(scope) {
 
 safe_conv_path <- function(scope_dir, conv_id) {
   if (!grepl(CONV_ID_RE, conv_id)) {
-    rlang::abort(paste0("Invalid conversation ID: ", conv_id))
+    rlang::abort(sprintf("Invalid conversation ID: %s", conv_id))
   }
   file.path(scope_dir, conv_id)
 }
@@ -461,10 +489,9 @@ FileConversationStore <- R6::R6Class(
             {
               raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
               check_schema_version(raw$schema_version)
-              size_bytes <- sum(vapply(
+              size_bytes <- sum(map_dbl(
                 list.files(d, full.names = TRUE),
-                function(f) as.double(file.size(f)),
-                double(1)
+                function(f) as.double(file.size(f))
               ))
               record_meta(raw, size_bytes = size_bytes)
             },
@@ -473,10 +500,9 @@ FileConversationStore <- R6::R6Class(
             # one incompatible conversation (e.g. written by a newer
             # shinychat) shouldn't hide every other conversation in the list.
             error = function(e) {
-              rlang::warn(paste0(
-                "Skipping unreadable conversation ",
+              rlang::warn(sprintf(
+                "Skipping unreadable conversation %s: %s",
                 basename(d),
-                ": ",
                 conditionMessage(e)
               ))
               NULL
@@ -484,7 +510,7 @@ FileConversationStore <- R6::R6Class(
           )
         })
       )
-      timestamps <- vapply(metas, function(m) m$created_at, character(1))
+      timestamps <- map_chr(metas, function(m) m$created_at)
       metas <- metas[order(timestamps, decreasing = TRUE)]
       private$meta_cache[[key]] <- metas
       metas
@@ -500,10 +526,17 @@ FileConversationStore <- R6::R6Class(
       cdir <- safe_conv_path(private$partition_dir(partition), id)
       record_file <- file.path(cdir, "record.json")
       if (!file.exists(record_file)) {
+        # The record is gone from disk -- e.g. deleted by another process
+        # since list() warmed the cache. Drop the cached metas so the next
+        # list() reflects the delete instead of still showing it.
+        private$meta_cache[[partition_key(partition)]] <- NULL
         return(NULL)
       }
       raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
       schema_version <- check_schema_version(raw$schema_version)
+      if (schema_version == 2L) {
+        return(raw)
+      }
 
       turns_map <- list()
       turns_file <- file.path(cdir, "turns.jsonl")
@@ -590,13 +623,21 @@ FileConversationStore <- R6::R6Class(
         turns <- lapply(turn_ids_present, function(tid) {
           turns_map[[as.character(tid)]]
         })
-        nodes[[nid]] <- list(
+        node_list <- list(
           parent = node_data$parent,
           children = node_data$children,
           turns = turns,
           ui = ui_map[[nid]],
           selected_child = node_data$selected_child
         )
+        # A turn_ids entry with no decodable line means the recorded turns
+        # are incomplete: mark the node so the v1 importer can refuse to
+        # build a silently-empty model context from it. Otherwise the
+        # field is omitted entirely (assigning NULL would keep the name).
+        if (length(turn_ids_present) < length(node_data$turn_ids)) {
+          node_list$turns_missing <- TRUE
+        }
+        nodes[[nid]] <- node_list
       }
 
       list(
@@ -622,19 +663,75 @@ FileConversationStore <- R6::R6Class(
     #'   `get()`.
     #' @returns `NULL`, invisibly.
     put = function(partition, record) {
-      check_schema_version(record$schema_version)
+      schema_version <- check_schema_version(record$schema_version)
 
       key <- partition_key(partition)
       cdir <- safe_conv_path(private$partition_dir(partition), record$id)
       record_file <- file.path(cdir, "record.json")
       # Check the on-disk schema version before creating any directory or
       # touching any file -- a rejection here must leave the filesystem
-      # untouched.
+      # untouched. The one allowed mismatch is the lazy-conversion upgrade:
+      # a v2 record may overwrite the v1 record it was upgraded from on
+      # read. Every other mismatch -- in practice v1 over v2 -- stays
+      # refused.
+      overwriting_v1 <- FALSE
       if (file.exists(record_file) && !dir.exists(record_file)) {
         existing_raw <- jsonlite::fromJSON(record_file, simplifyVector = FALSE)
-        check_schema_version(existing_raw$schema_version)
+        existing_version <- check_schema_version(existing_raw$schema_version)
+        if (existing_version == 1L && schema_version == 2L) {
+          overwriting_v1 <- TRUE
+        } else if (existing_version != schema_version) {
+          rlang::abort(
+            "Cannot overwrite a conversation with a different schema version."
+          )
+        }
       }
       dir.create(cdir, recursive = TRUE, showWarnings = FALSE)
+
+      if (schema_version == 2L) {
+        # V2 is a self-contained snapshot; never pass it through v1 journals.
+        json <- history_json(record, force = FALSE)
+        tmp <- tempfile(tmpdir = cdir, fileext = ".json.tmp")
+        on.exit(unlink(tmp), add = TRUE)
+        history_write_temp_record(json, tmp)
+        if (!suppressWarnings(file.rename(tmp, record_file))) {
+          rlang::abort(sprintf("Failed to write conversation: %s", cdir))
+        }
+        if (overwriting_v1) {
+          # record.json is already published as v2, so the v1 append-only
+          # side files are dead (get() reads only record.json). Remove them
+          # strictly after the atomic replace -- a failed write above left
+          # every v1 file untouched. A failed removal is a warning, never
+          # an error: v2 is live regardless of leftover side files.
+          for (name in c("turns.jsonl", "ui.jsonl")) {
+            old_file <- file.path(cdir, name)
+            if (!file.exists(old_file)) {
+              next
+            }
+            reason <- NULL
+            removed <- withCallingHandlers(
+              file.remove(old_file),
+              warning = function(w) {
+                reason <<- trimws(conditionMessage(w))
+                invokeRestart("muffleWarning")
+              }
+            )
+            if (!isTRUE(removed)) {
+              rlang::warn(sprintf(
+                "Conversation %s was upgraded to schema 2, but the old file %s could not be removed: %s",
+                record$id,
+                name,
+                reason %||% "unknown error"
+              ))
+            }
+          }
+          # The v1 write state (turn seq map and ui digests) is dead too:
+          # no future put() of this conversation can use it.
+          private$write_state[[private$ws_key(partition, record$id)]] <- NULL
+        }
+        private$meta_cache[[key]] <- NULL
+        return(invisible(NULL))
+      }
 
       ws_key <- private$ws_key(partition, record$id)
       had_write_state <- !is.null(private$write_state[[ws_key]])
@@ -742,21 +839,20 @@ FileConversationStore <- R6::R6Class(
       history_append_jsonl(ui_file, new_ui_lines)
       ok <- file_move(tmp, record_file)
       if (!isTRUE(ok)) {
-        rlang::abort(paste0("Failed to write conversation: ", cdir))
+        rlang::abort(sprintf("Failed to write conversation: %s", cdir))
       }
       committed <- TRUE
       private$write_state[[ws_key]] <- staged_ws
 
       cache <- private$meta_cache[[key]]
       if (!is.null(cache)) {
-        size_bytes <- sum(vapply(
+        size_bytes <- sum(map_dbl(
           list.files(cdir, full.names = TRUE),
-          function(f) as.double(file.size(f)),
-          double(1)
+          function(f) as.double(file.size(f))
         ))
         cache <- Filter(function(m) m$id != record$id, cache)
         cache <- c(list(record_meta(record, size_bytes = size_bytes)), cache)
-        timestamps <- vapply(cache, function(m) m$created_at, character(1))
+        timestamps <- map_chr(cache, function(m) m$created_at)
         cache <- cache[order(timestamps, decreasing = TRUE)]
         private$meta_cache[[key]] <- cache
       }

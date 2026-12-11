@@ -1,4 +1,4 @@
-"""The transition protocol must preserve a draft when resubmission is refused."""
+"""History-owned transitions must preserve a draft when resubmission is refused."""
 
 from __future__ import annotations
 

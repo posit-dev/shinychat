@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import shinychat._history as history_module
 import shinychat._history_plan as history_plan_module
-from _history_test_helpers import replay_exchange_record
+from _history_test_helpers import append_reply, replay_exchange_record
 from _session_api_contract import FakeSessionReactiveApi
 from shiny import reactive
 from shiny._utils import AsyncCallbacks, wrap_async
@@ -913,7 +913,6 @@ async def test_history_enabled_startup_advertises_completion_v2() -> None:
             "enabled": True,
             "conversations": [],
             "active_id": None,
-            "transition_protocol": "completion-v2",
         }
     ]
     assert chat.history._started is True
@@ -1170,7 +1169,7 @@ async def test_v2_initial_restore_preflight_failure_recovers(
     ]
     assert len(updates) == 1
     assert updates[0]["active_id"] is None
-    assert updates[0]["transition_protocol"] == "completion-v2"
+    assert "transition_protocol" not in updates[0]
     assert chat.history._initial_history_initialized
     notifier.assert_awaited_once_with(
         recovery_incomplete=False,
@@ -1181,6 +1180,268 @@ async def test_v2_initial_restore_preflight_failure_recovers(
             ChatMessage(content="fresh after preflight failure", role="user")
         )
     assert recorder.record is not None
+
+
+async def _build_initial_history_chat(
+    chat_id: str,
+    store: InMemoryConversationStore,
+    *,
+    restore_mode: str,
+    hook: Callable[[bool], Awaitable[None]],
+    current_id: str | None = None,
+) -> tuple[Chat, _LiveSession, Callable[[], Awaitable[None]]]:
+    """A chat whose captured init effect is ready to run with `hook` wired."""
+    session = _LiveSession()
+    if restore_mode == "browser":
+        history_ids = HistoryInputIds.for_chat(ResolvedId(chat_id))
+        session.input[history_ids.browser_token] = reactive.Value("token")
+        session.input[history_ids.current_id] = reactive.Value(current_id)
+    handlers: dict[str, Callable[[], Awaitable[None]]] = {}
+    with (
+        patch.object(reactive, "effect", _capture_history_effects(handlers)),
+        session_context(cast(Any, session)),
+    ):
+        chat = Chat(
+            chat_id,
+            client=cast(Any, _MockClient()),
+            history=HistoryOptions(
+                store=store,
+                scope="test",
+                restore_mode=restore_mode,  # type: ignore[arg-type]
+            ),
+        )
+    controller = chat.history._controller
+    assert controller is not None
+    controller.on_settled = hook
+    return chat, session, handlers["_init_history"]
+
+
+def _settled_hook_warnings(
+    caught: "list[warnings.WarningMessage]",
+) -> list[str]:
+    return [
+        str(w.message)
+        for w in caught
+        if "Could not run the history settled hook" in str(w.message)
+    ]
+
+
+@pytest.mark.anyio
+async def test_initial_fresh_settled_hook_failure_warns_and_admits() -> None:
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        "initial_fresh_hook_failure",
+        InMemoryConversationStore(),
+        restore_mode="none",
+        hook=hook,
+    )
+
+    with (
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        # The hook failure must not escape the init effect.
+        await init()
+
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert "greeting failed" in _settled_hook_warnings(caught)[0]
+    assert chat.history._initial_history_initialized
+    updates = _history_updates(session)
+    assert len(updates) == 1
+    assert updates[0]["active_id"] is None
+
+
+@pytest.mark.anyio
+async def test_initial_restore_settled_hook_failure_warns_and_admits() -> None:
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(
+            chat_id="initial_restore_hook_failure", scope="test"
+        ),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        "initial_restore_hook_failure",
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+
+    with (
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    assert calls == [True]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert chat.history._initial_history_initialized
+    controller = chat.history._controller
+    assert controller is not None
+    assert controller._active_id_now() == "c_target"
+
+
+@pytest.mark.anyio
+async def test_initial_failed_restore_settles_once_and_warns_once() -> None:
+    chat_id = "initial_failed_restore_hook_failure"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    with (
+        patch.object(history_plan_module, "preflight_state", fail_preflight),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    # Settled exactly once (not again from finish_initial), one hook warning
+    # next to the restore-failure warning, and the cleanup's own update is
+    # the only history_update.
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert any("Chat history restore failed" in str(w.message) for w in caught)
+    assert chat.history._initial_history_initialized
+    assert len(_history_updates(session)) == 1
+
+
+@pytest.mark.anyio
+async def test_initial_failed_restore_hook_failure_does_not_admit() -> None:
+    chat_id = "initial_failed_restore_unpublished"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+    calls: list[bool] = []
+
+    async def hook(restored: bool) -> None:
+        calls.append(restored)
+        raise RuntimeError("greeting failed")
+
+    chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser",
+        hook=hook,
+        current_id="c_target",
+    )
+    controller = chat.history._controller
+    assert controller is not None
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    async def fail_history_update() -> None:
+        raise RuntimeError("history update failed")
+
+    controller.send_history_update = fail_history_update  # type: ignore[method-assign]
+
+    with (
+        patch.object(history_plan_module, "preflight_state", fail_preflight),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("always")
+        await init()
+
+    # A hook warning must not turn into unconditional admission after a
+    # failed restore whose authoritative update never went out.
+    assert calls == [False]
+    assert len(_settled_hook_warnings(caught)) == 1
+    assert not chat.history._initial_history_initialized
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed_restore", [False, True])
+async def test_initial_settled_hook_cancellation_propagates(
+    failed_restore: bool,
+) -> None:
+    chat_id = f"initial_hook_cancel_{failed_restore}"
+    store = InMemoryConversationStore()
+    await store.put(
+        ConversationPartition(chat_id=chat_id, scope="test"),
+        new_conversation_record_v2(
+            title="target", id="c_target", client_info={}
+        ),
+    )
+
+    async def hook(restored: bool) -> None:
+        raise asyncio.CancelledError()
+
+    _chat, session, init = await _build_initial_history_chat(
+        chat_id,
+        store,
+        restore_mode="browser" if failed_restore else "none",
+        hook=hook,
+        current_id="c_target" if failed_restore else None,
+    )
+
+    def fail_preflight(*_args: Any, **_kwargs: Any) -> Any:
+        raise ValueError("initial preflight failed")
+
+    with (
+        patch.object(
+            history_plan_module,
+            "preflight_state",
+            fail_preflight
+            if failed_restore
+            else history_plan_module.preflight_state,
+        ),
+        patch("shiny.ui.notification_show", MagicMock()),
+        session_context(cast(Any, session)),
+        reactive.isolate(),
+        warnings.catch_warnings(),
+    ):
+        warnings.simplefilter("ignore")
+        with pytest.raises(asyncio.CancelledError):
+            await init()
 
 
 @pytest.mark.anyio
@@ -1852,7 +2113,7 @@ async def test_v2_initial_restore_preflight_cancellation_recovers_once() -> (
     updates = _history_updates(session)
     assert len(updates) == 1
     assert updates[0]["active_id"] is None
-    assert updates[0]["transition_protocol"] == "completion-v2"
+    assert "transition_protocol" not in updates[0]
     assert chat.history._initial_history_initialized
     # Cancellation keeps the generic message: no detail to attribute.
     notifier.assert_awaited_once_with(recovery_incomplete=False, detail=None)
@@ -2650,9 +2911,7 @@ async def test_v2_client_new_chat_closes_record_and_renews_greeting(
                 ChatMessage(content="first question", role="user"),
                 dispatch_user_submit=False,
             )
-            await chat.append_message(
-                ChatMessage(content="first answer", role="assistant")
-            )
+            await append_reply(chat, "first answer")
             assert recorder.record is not None
             closed_id = recorder.record.id
 
@@ -2699,9 +2958,7 @@ async def test_v2_client_new_chat_closes_record_and_renews_greeting(
                 ChatMessage(content="second question", role="user"),
                 dispatch_user_submit=False,
             )
-            await chat.append_message(
-                ChatMessage(content="second answer", role="assistant")
-            )
+            await append_reply(chat, "second answer")
             fresh = recorder.record
             assert fresh is not None
             assert fresh.id != closed_id
@@ -3437,7 +3694,7 @@ async def test_v2_clear_retains_input_admitted_after_clear_dispatch(
         ChatMessage(content="old input", role="user"),
         dispatch_user_submit=False,
     )
-    await chat.append_message("old response")
+    await append_reply(chat, "old response")
     await reactive.flush()
     await reactive.flush()
     assert recorder.record is not None
@@ -3466,7 +3723,7 @@ async def test_v2_clear_retains_input_admitted_after_clear_dispatch(
             )
             assert chat._transcript.read()[-1].message.content == "tail input"
             await _finish_held_clear_task(clear_task, release_clear)
-            await chat.append_message("tail response")
+            await append_reply(chat, "tail response")
             await reactive.flush()
             await reactive.flush()
 
@@ -3533,7 +3790,7 @@ async def test_v2_public_clear_messages_rejects_without_mutation(
             ChatMessage(content="first question", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("first answer")
+        await append_reply(chat, "first answer")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3602,7 +3859,7 @@ async def test_v2_public_clear_rejection_preserves_exchange_indices(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
 
@@ -3616,7 +3873,7 @@ async def test_v2_public_clear_rejection_preserves_exchange_indices(
             ChatMessage(content="Q2", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A2")
+        await append_reply(chat, "A2")
         await reactive.flush()
         await reactive.flush()
 
@@ -3725,7 +3982,7 @@ async def test_v2_switch_replay_clears_and_repopulates_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3763,6 +4020,52 @@ async def test_v2_switch_replay_clears_and_repopulates_screen(
 
 
 @pytest.mark.anyio
+async def test_v2_delete_active_conversation_reinitializes_greeting(
+    tmp_path: Any,
+) -> None:
+    # Deleting the active conversation is a fresh chat: the greeting wiring
+    # resolves again, as it does for New chat. Deleting an inactive
+    # conversation leaves the active chat (and its greeting) alone.
+    chat, _session, _client, store = await _make_initialized_live_v2_chat(
+        tmp_path, "delete_active_greeting"
+    )
+    try:
+        controller = chat.history._controller
+        assert controller is not None
+        recorder = controller._exchange_recorder
+        assert recorder is not None
+        partition = ConversationPartition(chat_id=chat.id, scope="test")
+        chat.history.setup_greeting("## Hi")
+        assert chat.get_greeting() is None
+
+        await chat._record_accepted_user_input_with_capture(
+            ChatMessage(content="Q1", role="user"),
+            dispatch_user_submit=False,
+        )
+        await append_reply(chat, "A1")
+        await reactive.flush()
+        await reactive.flush()
+        assert recorder.record is not None
+        active_id = recorder.record.id
+
+        other = new_conversation_record(title="other")
+        await store.put(partition, other)
+        await controller.delete(other.id)
+
+        assert chat.get_greeting() is None
+        assert recorder.record is not None
+        assert controller._active_id_now() == active_id
+
+        await controller.delete(active_id)
+
+        assert recorder.record is None
+        assert controller._active_id_now() is None
+        assert chat.get_greeting() == "## Hi"
+    finally:
+        chat.destroy()
+
+
+@pytest.mark.anyio
 async def test_v2_delete_active_conversation_clears_screen(
     tmp_path: Any,
 ) -> None:
@@ -3782,7 +4085,7 @@ async def test_v2_delete_active_conversation_clears_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -3822,7 +4125,7 @@ async def test_v2_failed_restore_cleanup_clears_screen(
             ChatMessage(content="Q1", role="user"),
             dispatch_user_submit=False,
         )
-        await chat.append_message("A1")
+        await append_reply(chat, "A1")
         await reactive.flush()
         await reactive.flush()
         assert recorder.record is not None
@@ -4009,7 +4312,7 @@ async def test_capture_failure_reports_unsent_input_and_new_chat_recovers(
         assert "rejected" not in str(recorder.record.model_dump(mode="json"))
         recovered_id = chat._transcript.open_exchange_id
         assert recovered_id is not None and recovered_id != prior_open_id
-        await chat.append_message("fresh response")
+        await append_reply(chat, "fresh response")
         saved = await store.get(partition, recorder.record.id)
         assert isinstance(saved, ConversationRecordV2)
         assert saved.nodes[recovered_id].input is not None
@@ -4263,7 +4566,7 @@ async def test_postcommit_input_failure_keeps_shared_owner_without_dispatch(
             )
             == 1
         )
-        await chat.append_message("independent app output")
+        await append_reply(chat, "independent app output")
         assert chat._transcript.read()[-1].exchange_id == exchange_id
         saved = await store.get(
             ConversationPartition(chat_id=chat.id, scope="test"),
@@ -4277,6 +4580,195 @@ async def test_postcommit_input_failure_keeps_shared_owner_without_dispatch(
             .model_dump(mode="json")["segments"][0]["content"]
             == "independent app output"
         )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("entry_point", ["normal", "slash"])
+@pytest.mark.parametrize("on_error", ["unhandled", "sanitize", "actual"])
+@pytest.mark.parametrize(
+    "failure", ["destructive_block", "capture_runtime_error", "put_failure"]
+)
+async def test_input_failure_completes_receipt_before_applying_error_policy(
+    tmp_path: Any, request: Any, entry_point: str, on_error: str, failure: str
+) -> None:
+    from shiny.types import NotifyException
+
+    chat, session, _, store = await _make_initialized_live_v2_chat(
+        tmp_path, "receipt_before_policy"
+    )
+    request.addfinalizer(chat.destroy)
+    next(
+        effect
+        for effect in chat._effects
+        if effect._fn.__name__ == "handle_user_input"
+    ).destroy()
+    dispatched: list[str] = []
+
+    @chat.on_user_submit
+    async def submitted(text: str) -> None:
+        dispatched.append(text)
+
+    @chat.slash_command("send", "Send")
+    async def slash(text: str) -> None:
+        dispatched.append(text)
+
+    chat.on_error = cast(Any, on_error)
+    error = RuntimeError(f"injected {failure} failure")
+    precommit = failure != "put_failure"
+    events: list[tuple[str, Any]] = []
+    real_send_action = chat._send_action
+    real_raise_exception = chat._raise_exception
+
+    async def spy_send_action(action: Any) -> None:
+        events.append(("action", action["type"]))
+        await real_send_action(action)
+
+    async def spy_raise_exception(e: BaseException) -> None:
+        try:
+            await real_raise_exception(e)
+        except BaseException as raised:
+            events.append(("raised", raised))
+            raise
+
+    original_put = store.put
+    original_callback = chat._transcript._on_accepted_input
+    with session_context(cast(Any, session)), reactive.isolate():
+        await reactive.flush()
+        transcript_before = _transcript_snapshot(chat)
+        if failure == "destructive_block":
+            chat._destructive_history_blocks_input = True
+        elif failure == "capture_runtime_error":
+            chat._transcript._on_accepted_input = AsyncMock(side_effect=error)
+        else:
+            store.put = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+        payload: dict[str, Any] = (
+            {"text": "held", "attachments": [], "seq": 1}
+            if entry_point == "normal"
+            else {"command": "send", "userText": "held", "echo": True}
+        )
+        payload["client_message_id"] = "held-client"
+        input_id = (
+            chat.user_input_id
+            if entry_point == "normal"
+            else chat._slash_command_id
+        )
+        try:
+            with (
+                patch.object(chat, "_send_action", spy_send_action),
+                patch.object(chat, "_raise_exception", spy_raise_exception),
+                patch("shiny.ui.notification_show", MagicMock()),
+            ):
+                cast(Any, session.input[input_id])._set(payload)
+                await asyncio.wait_for(reactive.flush(), timeout=2)
+        finally:
+            store.put = original_put  # type: ignore[method-assign]
+            chat._transcript._on_accepted_input = original_callback
+
+        receipts = [
+            kind
+            for tag, kind in events
+            if tag == "action" and kind in ("input_received", "input_rejected")
+        ]
+        # Exactly one terminal receipt, and it matches the admission outcome.
+        assert receipts == ["input_rejected" if precommit else "input_received"]
+        sent = [
+            m["action"]
+            for m in session.messages
+            if m["action"]["type"] in ("input_received", "input_rejected")
+        ]
+        assert [a["id"] for a in sent] == ["held-client"]
+        # The configured policy still applies, after the receipt.
+        raised = [value for tag, value in events if tag == "raised"]
+        assert len(raised) == 1
+        receipt_index = next(
+            i
+            for i, (tag, kind) in enumerate(events)
+            if tag == "action" and kind in ("input_received", "input_rejected")
+        )
+        raised_index = next(
+            i for i, (tag, _) in enumerate(events) if tag == "raised"
+        )
+        assert receipt_index < raised_index
+        if on_error == "unhandled":
+            assert raised[0] is error or str(raised[0]).startswith(
+                "Cannot accept user input"
+            )
+            assert not isinstance(raised[0], NotifyException)
+        else:
+            assert isinstance(raised[0], NotifyException)
+            assert raised[0].sanitize == (on_error == "sanitize")
+            assert isinstance(raised[0].__cause__, RuntimeError)
+        assert dispatched == []
+        if precommit:
+            # Nothing was committed, so the draft stays with the browser.
+            assert _transcript_snapshot(chat) == transcript_before
+            assert "held" not in str(chat.user_input())
+        else:
+            assert chat._transcript.read()[-1].message.content == (
+                "held" if entry_point == "normal" else "/send held"
+            )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("on_error", ["unhandled", "sanitize"])
+async def test_slash_handler_failure_after_receipt_sends_no_second_receipt(
+    tmp_path: Any, request: Any, on_error: str
+) -> None:
+    chat, session, _, _ = await _make_initialized_live_v2_chat(
+        tmp_path, "slash_handler_failure_receipt"
+    )
+    request.addfinalizer(chat.destroy)
+    chat.on_error = cast(Any, on_error)
+
+    @chat.slash_command("send", "Send")
+    async def slash(text: str) -> None:
+        raise RuntimeError("handler failed")
+
+    with session_context(cast(Any, session)), reactive.isolate():
+        cast(Any, session.input[chat._slash_command_id])._set(
+            {
+                "command": "send",
+                "userText": "held",
+                "echo": True,
+                "client_message_id": "held-client",
+            }
+        )
+        await reactive.flush()
+    actions = [m["action"] for m in session.messages]
+    assert [
+        a for a in actions if a["type"] in ("input_received", "input_rejected")
+    ] == [{"type": "input_received", "id": "held-client"}]
+
+
+@pytest.mark.anyio
+async def test_generic_rejection_delivery_failure_keeps_original_error(
+    tmp_path: Any, request: Any
+) -> None:
+    chat, session, _, _ = await _make_initialized_live_v2_chat(
+        tmp_path, "generic_rejection_delivery"
+    )
+    request.addfinalizer(chat.destroy)
+    chat.on_error = "unhandled"
+    original = RuntimeError("original failure")
+    raised: list[BaseException] = []
+    real_raise_exception = chat._raise_exception
+
+    async def failing_send_action(action: Any) -> None:
+        raise ConnectionError("transport closed")
+
+    async def spy_raise_exception(e: BaseException) -> None:
+        raised.append(e)
+        await real_raise_exception(e)
+
+    with (
+        session_context(cast(Any, session)),
+        patch.object(chat, "_send_action", failing_send_action),
+        patch.object(chat, "_raise_exception", spy_raise_exception),
+        pytest.warns(UserWarning, match="Could not reject"),
+        pytest.raises(RuntimeError, match="original failure"),
+    ):
+        await chat._handle_input_exception(original, "held-client")
+    assert raised == [original]
 
 
 @pytest.mark.anyio
@@ -4400,12 +4892,16 @@ async def test_app_output_during_failed_input_put_targets_shared_committed_excha
                 saved.nodes[exchange_id].input
                 == chat._transcript.read()[0].message
             )
-            assert (
-                saved.nodes[exchange_id]
-                .messages[-1]
-                .model_dump(mode="json")["segments"][0]["content"]
-                == "concurrent app output"
-            )
+            # The output is pre-reply UI: the shared exchange retains it in
+            # commit order and stays pending, so nothing about it is saved.
+            live_node = recorder.record.nodes[exchange_id]
+            assert live_node.status == "pending"
+            assert [
+                message.as_stored_message().content
+                for message in live_node.messages
+            ] == ["concurrent app output"]
+            assert saved.nodes[exchange_id].status == "pending"
+            assert saved.nodes[exchange_id].messages == []
         finally:
             release.set()
             await asyncio.gather(
@@ -4685,9 +5181,9 @@ async def test_browser_attachment_input_discards_unknown_fields_through_history(
         assert record is not None
         first = record.active_leaf
         assert first is not None
-        # Complete the exchange through the normal app-output path, making
-        # it a coherent checkpoint that a fresh controller can replay.
-        await chat.append_message("attachment received")
+        # Complete the exchange through a streamed reply, making it a
+        # coherent checkpoint that a fresh controller can replay.
+        await append_reply(chat, "attachment received")
         await reactive.flush()
 
     record = recorder.record

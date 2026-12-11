@@ -66,9 +66,15 @@ _REQUIRED_EXPECT = ("turns", "display", "response_count")
 
 
 def test_matrix_covers_the_421_scenario() -> None:
-    """The matrix holds exactly the #421 case, fully described."""
+    """The matrix holds exactly the named rewrite cases, fully described.
+
+    Besides the #421 compaction case, a below-admission shrink (the
+    response's turns are fewer than the context admitted for the exchange)
+    is captured as a complete snapshot rather than refused.
+    """
     assert {case["name"] for case in MATRIX} == {
-        "set_turns_compaction_survives_switch_round_trip"
+        "set_turns_compaction_survives_switch_round_trip",
+        "below_admission_shrink_survives_switch_round_trip",
     }
     for case in MATRIX:
         assert case["steps"], f"{case['name']}: scenario has no steps"

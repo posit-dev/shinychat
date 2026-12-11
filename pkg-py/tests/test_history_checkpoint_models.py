@@ -450,7 +450,7 @@ async def test_live_partial_response_then_new_input_preserves_untrusted_legacy_s
     )
 
     # The older response may finish after another input was accepted. Its
-    # actual checkpoint is saved without settling the newer pending leaf.
+    # display and outcome are saved, but its existing state is immutable.
     terminal_model: list[TurnDict] = [
         {"role": "user", "content": "question"},
         {"role": "assistant", "content": "finished old"},
@@ -466,7 +466,11 @@ async def test_live_partial_response_then_new_input_preserves_untrusted_legacy_s
     assert TURNS_STATE_KEY not in terminal.nodes[new_id].state
     assert terminal.nodes[old_id].status == "ok"
     assert terminal.nodes[old_id].checkpoint_state == "invalid"
-    assert terminal.nodes[old_id].state[TURNS_STATE_KEY].data == terminal_model
+    assert terminal.nodes[old_id].state == renamed.nodes[old_id].state
+    assert (
+        terminal.nodes[old_id].messages[-1].as_stored_message().content
+        == "partial oldfinished old"
+    )
 
 
 @pytest.mark.anyio
@@ -536,8 +540,22 @@ async def _complete_append(
     )
 
 
+async def _complete_reply(
+    writer: Any, transcript: Any, exchange_id: str, text: str
+) -> None:
+    """Finish the pending exchange with a streamed reply, its only settler."""
+    from _history_test_helpers import complete_reply
+
+    await complete_reply(
+        transcript,
+        writer._exchange_recorder,
+        exchange_id,
+        _stored_message("assistant", text),
+    )
+
+
 @pytest.mark.anyio
-async def test_complete_assistant_append_restores_full_model_and_settles(
+async def test_streamed_reply_restores_full_model_and_settles(
     backend: _Backend,
 ) -> None:
     from test_history_stream_persistence import _open_input
@@ -549,7 +567,7 @@ async def test_complete_assistant_append_restores_full_model_and_settles(
         {"role": "assistant", "content": "complete"},
     ]
     writer.adapter.set_turns_json(expected)
-    await _complete_append(writer, transcript, exchange_id, "complete")
+    await _complete_reply(writer, transcript, exchange_id, "complete")
     recorder = writer._exchange_recorder
     assert await recorder.response_settled()
     record = _live(recorder)
@@ -584,7 +602,7 @@ async def test_independent_response_preserves_previous_checkpoint_and_isolates_r
         {"role": "assistant", "content": "first"},
     ]
     writer.adapter.set_turns_json(first_model)
-    await _complete_append(writer, transcript, exchange_id, "first")
+    await _complete_reply(writer, transcript, exchange_id, "first")
     recorder = writer._exchange_recorder
     record = _live(recorder)
     first = record.nodes[exchange_id].model_dump(
@@ -647,7 +665,7 @@ async def test_independent_response_preserves_previous_checkpoint_and_isolates_r
     ("failure", "error"),
     [("capture", _ModelCaptureError), ("store", ValueError)],
 )
-async def test_complete_append_failure_keeps_live_display_and_safe_saved_checkpoint(
+async def test_streamed_reply_failure_keeps_live_display_and_safe_saved_checkpoint(
     backend: _Backend,
     failure: str,
     error: type[Exception],
@@ -674,7 +692,7 @@ async def test_complete_append_failure_keeps_live_display_and_safe_saved_checkpo
     else:
         backend.control.failures.append(ValueError("store failed"))
     with pytest.raises(error, match=f"{failure} failed"):
-        await _complete_append(writer, transcript, exchange_id, "live")
+        await _complete_reply(writer, transcript, exchange_id, "live")
     assert [
         m.as_stored_message().content
         for m in record.nodes[exchange_id].messages
@@ -702,26 +720,86 @@ async def test_complete_append_failure_keeps_live_display_and_safe_saved_checkpo
         assert entry.data == [{"role": "assistant", "content": "live"}]
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("role", ["user", "system"])
-async def test_non_assistant_output_does_not_open_independent_response_child(
+async def _settled_exchange(
     backend: _Backend,
-    role: str,
-) -> None:
-    from shinychat._chat_transcript import TranscriptEntry
+) -> tuple[Any, Any, Any, Any, str]:
+    """A writer with one settled exchange: writer, transcript, recorder, record, id."""
     from test_history_stream_persistence import _open_input
 
     writer, _ = _make_controller(store=backend.store)
     transcript, exchange_id = await _open_input(writer)
-    await _complete_append(writer, transcript, exchange_id, "first")
+    await _complete_reply(writer, transcript, exchange_id, "first")
     recorder = writer._exchange_recorder
     record = _live(recorder)
+    assert record.nodes[exchange_id].status == "ok"
+    return writer, transcript, recorder, record, exchange_id
+
+
+@pytest.mark.anyio
+async def test_standalone_user_append_after_settled_exchange_opens_inputless_position(
+    backend: _Backend,
+) -> None:
+    from shinychat._chat_transcript import TranscriptEntry
+
+    _, _, recorder, record, exchange_id = await _settled_exchange(backend)
+    settled_before = record.nodes[exchange_id].model_dump_json(
+        exclude={"children", "selected_child"}
+    )
     before = set(record.nodes)
+
     await recorder.message_committed(
         exchange_id,
-        TranscriptEntry(message=_stored_message(role, "display only")),
+        TranscriptEntry(message=_stored_message("user", "display only")),
     )
-    assert set(record.nodes) == before
+
+    # Only chat-input submission creates an input-bearing node; programmatic
+    # user content is generic UI at a new inputless child of the settled
+    # exchange. It owns no model or app capture and finishes with inherited
+    # state.
+    (new_id,) = set(record.nodes) - before
+    new_node = record.nodes[new_id]
+    assert new_node.parent_id == exchange_id
+    assert new_node.input is None
+    assert [m.as_stored_message().content for m in new_node.messages] == [
+        "display only"
+    ]
+    assert new_node.status == "ok"
+    assert new_node.checkpoint_state == "valid"
+    assert new_node.state == {}
+    assert record.active_leaf == new_id
+    assert record.nodes[exchange_id].children == [new_id]
+
+    # The settled exchange is neither reopened nor given the content.
+    settled = record.nodes[exchange_id]
+    assert settled.status == "ok"
+    assert settled.checkpoint_state == "valid"
+    assert [m.as_stored_message().content for m in settled.messages] == [
+        "first"
+    ]
+    assert (
+        settled.model_dump_json(exclude={"children", "selected_child"})
+        == settled_before
+    )
+
+
+@pytest.mark.anyio
+async def test_complete_system_append_is_not_recorded_in_history(
+    backend: _Backend,
+) -> None:
+    from shinychat._chat_transcript import TranscriptEntry
+
+    _, _, recorder, record, exchange_id = await _settled_exchange(backend)
+    before = record.model_dump_json()
+
+    await recorder.message_committed(
+        exchange_id,
+        TranscriptEntry(message=_stored_message("system", "display only")),
+    )
+
+    # message_committed records only user and assistant content, so a
+    # complete system append neither opens a position nor touches the
+    # settled exchange.
+    assert record.model_dump_json() == before
     assert record.active_leaf == exchange_id
     assert record.nodes[exchange_id].status == "ok"
 

@@ -1,0 +1,317 @@
+{
+  "description": "A schema-2 record written by Python's FileConversationStore from a real Chat + chatlas client (mocked transport). Opened by R as display-only interchange. Regenerate with SHINYCHAT_WRITE_INTERCHANGE_FIXTURE=1 make py-check-unit FILTER=interchange, then make r-sync-fixtures. The x_future_* fields stand in for fields a newer writer adds.",
+  "origin": "python",
+  "record": {
+    "schema_version": 2,
+    "id": "c_001a2577772172577e71a2e",
+    "title": "first question",
+    "response_count": 3,
+    "created_at": "2026-12-08T21:02:55Z",
+    "updated_at": "2026-12-08T21:02:55Z",
+    "client_info": {
+      "provider": "OpenAI",
+      "model": "stub"
+    },
+    "nodes": {
+      "n_0000": {
+        "children": [
+          "6ce825"
+        ],
+        "selected_child": "6ce825",
+        "created_at": "2026-12-08T21:02:55Z",
+        "status": "ok",
+        "messages": [],
+        "state": {
+          "shinychat:system_prompt": {
+            "kind": "system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          },
+          "shinychat:turns": {
+            "kind": "chatlas",
+            "version": 1,
+            "mode": "snapshot",
+            "data": []
+          },
+          "shinychat:values": {
+            "kind": "values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "first"
+            }
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "6ce825": {
+        "parent_id": "n_0000",
+        "children": [
+          "65a83a",
+          "9a0311e1d38ed4c77b85994569fe28a8"
+        ],
+        "selected_child": "9a0311e1d38ed4c77b85994569fe28a8",
+        "created_at": "2026-12-08T21:02:55Z",
+        "status": "ok",
+        "input": {
+          "role": "user",
+          "segments": [
+            {
+              "content": "first question",
+              "content_type": "markdown"
+            }
+          ],
+          "attachments": []
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: first question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:system_prompt": {
+            "kind": "system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          },
+          "shinychat:turns": {
+            "kind": "chatlas",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "first question"
+                  }
+                ],
+                "role": "user"
+              },
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "reply: first question"
+                  }
+                ],
+                "role": "assistant",
+                "tokens": null,
+                "finish_reason": "success",
+                "cost": null,
+                "partial_reason": null
+              }
+            ]
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "65a83a": {
+        "parent_id": "6ce825",
+        "children": [],
+        "created_at": "2026-12-08T21:02:55Z",
+        "status": "ok",
+        "input": {
+          "role": "user",
+          "segments": [
+            {
+              "content": "second question",
+              "content_type": "markdown"
+            }
+          ],
+          "attachments": []
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: second question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:values": {
+            "kind": "values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "second"
+            }
+          },
+          "shinychat:system_prompt": {
+            "kind": "system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          },
+          "shinychat:turns": {
+            "kind": "chatlas",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "second question"
+                  }
+                ],
+                "role": "user"
+              },
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "reply: second question"
+                  }
+                ],
+                "role": "assistant",
+                "tokens": null,
+                "finish_reason": "success",
+                "cost": null,
+                "partial_reason": null
+              }
+            ]
+          }
+        },
+        "checkpoint": "valid"
+      },
+      "9a0311e1d38ed4c77b85994569fe28a8": {
+        "parent_id": "6ce825",
+        "children": [],
+        "created_at": "2026-12-08T21:02:55Z",
+        "status": "ok",
+        "input": {
+          "role": "user",
+          "segments": [
+            {
+              "content": "edited question",
+              "content_type": "markdown"
+            }
+          ],
+          "attachments": []
+        },
+        "messages": [
+          {
+            "role": "assistant",
+            "segments": [
+              {
+                "content": "reply: edited question",
+                "content_type": "markdown"
+              }
+            ]
+          }
+        ],
+        "state": {
+          "shinychat:system_prompt": {
+            "kind": "system_prompt",
+            "version": 1,
+            "mode": "snapshot",
+            "data": "Answer briefly."
+          },
+          "shinychat:turns": {
+            "kind": "chatlas",
+            "version": 1,
+            "mode": "delta",
+            "data": [
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "edited question"
+                  }
+                ],
+                "role": "user"
+              },
+              {
+                "contents": [
+                  {
+                    "content_type": "text",
+                    "text": "reply: edited question"
+                  }
+                ],
+                "role": "assistant",
+                "tokens": null,
+                "finish_reason": "success",
+                "cost": null,
+                "partial_reason": null
+              }
+            ],
+            "x_future_entry_field": [
+              1,
+              "two"
+            ]
+          },
+          "shinychat:values": {
+            "kind": "values",
+            "version": 1,
+            "mode": "snapshot",
+            "data": {
+              "tab": "edited"
+            }
+          }
+        },
+        "checkpoint": "valid",
+        "x_future_node_field": {
+          "kept": true
+        }
+      }
+    },
+    "next_node_seq": 4,
+    "active_leaf": "9a0311e1d38ed4c77b85994569fe28a8",
+    "x_future_record_field": "kept"
+  },
+  "expect": {
+    "active_leaf": "9a0311e1d38ed4c77b85994569fe28a8",
+    "sibling_leaf": "65a83a",
+    "display": {
+      "9a0311e1d38ed4c77b85994569fe28a8": [
+        [
+          "user",
+          "first question"
+        ],
+        [
+          "assistant",
+          "reply: first question"
+        ],
+        [
+          "user",
+          "edited question"
+        ],
+        [
+          "assistant",
+          "reply: edited question"
+        ]
+      ],
+      "65a83a": [
+        [
+          "user",
+          "first question"
+        ],
+        [
+          "assistant",
+          "reply: first question"
+        ],
+        [
+          "user",
+          "second question"
+        ],
+        [
+          "assistant",
+          "reply: second question"
+        ]
+      ]
+    }
+  }
+}

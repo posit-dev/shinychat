@@ -137,7 +137,7 @@ derive_island_parts <- function(content) {
 #'
 #' The payload is a single string rendered via innerHTML, so bare strings
 #' are HTML-escaped. Mixed markdown and UI content needs a segments
-#' channel (follow-up: shinychat#2dzc).
+#' channel.
 #'
 #' @param content A tag, tagList, or other HTML content.
 #' @return A list with `html` (character string) and `deps` (raw

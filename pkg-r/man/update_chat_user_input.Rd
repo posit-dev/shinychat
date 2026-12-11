@@ -52,7 +52,7 @@ library(bslib)
 library(shinychat)
 
 ui <- page_fillable(
-  chat_ui("chat"),
+  chat_ui("chat", history = FALSE),
   layout_columns(
     fill = FALSE,
     actionButton("update_placeholder", "Update placeholder"),

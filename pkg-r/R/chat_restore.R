@@ -22,7 +22,7 @@
 #' `chat_restore()` bookmarks the whole session and doesn't know about
 #' multiple conversations. If you need per-conversation history (the chat
 #' history drawer, switching between saved conversations), use
-#' [chat_enable_history()] with `history_options(restore_mode = "bookmark")`
+#' [chat_server()] with `history = history_options(restore_mode = "bookmark")`
 #' instead — it replaces `chat_restore()`'s job for history-aware apps. The
 #' two are mutually exclusive; `chat_app()` picks one or the other based on
 #' whether `history` is set.
@@ -49,7 +49,7 @@
 #'
 #' ui <- function(request) {
 #'   page_fillable(
-#'     chat_ui("chat", fill = TRUE)
+#'     chat_ui("chat", fill = TRUE, history = FALSE)
 #'   )
 #' }
 #'

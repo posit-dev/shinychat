@@ -43,6 +43,22 @@ test_that("chat_app() composes a page chat with client-derived titles", {
   expect_match(html, '<shiny-chat-history for="chat">', fixed = TRUE)
 })
 
+test_that("chat_app() marks its chat as history-owned", {
+  html <- chat_app_html(chat_app(mock_chat_client()))
+  expect_match(
+    html,
+    "data-shinychat-history",
+    fixed = TRUE
+  )
+
+  html_off <- chat_app_html(chat_app(mock_chat_client(), history = FALSE))
+  expect_false(grepl(
+    "data-shinychat-history",
+    html_off,
+    fixed = TRUE
+  ))
+})
+
 test_that("chat_app() forwards page and browser-title options", {
   app <- chat_app(
     mock_chat_client(),

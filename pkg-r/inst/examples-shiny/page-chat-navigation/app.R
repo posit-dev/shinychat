@@ -1,44 +1,43 @@
 library(shiny)
 library(shinychat)
-library(ellmer)
 
-setClass(
-  "PageChatEchoProvider",
-  representation(name = "character", model = "character")
-)
-
-make_echo_client <- function() {
-  stored_turns <- list()
-  client <- list(
-    get_turns = function() stored_turns,
-    set_turns = function(value) {
-      stored_turns <<- value
-      invisible(client)
-    },
-    get_tools = function() list(),
-    get_provider = function() {
-      methods::new(
-        "PageChatEchoProvider",
+# A local stand-in for a real model: an ellmer `Chat` whose responses are
+# computed in R. Swap in `ellmer::chat_openai()` or similar to talk to a model.
+EchoChat <- R6::R6Class(
+  "EchoChat",
+  inherit = ellmer::Chat,
+  private = list(reply_for = NULL),
+  public = list(
+    initialize = function(reply_for) {
+      provider <- ellmer::Provider(
         name = "Local echo",
-        model = "local-echo"
+        base_url = "https://echo.invalid",
+        credentials = function() NULL
       )
+      super$initialize(
+        provider,
+        model = ellmer::Model("local-echo"),
+        echo = "none"
+      )
+      private$reply_for <- reply_for
     },
-    get_model = function() "local-echo",
-    clone = function() make_echo_client()
+    stream_async = function(..., stream = "text", controller = NULL) {
+      user_text <- paste(
+        Filter(rlang::is_string, rlang::list2(...)),
+        collapse = "\n"
+      )
+      reply <- private$reply_for(user_text)
+      coro::generator(function() {
+        self$add_turn(
+          ellmer::UserTurn(list(ellmer::ContentText(user_text))),
+          ellmer::AssistantTurn(list(ellmer::ContentText(reply))),
+          log_tokens = FALSE
+        )
+        yield(reply)
+      })()
+    }
   )
-  class(client) <- c("Chat", "R6")
-  client
-}
-
-record_exchange <- function(client, user_text, assistant_text) {
-  client$set_turns(c(
-    client$get_turns(),
-    list(
-      UserTurn(contents = list(ContentText(user_text))),
-      AssistantTurn(contents = list(ContentText(assistant_text)))
-    )
-  ))
-}
+)
 
 drawer_content <- function(label) {
   tags$section(
@@ -161,28 +160,24 @@ ui <- page_chat(
 )
 
 server <- function(input, output, session) {
-  client <- make_echo_client()
-  chat_enable_history(
-    "chat",
-    client,
-    options = history_options(store = "memory", title = NULL)
-  )
-
-  observeEvent(input$chat_user_input, {
-    user_text <- if (is.list(input$chat_user_input)) {
-      input$chat_user_input[[1]]
-    } else {
-      input$chat_user_input
-    }
-    assistant_text <- paste0(
-      input$model,
+  client <- EchoChat$new(function(user_text) {
+    paste0(
+      shiny::isolate(input$model),
       " [",
-      input$reasoning,
+      shiny::isolate(input$reasoning),
       "] replied to your message: ",
       user_text
     )
-    record_exchange(client, user_text, assistant_text)
-    chat_append("chat", assistant_text)
+  })
+  chat_server(
+    "chat",
+    client,
+    history = history_options(store = "memory", title = NULL)
+  )
+
+  observeEvent(input$chat_user_input, {
+    user_text <- Filter(rlang::is_string, as.list(input$chat_user_input))
+    user_text <- paste(user_text, collapse = "\n")
     chat_drawer_update(
       "chat",
       drawer_content(paste("Latest request:", user_text)),
