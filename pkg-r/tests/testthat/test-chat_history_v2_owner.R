@@ -369,8 +369,8 @@ test_that("a failed terminal announcement does not misreport the save", {
   # A store whose puts succeed but whose list() fails at the post-persist
   # announce in conclude_exchange(): the exchange still concludes, the
   # failure warns only, and the successful terminal persist never surfaces
-  # as a save failure (shinychat#jz94). Mirrors the admission-time
-  # announcement test above and the fail_staged() store-failure harness.
+  # as a save failure. Mirrors the admission-time announcement test above
+  # and the fail_staged() store-failure harness.
   store <- R6::R6Class(
     inherit = LoggingStore,
     public = list(
@@ -3047,10 +3047,10 @@ test_that("explicit save can capture a valid leaf before older settlement runs",
   })
 })
 
-# An explicitly saved empty pending draft root saves (shinychat#bmcv):
-# the draft is a started exchange whose durability Python's explicit save
-# permits (`save_current_locked()`). Restoring the stored draft materializes
-# its root as the genuinely empty, idle pending draft root.
+# An explicitly saved empty pending draft root saves: the draft is a started
+# exchange whose durability Python's explicit save permits
+# (`save_current_locked()`). Restoring the stored draft materializes its root
+# as the genuinely empty, idle pending draft root.
 test_that("an explicit save persists a restored empty pending draft root", {
   store <- LoggingStore$new()
   partition <- conversation_partition("chat", "u1")
@@ -3089,9 +3089,9 @@ test_that("an explicit save persists a restored empty pending draft root", {
 })
 
 # A pending child keeps the refusal even when its stored checkpoint field
-# says valid: only the root draft is eligible (shinychat#bmcv). Without the
-# explicit checkpoint the validity gate alone would refuse, and the test
-# would not pin the pending guard's own boundary.
+# says valid: only the root draft is eligible. Without the explicit
+# checkpoint the validity gate alone would refuse, and the test would not pin
+# the pending guard's own boundary.
 test_that("a pending non-root leaf still refuses an explicit save", {
   store <- LoggingStore$new()
   partition <- conversation_partition("chat", "u1")

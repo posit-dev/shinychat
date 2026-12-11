@@ -87,7 +87,7 @@ async def test_terminal_capture_failure_persists_display_as_invalid_terminal(
 ) -> None:
     # A displayed reply survives a failed model capture: the store keeps the
     # truthful outcome and the reply as an `invalid` terminal, never a
-    # pending shell that drops what the user saw (shinychat#09s6).
+    # pending shell that drops what the user saw.
     writer, _ = _make_controller(store=backend.store)
     transcript, exchange_id = await _open_stream(writer)
     record = writer._exchange_recorder.record
@@ -815,7 +815,6 @@ async def test_streamed_reply_failure_keeps_live_display_and_safe_saved_checkpoi
     assert transcript.read()[-1].message.content == "live"
     assert record.response_count == 0
     if failure == "capture":
-        # The displayed reply is stored as the invalid terminal it is.
         terminal = (await _saved(backend, record.id)).nodes[exchange_id]
         assert (terminal.status, terminal.checkpoint) == ("ok", "invalid")
         assert [m.as_stored_message().content for m in terminal.messages] == [

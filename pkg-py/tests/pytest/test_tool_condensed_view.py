@@ -465,7 +465,7 @@ async def test_custom_tool_result_handler_is_wrapped_in_a_result_element(
 async def test_custom_tool_result_fold_escapes_bare_strings(
     custom_display_handler: Any,
 ) -> None:
-    """roborev 1166 regression: a bare string carrying executable HTML inside
+    """Regression: a bare string carrying executable HTML inside
     a custom display TagList must reach the HTML-valued tool_result fold
     escaped. TagList content is an HTML container, so TagList().render()
     escapes the string before the fold; the client renders value_type="html"

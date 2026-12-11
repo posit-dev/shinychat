@@ -2020,7 +2020,7 @@ chat_append_stream <- function(
     # loading state. The failure is reported by notification only (as in
     # Python), which follows `shiny.sanitize.errors`. This does not remove the
     # assistant message the stream already opened; see the characterization
-    # test in test-chat_history_v2_errors.R (shinychat#w0b2).
+    # test in test-chat_history_v2_errors.R.
     chat_append_message(
       id,
       list(role = role, content = ""),

@@ -273,7 +273,7 @@ async def test_setup_greeting_wires_on_settled():
 
 
 # ---------------------------------------------------------------------------
-# Same-id reconstruction / session teardown (shinychat#wsmt)
+# Same-id reconstruction / session teardown
 # ---------------------------------------------------------------------------
 
 
@@ -402,7 +402,8 @@ def _history_updates(session: _LiveSession) -> list[dict[str, Any]]:
 
 
 class _CapturedHistoryEffect:
-    # Effect_ state the submission barrier reads.
+    # Private attributes of Shiny's `Effect_` that `Chat`'s submit
+    # barrier reads.
     _destroyed = False
     _suspended = False
 
@@ -928,26 +929,7 @@ async def test_v2_server_bookmark_stamps_atomic_history_pointer_only() -> None:
     session = _LiveSession()
     session.bookmark.store = "server"
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
-            pass
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects({})
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -1004,26 +986,7 @@ async def test_v2_stale_server_bookmark_pointer_notifies_and_keeps_draft() -> (
     )
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     notification = MagicMock()
     with (
@@ -1089,26 +1052,7 @@ async def test_v2_initial_restore_preflight_failure_recovers(
 
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2155,26 +2099,7 @@ async def test_v2_initial_restore_cancellation_uses_transaction_recovery() -> (
     session.input[history_ids.current_id] = reactive.Value("c_target")
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2273,26 +2198,7 @@ async def test_v2_bookmark_settlement_updates_url_and_deletes_replaced_state() -
         "?_state_id_=state-second",
     ]
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
-            pass
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects({})
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2487,7 +2393,7 @@ async def test_v2_bookmark_eviction_of_v1_record_clears_state():
     """Evicting a v1 record clears its bookmark state like a v2 record.
 
     Originally pinned as a strict xfail while the lazy v1→v2 read-gate was
-    missing (shinychat#e0x2): a v1 record raised in _on_evict's _get_record
+    missing: a v1 record raised in _on_evict's _get_record
     fallback. Now the read-gate upgrades the v1 record in memory, so eviction
     resolves its bookmark_state_id exactly like a v2 record's.
     """
@@ -2581,26 +2487,7 @@ async def test_history_transition_completion_always_matches_request(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2688,26 +2575,7 @@ async def test_history_transition_legacy_payload_does_not_send_completion(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -3073,26 +2941,7 @@ async def test_completion_delivery_failure_does_not_mask_transition_outcome(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Effect_ state the submission barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),

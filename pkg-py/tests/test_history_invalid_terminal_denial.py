@@ -1,4 +1,4 @@
-"""Typed follow-up is denied from every input-bearing invalid terminal (shinychat#gvga).
+"""Typed follow-up is denied from every input-bearing invalid terminal.
 
 A selected leaf with an accepted ``input`` and an ``invalid`` checkpoint is
 a displayed exchange whose context the live model is not known to hold. That
@@ -671,7 +671,6 @@ async def _stored_denied_leaf(
 async def _assert_restored_denied_position(
     fresh: _Harness, denied_id: str, denied_text: str, status: str = "ok"
 ) -> None:
-    """A fresh view selects the denied leaf as a browsable recovery point."""
     assert fresh.record.active_leaf == denied_id
     assert denied_id in fresh.record.nodes
     recorder = fresh.recorder
@@ -685,7 +684,6 @@ async def _assert_restored_denied_position(
         reply
     ]
     assert fresh.chat.messages()[-1]["content"] == reply
-    # Restoring the invalid leaf never delivers its values to on_restore.
     assert fresh.restores == []
     update = fresh.last("history_update")
     assert update["active_read_only"] is True
@@ -708,8 +706,7 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
     It restores as a selectable, non-isolated position (like a terminal
     incomplete leaf): the reply is visible, typed follow-up is denied,
     Retry is offered and creates a sibling from the valid parent (the empty
-    root for a first exchange), and ``on_restore`` never fires for it
-    (shinychat#5c5j, widened to ``error`` by shinychat#wsxa).
+    root for a first exchange), and ``on_restore`` never fires for it.
     """
     store = InMemoryConversationStore()
     denied_text = "first" if parent == "root" else "second"
@@ -723,7 +720,6 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
             fresh, denied_id, denied_text, status
         )
 
-        # Ordinary typed follow-up from the restored invalid leaf is denied.
         fresh.actions.clear()
         fresh.submit("typed follow-up", "held-fresh")
         await reactive.flush()
@@ -757,7 +753,6 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
         assert fresh.transport.user_texts(0) == expected
         assert fresh.recorder.continuation_allowed
 
-    # The source record now holds both siblings; the denied branch is kept.
     partition = fresh.controller.partition
     assert partition is not None
     stored = await store.get(partition, conv_id)
@@ -771,7 +766,6 @@ async def test_stored_invalid_leaf_restores_selectable_and_retries_from_parent(
 async def test_bookmark_to_stored_invalid_leaf_restores_it_selectable(
     status: str,
 ) -> None:
-    """A bookmark pointer to the denied leaf restores that position too."""
     store = InMemoryConversationStore()
     conv_id, denied_id, _ = await _stored_denied_leaf(store, "exchange", status)
 
@@ -833,7 +827,10 @@ async def test_bookmark_to_denied_leaf_in_unresolved_record_is_refused(
 
 
 def test_restorable_invalid_terminal_is_only_a_finished_input() -> None:
-    """The fresh-restore widening is narrow (shinychat#5c5j, #wsxa)."""
+    """Only a finished ``ok``/``error`` leaf with input is a restorable
+    invalid terminal; ``cancelled``, ``pending``, inputless or
+    non-``invalid`` leaves are not.
+    """
 
     def node(
         *, input: bool = True, status: str = "ok", checkpoint: Any = "invalid"
@@ -864,7 +861,9 @@ def test_restorable_invalid_terminal_is_only_a_finished_input() -> None:
 
 @pytest.mark.anyio
 async def test_stored_inputless_invalid_leaf_still_restores_isolated() -> None:
-    """Only input-bearing finished leaves widened: the rest still isolate."""
+    """An inputless ``error`` + ``invalid`` leaf still restores isolated,
+    not selectable.
+    """
     store = InMemoryConversationStore()
     async with _open_harness(store) as writer:
         writer.transport.script = [_complete("first reply")]

@@ -506,8 +506,6 @@ class Chat:
             ] = reactive.Value(None)
             self._normal_user_submission_sequence = 0
             self._user_submit_effects: list[Effect_] = []
-            # Per published submission (by sequence): the handlers its
-            # exchange's conclusion waits for.
             self._submit_barriers: dict[int, _SubmitBarrier] = {}
 
             @reactive.extended_task
@@ -887,7 +885,6 @@ class Chat:
             @reactive.effect(priority=9998)
             @reactive.event(self._normal_user_submission)
             async def handle_user_input():
-                # The submission this run participates in, if any.
                 participating: int | None = None
                 try:
                     submission = self._normal_user_submission()
@@ -915,11 +912,8 @@ class Chat:
                         afunc = _utils.wrap_async(cast(UserSubmitFunction0, fn))
                         await afunc()
                 except Exception as e:
-                    # A handler that raised has finished: its failure makes
-                    # the exchange an error outcome (as R's
-                    # on_response_error does), settled now if it was the last
-                    # participant. A conclusion failure is not a handler
-                    # failure and never replaces this error.
+                    # A raised handler marks its exchange an error outcome,
+                    # as R's on_response_error does.
                     if participating is not None:
                         await self._finish_submit_handler(
                             participating,
@@ -2395,11 +2389,12 @@ class Chat:
     async def _conclude_failed_handler_exchange(
         self, exchange_id: str | None, *, failed: bool = True
     ) -> None:
-        """Settle the exchange of a handler that raised or was cancelled,
-        then let the handler's own error propagate.
+        """Conclude an exchange for a handler that raised or was cancelled.
 
-        A conclusion failure here must not replace the handler's error, which
-        is what the app's error policy reports.
+        Never raises: a conclusion failure only warns, so the caller's
+        own error (which the app's error policy reports) or cancellation is
+        what propagates. ``failed`` carries whether any participant raised;
+        a cancelled run with no failed participant concludes ``ok``.
         """
         try:
             await self._conclude_handler_exchange(exchange_id, failed=failed)
@@ -2413,8 +2408,8 @@ class Chat:
         """Record which ``on_user_submit`` handlers submission ``sequence``
         waits for, before it is published.
 
-        Only handlers that are live and not suspended now will run for it.
-        A handler resumed later runs as a non-participant: it never concludes
+        Only handlers live and not suspended now are participants; a
+        handler resumed later runs as a non-participant: it never concludes
         the exchange, so a reply it streams settles the exchange like any
         later reply, and complete appends it makes after the participants
         settled the exchange are not part of it.
@@ -2433,7 +2428,9 @@ class Chat:
         )
 
     def _start_submit_handler(self, sequence: int, handler: Effect_) -> bool:
-        """Whether ``handler``'s run is one submission ``sequence`` waits for."""
+        """Mark ``handler``'s run as started for submission ``sequence``;
+        return whether it is a participant.
+        """
         barrier = self._submit_barriers.get(sequence)
         if barrier is None or handler not in barrier.pending:
             return False
@@ -2454,10 +2451,7 @@ class Chat:
         Concluding waits for every participant, whatever order Shiny ran or
         finished them in, so an earlier notice-only handler cannot settle
         the exchange ahead of a later streaming one. A participant destroyed
-        before its run started never runs, so it is not waited for. Any
-        participant's failure makes the conclusion an error outcome.
-        ``interrupted`` (the handler raised or was cancelled) keeps a
-        conclusion failure from replacing the handler's own error.
+        before its run started never runs, so it is not waited for.
         """
         barrier = self._submit_barriers.get(sequence)
         if barrier is None or handler not in barrier.pending:
@@ -2473,7 +2467,9 @@ class Chat:
             return
         del self._submit_barriers[sequence]
         if self._response_settlement_destroyed:
-            # The chat was torn down (its effects destroyed with it).
+            # destroy() sets this before cancelling the handler runs and
+            # tears down history, so a run cancelled by teardown must not
+            # conclude into it.
             return
         if interrupted:
             await self._conclude_failed_handler_exchange(

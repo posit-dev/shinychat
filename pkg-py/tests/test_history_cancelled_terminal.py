@@ -1,4 +1,4 @@
-"""Reader support for an explicit cancelled + invalid terminal (shinychat#fd2d).
+"""Reader support for an explicit cancelled + invalid terminal.
 
 R's Stop settles the open exchange as ``cancelled`` with an explicit
 ``invalid`` checkpoint: the accepted input plus the display it actually

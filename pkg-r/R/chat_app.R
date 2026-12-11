@@ -722,8 +722,6 @@ chat_server <- function(
     }
   }
 
-  # The response callbacks the history owner uses to start and commit
-  # responses; the owner is attached below, before chat_server() returns.
   response_hooks <- list(
     start = start_response,
     busy = function() append_stream_task$status() == "running",
@@ -1022,8 +1020,7 @@ chat_server <- function(
   ) {
     client_history <- arg_match(client_history)
 
-    # A history-off chat has no owner (history can only be attached by
-    # chat_server() itself) and clears normally.
+    # `history` is the only way an owner gets attached, so checking it is enough.
     if (!isFALSE(history)) {
       cli::cli_abort(
         "Can't clear a chat with conversation history enabled. Use {.code chat$new_chat()} to start a new conversation."

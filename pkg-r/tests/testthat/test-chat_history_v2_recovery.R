@@ -312,8 +312,8 @@ test_that("typed continuation is denied from an input-bearing invalid leaf of an
       record@nodes[[id]] <- node
       record
     }
-    # Python shares this rule (shinychat#gvga): neither status nor `not_sent`
-    # matters, and an `ok` response whose capture failed is still denied.
+    # Python shares this rule: neither status nor `not_sent` matters, and an
+    # `ok` response whose capture failed is still denied.
     for (status in c("ok", "error", "cancelled")) {
       owner$record <- leaf_with(status, "invalid", TRUE)
       expect_false(private$continuation_allowed(), info = status)

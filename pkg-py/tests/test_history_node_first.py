@@ -1,4 +1,4 @@
-"""Focused unit tests for the node-first failed-edit core (shinychat#zcv8).
+"""Focused unit tests for the node-first failed-edit core.
 
 Covers the success path through the real guarded Chat seam, terminal
 failure attachment, recovery (explicit Retry from a failed position),

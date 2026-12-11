@@ -69,21 +69,18 @@ history_options <- function(
 #' by default in [chat_server()], which takes the same [history_options()]:
 #' `chat_server(id, client, history = history_options(...))`.
 #'
-#' History must be configured when [chat_server()] runs. A chat that was
-#' announced to the browser as history-off by `chat_server(history = FALSE)`
-#' can't have history attached afterwards, and there is no replacement
-#' dynamic-attachment or withdrawal API. Code that attached history
-#' conditionally in mid-session, or called the returned `cancel()` function to
-#' withdraw it, must be restructured: decide up front and call
-#' [chat_server()] with `history = history_options(...)` or `history = FALSE`.
-#' To keep `on_save` and `on_restore` callbacks, register them with
+#' History can't be attached after `chat_server(history = FALSE)`, and there
+#' is no dynamic attach or withdraw API. Apps that attached history
+#' mid-session, or withdrew it with the returned `cancel()`, must decide up
+#' front: call [chat_server()] with `history = history_options(...)` or
+#' `history = FALSE`. Register `on_save` and `on_restore` callbacks with
 #' `chat$history$on_save()` and `chat$history$on_restore()` on the object
-#' returned by [chat_server()].
+#' [chat_server()] returns.
 #'
 #' Apps that run their own chat loop with [chat_ui()] and [chat_append()] have
 #' no history to wire up: pass `chat_ui(history = FALSE)` there.
 #'
-#' @param ... Ignored. Any call errors.
+#' @param ... Ignored.
 #' @returns Never returns; always signals an error.
 #' @export
 chat_enable_history <- function(...) {
@@ -99,7 +96,7 @@ chat_enable_history <- function(...) {
   )
 }
 
-# Attach the v2 history owner for one chat (internal; `chat_server()` lands here).
+# Attach the v2 history owner for one chat.
 enable_history <- function(
   id,
   client,

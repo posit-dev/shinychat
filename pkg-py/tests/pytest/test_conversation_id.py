@@ -554,8 +554,8 @@ def test_history_disabled_stays_none():
 
 
 # ---------------------------------------------------------------------------
-# Active conversation title. Ported from the R conversation-title tests
-# (shinychat#4hq3). One deliberate divergence: Python persists the record
+# Active conversation title. Ported from the R conversation-title tests.
+# One deliberate divergence: Python persists the record
 # when the user's message is admitted, so the fallback title is published
 # before the response finishes; R publishes it after the response is saved.
 # ---------------------------------------------------------------------------

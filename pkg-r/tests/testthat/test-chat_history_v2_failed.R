@@ -637,8 +637,8 @@ test_that("FA4 a pending or candidate selection restores as an interrupted viewe
     raw <- only_record(fx$store, partition)
     bytes <- fa_bytes(fx)
     puts <- fx$store$puts
-    # A finished `ok`/`error` + `invalid` leaf restores selected
-    # (shinychat#5c5j, #wsxa); a pending or candidate leaf still isolates.
+    # A finished `ok`/`error` + `invalid` leaf restores selected; a pending
+    # or candidate leaf still isolates.
     for (shape in list(c("ok", "candidate"), c("pending", "candidate"))) {
       raw$nodes$n_0002$status <- shape[[1]]
       raw$nodes$n_0002$checkpoint <- shape[[2]]

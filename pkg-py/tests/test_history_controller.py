@@ -11767,8 +11767,8 @@ async def test_released_v1_forms_never_warn_on_read(tmp_path: Path):
 # These engine-independent controller guards are pinned cross-language by
 # tests/shared/history-behavior-matrix.json (schema v2), consumed by
 # test_history_behavior_matrix.py here and by the R runner on identical
-# bytes (the v1 harness died with the v1 runtime, shinychat#4b9z, and the
-# matrix was re-derived for the single v2 engine in shinychat#ybb1).
+# bytes (the v1 harness died with the v1 runtime, and the matrix was
+# re-derived for the single v2 engine).
 # These unit pins stay as fast direct pins: they exercise the guards
 # without paying for the full seeded-exchange setup the matrix needs.
 

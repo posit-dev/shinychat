@@ -1407,21 +1407,21 @@ hist_v2_node_denies_typed_followup <- function(node) {
   !is.null(node@input) && identical(node@checkpoint, "invalid")
 }
 
-# A finished (`ok` or `error`) exchange whose required capture failed (an
-# `on_save` or model capture failure): Python's
-# `node_is_restorable_invalid_terminal`. Restore treats it like a not-sent
-# position: it stays selected and visible in a fresh session, without
-# isolation and without `on_restore`. Typed follow-up stays denied and
-# Retry/Edit go through the valid parent. It is not a checkpoint and not a
-# sibling-navigation destination, and an isolated view still drops it.
+# An input whose response finished (`ok`, or `error`) but whose checkpoint
+# is explicitly `invalid`, e.g. a failed `on_save` or model capture
+# (Python's `node_is_restorable_invalid_terminal`). Overlaps
+# `hist_v2_node_not_sent()` for `error` + `not_sent`, which is harmless.
+# Not a checkpoint or sibling-navigation destination; an isolated view
+# keeps it only as an ancestor of a checkpoint.
 hist_v2_node_restorable_invalid_terminal <- function(node) {
   !is.null(node@input) &&
     node@status %in% c("ok", "error") &&
     identical(node@checkpoint, "invalid")
 }
 
-# A non-checkpoint node restore selects as-is: browsable, never continued and
-# never handed to `on_restore`.
+# Positions `restore()` selects as-is, without isolation and never passed
+# to `on_restore`; typed follow-up is denied
+# (`hist_v2_node_denies_typed_followup()`).
 hist_v2_node_restores_as_terminal <- function(node) {
   hist_v2_node_not_sent(node) || hist_v2_node_restorable_invalid_terminal(node)
 }

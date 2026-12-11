@@ -4,9 +4,9 @@
 # manages the working record and coordinates capture with the server transcript,
 # the model client, and app callbacks.
 #
-# `chat_server()` goes through `enable_history()` in
-# `chat_history_public.R`. `hist_v2_attach_owner()`
-# installs the transition observers and accepts the settled and response hooks.
+# `chat_server()` goes through `enable_history()` in `chat_history_public.R`.
+# `hist_v2_attach_owner()` installs the transition observers and accepts the
+# settled and response hooks.
 # The owner handles capture, restore, branch navigation, and store writes;
 # it does not run the model. See `chat_history_v2_types.R` for the record
 # and `memory-bank/exchange-tree-history.md` for the full design.
@@ -340,9 +340,9 @@ HistoryOwnerV2 <- R6::R6Class(
       stored_leaf <- record@active_leaf
       if (!is.null(node_id)) {
         node <- record@nodes[[node_id]]
-        # An isolated view drops invalid-only branches (but keeps one that
-        # is an ancestor of a checkpoint), so a pointer there must name what
-        # the view treats as restorable: land on the node or abort.
+        # An isolated view keeps invalid terminals only as ancestors of
+        # checkpoints, where they are not destinations, so accept one only
+        # on a non-isolated record.
         if (
           is.null(node) ||
             !(hist_v2_node_is_restorable(node) ||
@@ -426,7 +426,6 @@ HistoryOwnerV2 <- R6::R6Class(
       ) {
         private$put_record(record)
       }
-      # A not-sent or finished-but-invalid terminal is display-only for app state.
       if (hist_v2_node_restores_as_terminal(leaf) || foreign_values) {
         return(invisible())
       }
@@ -1303,9 +1302,9 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
-    # Revoke stream state and unregister the owner. The detachment function
-    # returned by `hist_v2_attach_owner()` also removes the Shiny observers
-    # and hooks. Detachment does not stop background provider work.
+    # Revoke stream state and unregister the owner. The session-end cleanup
+    # in `hist_v2_attach_owner()` also removes the Shiny observers and
+    # hooks. Detachment does not stop background provider work.
     detach = function() {
       private$phases$restoring_values <- NULL
       private$phases$ui_streaming <- NULL
@@ -3669,10 +3668,9 @@ hist_v2_fallback_title <- function(text) {
 #   history partition;
 #   `NULL` disables eviction. Oldest other conversations are evicted after a
 #   publish once the partition exceeds it; the active record never is.
-# @returns Invisibly, a function that detaches the owner: it revokes the
-#   stream state, destroys the observers and session-lifecycle hooks, and
-#   removes the owner registration. Detaching an owner does not stop any
-#   background work the provider is still running.
+# @returns Invisibly, `NULL`. The owner unregisters itself on session end
+#   and on a failed synchronous initial decision; there is no manual
+#   detachment handle.
 hist_v2_attach_owner <- function(
   id,
   client,
@@ -4036,7 +4034,7 @@ hist_v2_attach_owner <- function(
       autoDestroy = FALSE
     )
   }
-  invisible(detach)
+  invisible(NULL)
 }
 
 

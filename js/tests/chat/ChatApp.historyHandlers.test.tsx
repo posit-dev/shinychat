@@ -1,7 +1,7 @@
 /**
- * Regression for roborev finding #2 (history-tree): ChatApp's handleEdit and
- * handleRetry are stable useCallbacks that read messages only through
- * messagesRef, which a useLayoutEffect keeps fresh. Two properties must hold:
+ * Regression test (history tree): ChatApp's handleEdit and handleRetry are
+ * stable useCallbacks that read messages only through messagesRef, which a
+ * useLayoutEffect keeps fresh. Two properties must hold:
  *
  * 1. Identity: message updates and paced chunk emissions re-render ChatApp,
  *    but the onEdit/onRetry callbacks handed to ChatContainer never change.
@@ -157,7 +157,7 @@ afterEach(() => {
   resetHistoryStoreRegistryForTests()
 })
 
-describe("ChatApp history handler stability (roborev finding #2)", () => {
+describe("ChatApp history handler stability", () => {
   it("keeps one onRetry identity that still reads live prep_failed metadata", () => {
     vi.useFakeTimers()
     try {
