@@ -929,27 +929,7 @@ async def test_v2_server_bookmark_stamps_atomic_history_pointer_only() -> None:
     session = _LiveSession()
     session.bookmark.store = "server"
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
-            pass
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects({})
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -1006,27 +986,7 @@ async def test_v2_stale_server_bookmark_pointer_notifies_and_keeps_draft() -> (
     )
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     notification = MagicMock()
     with (
@@ -1092,27 +1052,7 @@ async def test_v2_initial_restore_preflight_failure_recovers(
 
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2159,27 +2099,7 @@ async def test_v2_initial_restore_cancellation_uses_transaction_recovery() -> (
     session.input[history_ids.current_id] = reactive.Value("c_target")
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2278,27 +2198,7 @@ async def test_v2_bookmark_settlement_updates_url_and_deletes_replaced_state() -
         "?_state_id_=state-second",
     ]
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, _handler: Callable[[], Awaitable[None]]) -> None:
-            pass
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects({})
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2587,27 +2487,7 @@ async def test_history_transition_completion_always_matches_request(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -2695,27 +2575,7 @@ async def test_history_transition_legacy_payload_does_not_send_completion(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
@@ -3081,27 +2941,7 @@ async def test_completion_delivery_failure_does_not_mask_transition_outcome(
     session = _LiveSession()
     handlers: dict[str, Callable[[], Awaitable[None]]] = {}
 
-    class CapturedEffect:
-        # Private attributes of Shiny's `Effect_` that `Chat`'s submit
-    # barrier reads.
-        _destroyed = False
-        _suspended = False
-
-        def __init__(self, handler: Callable[[], Awaitable[None]]) -> None:
-            handlers[handler.__name__] = handler
-
-        def destroy(self) -> None:
-            pass
-
-    def capture_effect(
-        handler: Callable[[], Awaitable[None]] | None = None, **_kwargs: Any
-    ) -> Any:
-        def decorator(
-            effect_handler: Callable[[], Awaitable[None]],
-        ) -> CapturedEffect:
-            return CapturedEffect(effect_handler)
-
-        return decorator if handler is None else decorator(handler)
+    capture_effect = _capture_history_effects(handlers)
 
     with (
         patch.object(reactive, "effect", capture_effect),
