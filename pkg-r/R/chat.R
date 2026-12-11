@@ -340,7 +340,7 @@ chat_greeting <- function(
 #'
 #' @param id The ID of the chat element
 #' @param ... Extra HTML attributes to include on the chat element
-#' @param messages Removed. Supplying `messages` is an error. Use `greeting`
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying `messages` is an error. Use `greeting`
 #'   for a startup message, or [chat_append()] to add messages from the server.
 #'
 #' @param greeting An optional greeting to display when the chat first loads.

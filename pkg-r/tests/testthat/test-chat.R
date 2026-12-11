@@ -1629,6 +1629,10 @@ test_that("page_chat(messages = ) and chat_mod_ui(messages = ) are removed", {
     class = "lifecycle_error_deprecated"
   )
   expect_error(
+    page_chat("Assistant", messages = NULL),
+    class = "lifecycle_error_deprecated"
+  )
+  expect_error(
     suppressWarnings(chat_mod_ui("chat", messages = list("Hi!"))),
     class = "lifecycle_error_deprecated"
   )

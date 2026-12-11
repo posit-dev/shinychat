@@ -15,6 +15,7 @@ page_chat(
   toolbar_input = NULL,
   navbar_options = NULL,
   sidebar = TRUE,
+  messages = deprecated(),
   greeting = NULL,
   placeholder = "Enter a message...",
   width = "min(clamp(680px, 50vw, 760px), 100\%)",
@@ -77,6 +78,9 @@ default sidebar (\code{FALSE}), or use a
 supplies its child content, width, initial open state, and resizability;
 its history defaults to \code{FALSE}. A \code{\link[=chat_sidebar]{chat_sidebar()}} with \code{history = NULL}
 defaults to \code{TRUE} here.}
+
+\item{messages}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Removed; supplying \code{messages} is an error. Use \code{greeting}
+for a startup message, or \code{\link[=chat_append]{chat_append()}} to add messages from the server.}
 
 \item{greeting, placeholder, width, icon_assistant, icon_send, enable_cancel, allow_attachments, footer, drawer}{Common arguments passed to \code{\link[=chat_ui]{chat_ui()}}.}
 

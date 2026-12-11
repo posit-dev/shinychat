@@ -20,7 +20,12 @@ test_that("chat_app(messages = ) is removed", {
     chat_app(client, messages = list("Hi!"), history = FALSE),
     class = "lifecycle_error_deprecated"
   )
-  expect_no_error(chat_app(client, messages = NULL))
+  # Any supplied `messages`, even `NULL`, fails when the app is built rather
+  # than when the first page renders.
+  expect_error(
+    chat_app(client, messages = NULL),
+    class = "lifecycle_error_deprecated"
+  )
   expect_no_error(chat_app(client))
 })
 

@@ -325,6 +325,7 @@ test_that("page_chat() has the agreed public signature", {
       "toolbar_input",
       "navbar_options",
       "sidebar",
+      "messages",
       "greeting",
       "placeholder",
       "width",

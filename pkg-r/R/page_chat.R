@@ -118,6 +118,8 @@ HOME_PAGE_VALUE <- "__home__"
 #'   yourself with `observeEvent(input$<id>_user_input)` and [chat_append()].
 #'   This is distinct from the `history` setting of [chat_sidebar()], which
 #'   only controls the history selector's presentation.
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying `messages` is an error. Use `greeting`
+#'   for a startup message, or [chat_append()] to add messages from the server.
 #' @param greeting,placeholder,width,icon_assistant,icon_send,enable_cancel,allow_attachments,footer,drawer
 #'   Common arguments passed to [chat_ui()].
 #' @param window_title A static browser-window title. The default, `NA`,
@@ -205,6 +207,7 @@ page_chat <- function(
   toolbar_input = NULL,
   navbar_options = NULL,
   sidebar = TRUE,
+  messages = deprecated(),
   greeting = NULL,
   placeholder = "Enter a message...",
   width = "min(clamp(680px, 50vw, 760px), 100%)",
@@ -219,6 +222,13 @@ page_chat <- function(
   lang = NULL,
   theme = page_chat_theme()
 ) {
+  if (lifecycle::is_present(messages)) {
+    lifecycle::deprecate_stop(
+      "0.5.0",
+      "page_chat(messages = )",
+      details = "Use `greeting` for a startup message, or `chat_append()` to add messages from the server."
+    )
+  }
   dots <- rlang::dots_list(...)
   dot_names <- rlang::names2(dots)
   if (any(!nzchar(dot_names))) {

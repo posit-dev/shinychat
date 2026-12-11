@@ -29,7 +29,7 @@ chat_mod_server(
 
 \item{client}{Deprecated. The client state is now managed by \code{\link[=chat_server]{chat_server()}}.}
 
-\item{messages}{Removed. Supplying \code{messages} is an error. Use \code{greeting}
+\item{messages}{\ifelse{html}{\href{https://lifecycle.r-lib.org/articles/stages.html#deprecated}{\figure{lifecycle-deprecated.svg}{options: alt='[Deprecated]'}}}{\strong{[Deprecated]}} Removed; supplying \code{messages} is an error. Use \code{greeting}
 for a startup message, or \code{\link[=chat_append]{chat_append()}} to add messages from the server.}
 
 \item{allow_attachments}{Controls the file-attachment affordance (an attach

@@ -80,6 +80,9 @@
 #'   limitations; or disable bookmarking by setting this to `"disable"`.
 #' @param app_options A list passed to the `options` argument of
 #'   [shiny::shinyApp()].
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying
+#'   `messages` is an error. Use `greeting` for a startup message, or
+#'   [chat_append()] to add messages from the server.
 #'
 #' @returns
 #'   * `chat_app()` returns a [shiny::shinyApp()] object.
@@ -241,12 +244,13 @@ chat_app <- function(
   greeting = NULL,
   history = TRUE,
   bookmark_store = "url",
-  app_options = list()
+  app_options = list(),
+  messages = deprecated()
 ) {
   check_ellmer_chat(client)
   dots <- rlang::dots_list(...)
   check_chat_app_dots(dots)
-  if (!is.null(dots$messages)) {
+  if (lifecycle::is_present(messages)) {
     lifecycle::deprecate_stop(
       "0.5.0",
       "chat_app(messages = )",
@@ -394,7 +398,7 @@ set_client_conversation_id <- function(client, id) {
 #'
 #' @param id The chat module ID.
 #' @param client Deprecated. The client state is now managed by [chat_server()].
-#' @param messages Removed. Supplying `messages` is an error. Use `greeting`
+#' @param messages `r lifecycle::badge("deprecated")` Removed; supplying `messages` is an error. Use `greeting`
 #'   for a startup message, or [chat_append()] to add messages from the server.
 #' @param greeting See [chat_server()].
 #' @param bookmark_on_input See [chat_server()].
