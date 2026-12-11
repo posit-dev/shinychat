@@ -1373,27 +1373,18 @@ class Chat:
         :::
         """
         if not self.history._history_action_admitted():
-            # Warn here, at the public entry point, so stacklevel=2 names the
-            # caller; internal callers of _append_complete_message (init
-            # seeding, restore replay) stay silent.
             warnings.warn(_SUPPRESSED_APPEND_WARNING, stacklevel=2)
             return
-        await self._append_complete_message(message, icon=icon, settle=True)
+        await self._append_complete_message(message, icon=icon)
 
     async def _append_complete_message(
         self,
         message: Any,
         *,
         icon: HTML | Tag | TagList | bool | None = None,
-        settle: bool,
-        transaction: object | None = None,
     ) -> None:
-        if not self.history._history_action_admitted():
-            return
         exchange_id = self._transcript.open_exchange_id
-        transaction, release = self._transcript._use_transaction(
-            transaction, self._transcript._reserve_complete_append
-        )
+        transaction = self._transcript._reserve_complete_append()
         try:
             msg = normalize_message(message)
             msg = await self._transform_message(msg)
@@ -1420,7 +1411,6 @@ class Chat:
             )
             if (
                 committed
-                and settle
                 and stored.role == "assistant"
                 # A pre-reply append is retained in its pending exchange; the
                 # real response schedules the one settlement.
@@ -1428,8 +1418,7 @@ class Chat:
             ):
                 self._schedule_response_settlement()
         finally:
-            if release:
-                self._transcript._release_transaction(transaction)
+            self._transcript._release_transaction(transaction)
 
     @asynccontextmanager
     async def message_stream_context(self):
