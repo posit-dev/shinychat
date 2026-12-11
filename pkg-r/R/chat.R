@@ -618,7 +618,7 @@ chat_ui <- function(
       `max-attachment-size` = max_attachment_size,
       # Also include icon on the parent so that when messages are dynamically added,
       # we know the default icon has changed
-      `icon-assistant` = resolve_icon_attr(icon_assistant),
+      `icon-assistant` = icon_attr,
       `icon-send` = resolve_send_icon_attr(icon_send),
       greeting = greeting_attr,
       ...,
