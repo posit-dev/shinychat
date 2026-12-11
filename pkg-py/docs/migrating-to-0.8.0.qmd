@@ -71,7 +71,7 @@ A greeting is display text. It does not set up the model or the transcript. Shin
 
 `Chat(messages=...)`, `Chat.ui(messages=...)`, and `chat_ui(messages=...)` were deprecated in 0.7.0 and are removed. Passing `messages` now raises `TypeError`. These parameters seeded the chat with startup messages that conversation history could not record, so they only worked with `history=False`.
 
-- For welcome text, use `Chat(greeting=...)`. See [Startup writes and greetings](#startup-writes-and-greetings). A greeting goes away once the user sends their first message. To keep it visible, pass `chat_greeting(..., persistent=True)`.
+- For welcome text, use `Chat(greeting=...)`. See [Startup writes and greetings](#startup-writes-and-greetings). A greeting goes away once the conversation starts, including when the server appends or streams a message. To keep it visible, pass `chat_greeting("Hello!", persistent=True)`.
 - To show messages from the server, call `Chat.append_message()` (or `append_message_stream()`) after the chat has started. With history enabled, wait for history to finish initializing first.
 
 ```python
