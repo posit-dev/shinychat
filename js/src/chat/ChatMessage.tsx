@@ -625,6 +625,8 @@ export const ChatMessage = memo(function ChatMessage({
 
     if (block.type !== "content") return null
     const cb = classifyContentBlock(block, isUser)
+    // User markdown always escapes raw HTML; user-role HTML is server-built.
+    const trusted = isUser || cb.trusted
 
     if (leadingCommand && i === 0) {
       const chip = <CommandChip name={leadingCommand.commandName} />
@@ -647,6 +649,7 @@ export const ChatMessage = memo(function ChatMessage({
           content={content}
           contentType={cb.contentType}
           role={message.role}
+          trusted={trusted}
           streaming={message.streaming && isLast}
           tagToComponentMap={cb.tagMap}
           prefix={chip}
@@ -660,6 +663,7 @@ export const ChatMessage = memo(function ChatMessage({
         content={cb.content}
         contentType={cb.contentType}
         role={message.role}
+        trusted={trusted}
         streaming={message.streaming && isLast}
         tagToComponentMap={cb.tagMap}
       />
