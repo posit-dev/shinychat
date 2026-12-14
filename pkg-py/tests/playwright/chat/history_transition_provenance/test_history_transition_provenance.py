@@ -66,10 +66,10 @@ class _TransitionCompletionHold:
     Client->server `chat_history_new` / `chat_history_delete` inputs are
     recorded (with their requestId) as the provenance anchor of each real
     transition, and server->client `history_transition_complete` frames are
-    held for later forwarding. Once the first completion is held, later
-    `history_update` frames are held too (`hold_updates`) until the test
-    releases them, so the store a remount binds can be initialized from a
-    known snapshot instead of racing an in-flight update.
+    held for later forwarding. From the first recorded transition request
+    on, later `history_update` frames are held too (`hold_updates`) until
+    the test releases them, so the store a remount binds can be initialized
+    from a known snapshot instead of racing an in-flight update.
     """
 
     def __init__(self, page: Page) -> None:
@@ -251,8 +251,9 @@ def test_stale_completion_held_across_remount_cannot_release_new_marker(
     chat.set_user_input("held draft")
     expect(chat.loc_input_button).to_be_disabled(timeout=10_000)
 
-    # Remount the custom element while its server handler is between the
-    # recorded request and its held completion.
+    # Remount the custom element after the server has run the transition to
+    # completion -- its production completion frame is already held by the
+    # proxy, so the remounted element can never receive it.
     _remount_chat(page)
 
     # Re-deliver the history state the server published after the first
@@ -331,6 +332,7 @@ def test_held_completion_forwarded_without_remount_unblocks(
     first_request_id = hold.await_request(page, "chat_history_new")
     hold.await_held(page, 1)
     assert hold.held_request_id(0) == first_request_id
+    hold.release_updates()
 
     chat.set_user_input("held draft")
     expect(chat.loc_input_button).to_be_disabled(timeout=10_000)
