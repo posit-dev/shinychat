@@ -295,6 +295,7 @@ async def test_settlement_pump_vs_accepted_input_lock_orders(
 @pytest.mark.anyio
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason=(
         "shinychat#0764: response_settled() settles the active leaf, which "
         "an input that won the lock first has already moved to the pending "
