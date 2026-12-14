@@ -9727,7 +9727,11 @@ async def test_stream_capture_survives_process_kill_and_file_store_reload(
                 on_stream_updated=recorder.stream_updated,
                 on_stream_finished=recorder.stream_finished,
             )
-            controller.chat = SimpleNamespace(_transcript=transcript)
+            controller.chat = SimpleNamespace(
+                _transcript=transcript,
+                _destructive_history_blocks_input=False,
+                _response_settlement_owed=lambda: False,
+            )
 
             if sys.argv[2] == "pre-input-start":
                 await transcript.start_stream(
