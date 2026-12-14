@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+* With conversation history in bookmark restore mode (`restore_mode="bookmark"`), browsing to a sibling branch no longer leaves the address bar pointing at the previously saved branch: the bookmark is re-minted after the navigation, and the address bar keeps a `?_state_id_=` URL only while it was minted for the conversation's current selection. Reloading after navigating between branches now restores the branch on screen instead of the one saved last. Switching conversations in place likewise adopts the target's bookmark URL only when it was minted for the restored selection.
+
 ### New features
 
 * `@chat.history.on_ready` registers a callback that runs once the initial history decision is made and the chat accepts programmatic work. While history decides between restoring a saved conversation and starting a fresh one, `Chat.append_message()` warns and discards its message and the stream methods raise, so startup work such as seeding a model conversation belongs here. The callback receives a `shinychat.types.HistoryReady` with `restored`, `read_only`, and `conversation_id`; it runs after the configured greeting resolves, for the initial decision only, and it is not a replacement for `on_restore` (a fresh chat has nothing to restore, and starting it never calls `on_restore`). Callbacks may be sync or async and run in registration order; an ordinary error warns and the remaining callbacks still run. (#492)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import warnings
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -93,13 +94,18 @@ class HistoryOptions:
         bookmarking is required.
         ``"none"`` disables automatic restore entirely.
         ``"bookmark"`` participates in Shiny server bookmarking: after every
-        LLM response a fresh server bookmark is minted and the address bar
-        updates to ``?_state_id_=...``. Requires ``bookmark_store="server"``
-        in the Shiny app. On in-session conversation switches, the switch
-        happens in place (no page reload) and the address bar soft-updates
-        to the target conversation's ``?_state_id_=...`` URL if one exists.
-        Use this mode when the app uses Shiny bookmarks to capture full
-        input state alongside the chat.
+        LLM response — and again after browsing to a sibling branch — a
+        fresh server bookmark is minted and the address bar updates to
+        ``?_state_id_=...``. The address bar keeps pointing at a state id
+        only while it was minted for the conversation's current selection;
+        anything else (a conversation without one, one minted for another
+        branch, or a failed bookmark save) clears the query instead.
+        Requires ``bookmark_store="server"`` in the Shiny app. On
+        in-session conversation switches, the switch happens in place (no
+        page reload) and the address bar soft-updates to the target
+        conversation's ``?_state_id_=...`` URL when it was minted for the
+        restored selection. Use this mode when the app uses Shiny
+        bookmarks to capture full input state alongside the chat.
 
         The ``values`` dict captured by ``@chat.history.on_save`` callbacks
         is recorded per exchange (the conversation's starting values are
@@ -385,12 +391,28 @@ def _bookmark_restore_hooks(
         # leaf: re-mint for the new selection and, when that does not
         # publish, clear the query rather than leave a pointer at the old
         # node. An isolated or read-only view has no pointer: leave the
-        # URL exactly as it is.
+        # URL exactly as it is. A failing mint (its settle rolls the
+        # record back to the outgoing leaf's state id) publishes nothing,
+        # so the query is cleared here too — like R's mint, which catches
+        # the failure and reports it as a warning. The hook itself never
+        # fails the already-committed navigation.
         recorder = controller._exchange_recorder
         pointer = await recorder.bookmark_pointer(record)
-        if pointer is None:
+        # An isolated (interrupted-viewer) session has no bookmark pointer:
+        # the settle would refuse the write, so leave the URL unchanged
+        # rather than clear it.
+        if pointer is None or recorder.source_isolated:
             return
-        if not await _mint(record):
+        try:
+            published = await _mint(record)
+        except Exception as exc:
+            warnings.warn(
+                "Could not bookmark the conversation after navigation: "
+                f"{exc}",
+                stacklevel=1,
+            )
+            published = False
+        if not published:
             await controller.send_navigate(None, record.id)
 
     async def _on_evict(conv_id: str) -> None:
