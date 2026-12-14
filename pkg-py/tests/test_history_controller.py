@@ -22,7 +22,7 @@ from contextlib import (
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, cast
+from typing import Any, Callable, cast, overload
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -5815,10 +5815,23 @@ def _make_v2_resubmit_controller() -> tuple[
     return controller, fake_chat, adapter, store, first, target
 
 
+@overload
+def _make_v2_navigation_controller(
+    store: None = None,
+) -> tuple[HistoryController, _FakeChat, _FakeAdapter, _RecordingStore, str, str]: ...
+
+
+@overload
+def _make_v2_navigation_controller(
+    store: ConversationStore,
+) -> tuple[HistoryController, _FakeChat, _FakeAdapter, ConversationStore, str, str]: ...
+
+
 def _make_v2_navigation_controller(
     store: ConversationStore | None = None,
 ) -> tuple[HistoryController, _FakeChat, _FakeAdapter, ConversationStore, str, str]:
     controller, store = _make_controller(store=store)
+    assert store is not None
     fake_chat = cast(_FakeChat, controller.chat)
     adapter = cast(_FakeAdapter, controller.adapter)
     recorder = controller._exchange_recorder
