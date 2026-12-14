@@ -247,6 +247,16 @@ class _FakeChat:
         self._session = None
         self._destructive_history_transaction: object | None = None
 
+    # The recorder's accepted-input settlement wait: the offline stand-in has
+    # no response pump, so nothing is ever owed.
+    _destructive_history_blocks_input = False
+
+    def _response_settlement_owed(self) -> bool:
+        return False
+
+    async def _await_response_settlements_before_input(self) -> bool:
+        return True
+
     def _messages_for_bookmark(self) -> list[Any]:
         return self.messages
 
