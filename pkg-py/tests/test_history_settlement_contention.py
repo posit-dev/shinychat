@@ -1,13 +1,16 @@
-"""The response-settlement pump and an accepted input contend for the recorder.
+"""An accepted input waits for the response settlements it would pre-empt.
 
 Under concurrent effects, ``on_flushed`` fires at round end rather than after
-the round's effects finish, so the pump that settles exchange N can overlap the
-``_on_user_input`` capture that opens exchange N+1. Both serialize on the
-recorder lock, and whichever acquires it first runs first. These tests hold
-the lock, queue the two contenders in a chosen order, release, and assert the
-persisted record is well formed either way: N is settled and a valid
-checkpoint, N+1 is the pending leaf with its input exactly once, and the
-settlement the pump owed N is not lost.
+the round's effects finish, so the pump that settles exchange N can be queued
+behind the ``_on_user_input`` capture that opens exchange N+1. Settling after
+N+1 opened would act on N+1's pending leaf, so input acceptance first waits
+for owed settlements: ``Chat`` waits on the settlement pump before its
+admission checks, and the recorder rechecks under its lock (releasing it to
+wait and retry) to close the time-of-check/time-of-use gap (shinychat#0764).
+
+These tests hold the recorder lock while the input and the pump queue, release
+it, and assert the persisted record is well formed and N's settlement was
+recorded, not skipped, whichever contender started first.
 
 They drive the real auto-wired path (``Chat(client=chatlas.Chat)``) with
 history on, with and without ``on_save`` (app capture changes what
@@ -21,6 +24,7 @@ import asyncio
 import random
 import warnings
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, Literal, cast
 
 import httpx
@@ -59,6 +63,8 @@ class _Harness:
         self.puts: list[ConversationRecordV2] = []
         self.saves = 0
         self.settlements_delivered = 0
+        self.on_save_fails = False
+        self.receipts: list[tuple[str, Any]] = []
         self._seq = 0
 
     @property
@@ -76,7 +82,12 @@ class _Harness:
     async def submit(self, text: str) -> None:
         self._seq += 1
         cast(Any, self.session.input[self.chat.user_input_id]).set(
-            {"text": text, "attachments": [], "seq": self._seq}
+            {
+                "text": text,
+                "attachments": [],
+                "seq": self._seq,
+                "client_message_id": f"c-{self._seq}",
+            }
         )
         await reactive.flush()
 
@@ -111,16 +122,29 @@ class _Harness:
 
         await asyncio.wait_for(wait(), timeout=5)
 
+    async def wait_for_runner(self) -> None:
+        async def wait() -> None:
+            while self.chat._response_settlement_runner is None:
+                await asyncio.sleep(0)
+
+        await asyncio.wait_for(wait(), timeout=5)
+
+    async def idle(self, ticks: int = 20) -> None:
+        for _ in range(ticks):
+            await asyncio.sleep(0)
+
     async def contend(self, order: Order, next_input: str) -> None:
         """Settle the pending exchange and accept ``next_input`` in ``order``.
 
-        The recorder lock is held while the contenders queue, and a contender
-        is queued before the next starts (asyncio locks wake waiters FIFO),
-        so ``order`` is the order they acquire the lock.
+        The recorder lock is held while the contenders queue. An input waits
+        for the pump before it opens N+1, so whichever contender starts
+        first, exactly one lock waiter (the pump's consumer) forms, N stays
+        the active leaf, and the input is still pending.
         """
         assert self.chat._pending_response_settlements, (
             "the finished reply should have a settlement pending"
         )
+        settled_id = self.record.active_leaf
 
         async def settle() -> None:
             await self.chat._join_response_settlement_pump()
@@ -128,20 +152,22 @@ class _Harness:
         async def accept_input() -> None:
             await self.submit(next_input)
 
-        starters = {"settle_first": settle, "input_first": accept_input}
-        first, second = (
-            ("settle_first", "input_first")
-            if order == "settle_first"
-            else ("input_first", "settle_first")
-        )
         lock = self.recorder.lock
         await lock.acquire()
         tasks: list[asyncio.Task[None]] = []
         try:
-            tasks.append(asyncio.create_task(starters[first]()))
-            await self.wait_for_waiters(1)
-            tasks.append(asyncio.create_task(starters[second]()))
-            await self.wait_for_waiters(2)
+            if order == "settle_first":
+                tasks.append(asyncio.create_task(settle()))
+                await self.wait_for_waiters(1)
+                tasks.append(asyncio.create_task(accept_input()))
+            else:
+                tasks.append(asyncio.create_task(accept_input()))
+                await self.wait_for_waiters(1)
+            await self.wait_for_runner()
+            await self.idle()
+            assert len(lock._waiters or ()) == 1
+            assert self.record.active_leaf == settled_id
+            assert not tasks[-1].done()
         finally:
             lock.release()
         await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
@@ -151,8 +177,10 @@ class _Harness:
         )
 
 
-@pytest.fixture(params=["with_on_save", "without_on_save"])
-async def harness(request: pytest.FixtureRequest):
+@asynccontextmanager
+async def _open_harness(
+    *, with_on_save: bool, history: bool = True
+) -> AsyncIterator[_Harness]:
     session = _RealHistorySession()
     session.input[ResolvedId(f"{CHAT_ID}_user_input")] = reactive.Value()
     session.input[ResolvedId(f"{CHAT_ID}_cancel")] = reactive.Value()
@@ -174,15 +202,20 @@ async def harness(request: pytest.FixtureRequest):
                 scope="settlement-contention",
                 store=_CountingStore(puts),
                 title=None,
-            ),
+            )
+            if history
+            else False,
         )
     built = _Harness(chat, session)
     built.puts = puts
-    if request.param == "with_on_save":
+
+    if with_on_save:
 
         @chat.history.on_save
         def _(values: dict[str, Any]) -> None:
             built.saves += 1
+            if built.on_save_fails:
+                raise ValueError("app capture failed")
             values["n"] = built.saves
 
     async def count_settlement() -> None:
@@ -199,6 +232,20 @@ async def harness(request: pytest.FixtureRequest):
     for effect in list(chat._effects):
         if effect._fn.__name__ == "handle_user_input":
             effect.destroy()
+
+    original_received = chat._send_input_received
+    original_rejected = chat._send_input_rejected
+
+    async def received(client_message_id: Any) -> Any:
+        built.receipts.append(("received", client_message_id))
+        return await original_received(client_message_id)
+
+    async def rejected(client_message_id: Any) -> Any:
+        built.receipts.append(("rejected", client_message_id))
+        return await original_rejected(client_message_id)
+
+    chat._send_input_received = received  # type: ignore[method-assign]
+    chat._send_input_rejected = rejected  # type: ignore[method-assign]
     try:
         yield built
     finally:
@@ -207,6 +254,26 @@ async def harness(request: pytest.FixtureRequest):
         await asyncio.sleep(0)
         chat.destroy()
         await http_client.aclose()
+
+
+@pytest.fixture(params=["with_on_save", "without_on_save"])
+async def harness(request: pytest.FixtureRequest):
+    async with _open_harness(
+        with_on_save=request.param == "with_on_save"
+    ) as built:
+        yield built
+
+
+@pytest.fixture
+async def harness_on_save():
+    async with _open_harness(with_on_save=True) as built:
+        yield built
+
+
+@pytest.fixture
+async def harness_no_history():
+    async with _open_harness(with_on_save=False, history=False) as built:
+        yield built
 
 
 def _assert_well_formed(
@@ -281,30 +348,16 @@ async def test_settlement_pump_vs_accepted_input_lock_orders(
 
     assert [str(w.message) for w in caught] == []
     _assert_well_formed(harness, settled_id=settled_id, next_input="question 1")
-    # Delivery happens in both orders; only what it recorded differs.
-    assert harness.settlements_delivered == 1
-    if order == "settle_first":
-        _assert_settlement_recorded(
-            harness,
-            settled_id=settled_id,
-            delivered=1,
-            response_count_before=0,
-        )
+    _assert_settlement_recorded(
+        harness, settled_id=settled_id, delivered=1, response_count_before=0
+    )
 
 
 @pytest.mark.anyio
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "shinychat#0764: response_settled() settles the active leaf, which "
-        "an input that won the lock first has already moved to the pending "
-        "N+1, so N's settlement is skipped"
-    ),
-)
 async def test_settlement_recorded_when_input_wins_the_lock(
     harness: _Harness,
 ) -> None:
+    """The shinychat#0764 regression: the input starts first, N still settles."""
     await harness.submit("question 0")
     settled_id = harness.record.active_leaf
     assert settled_id is not None
@@ -313,10 +366,7 @@ async def test_settlement_recorded_when_input_wins_the_lock(
     await harness.contend("input_first", "question 1")
 
     _assert_settlement_recorded(
-        harness,
-        settled_id=settled_id,
-        delivered=1,
-        response_count_before=0,
+        harness, settled_id=settled_id, delivered=1, response_count_before=0
     )
 
 
@@ -342,12 +392,10 @@ async def test_settlement_vs_accepted_input_soak_random_lock_orders(
                 settled_id=settled_id,
                 next_input=f"question {turn + 1}",
             )
-            assert harness.settlements_delivered == turn + 1
-            if order == "settle_first":
-                _assert_settlement_recorded(
-                    harness,
-                    settled_id=settled_id,
-                    delivered=turn + 1,
-                    response_count_before=count_before,
-                )
+            _assert_settlement_recorded(
+                harness,
+                settled_id=settled_id,
+                delivered=turn + 1,
+                response_count_before=count_before,
+            )
     assert [str(w.message) for w in caught] == []
