@@ -334,6 +334,9 @@ class ConversationRecordV1(BaseModel):
     current_leaf: str | None = None
     values: dict[str, Any] = Field(default_factory=dict)
     bookmark_state_id: str | None = None
+    # Never minted under v1: the v1→v2 import derives the node id from the
+    # imported active leaf rather than trusting any stored value.
+    bookmark_node_id: str | None = None
 
     def meta(self, *, size_bytes: int) -> ConversationMeta:
         return ConversationMeta(
@@ -577,6 +580,11 @@ class ConversationRecordV2(PersistedModel):
     next_node_seq: int = 1
     active_leaf: str | None = None
     bookmark_state_id: str | None = None
+    # The node the bookmark state id was minted for. A record with a state
+    # id but no node id is unknown, so its state-id URL is cleared rather
+    # than published: a stale pointer can never override the user's
+    # selection.
+    bookmark_node_id: str | None = None
 
     @property
     def root_id(self) -> str:

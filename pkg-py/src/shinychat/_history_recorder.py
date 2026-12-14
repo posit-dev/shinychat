@@ -1028,11 +1028,14 @@ class _ExchangeRecorder:
                 return False, state_id
 
             old_state_id = record.bookmark_state_id
+            old_node_id = record.bookmark_node_id
             record.bookmark_state_id = state_id
+            record.bookmark_node_id = node_id
             try:
                 await self.persist_record_locked()
             except BaseException:
                 record.bookmark_state_id = old_state_id
+                record.bookmark_node_id = old_node_id
                 raise
             return True, old_state_id if old_state_id != state_id else None
 

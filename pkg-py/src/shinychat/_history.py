@@ -252,10 +252,18 @@ class _RestoreModeHooks:
     # still-active conversation. Bookmark mode uses it to point the URL at
     # the restored conversation's bookmark state id without a reload (a
     # soft replaceState, the same mechanism the post-response-save mint
-    # uses).
+    # uses) — but only when that state id was minted for the restored
+    # selection; otherwise it clears any stale query.
     on_switch_restored: (
         Callable[[ConversationRecordV2], Awaitable[None]] | None
     ) = None
+    # Fired after sibling navigation applies and persists the new leaf.
+    # Bookmark mode re-mints the bookmark for the navigated selection and
+    # clears the address-bar query when the mint does not publish, so a
+    # reload keeps the chosen branch. Never fails the navigation.
+    on_navigated: Callable[[ConversationRecordV2], Awaitable[None]] | None = (
+        None
+    )
     # Fired by restore-failure cleanup INSTEAD of on_active_id_change(None)
     # when the mode's None-navigation is destructive. Bookmark mode clears
     # the stale ``?_state_id_=`` query with a soft navigation here; its
@@ -269,6 +277,7 @@ class _RestoreModeHooks:
         controller.on_active_id_change = self.on_active_id_change
         controller.on_response_saved = self.on_response_saved
         controller.on_switch_restored = self.on_switch_restored
+        controller.on_navigated = self.on_navigated
         controller.on_failed_restore_cleared = self.on_failed_restore_cleared
         controller.on_evict = self.on_evict
 
@@ -294,19 +303,30 @@ def _bookmark_restore_hooks(
     """bookmark mode's slots: after every save a fresh server bookmark is
     minted and the address bar updates to its ``?_state_id_=...`` URL; an
     in-session switch soft-updates the address bar to the restored
-    conversation's bookmark state id without a reload (a target with no
-    saved state id gets url=None, clearing any stale query)."""
+    conversation's bookmark state id without a reload — but only when that
+    state id was minted for the restored selection (a target with none, or
+    one minted for another node, gets url=None, clearing any stale query);
+    sibling navigation re-mints for the new selection and clears the query
+    when the mint does not publish."""
 
-    async def _on_response_saved(record: ConversationRecordV2) -> None:
+    async def _mint(record: ConversationRecordV2) -> bool:
+        """Mint a fresh server bookmark for ``record``'s live pointer.
+
+        Returns whether the mint published a new ``?_state_id_=`` URL to
+        the address bar; callers that must keep the URL truthful on a
+        silent mint clear the query instead.
+        """
         recorder = controller._exchange_recorder
         pointer = await recorder.bookmark_pointer(
             cast(ConversationRecordV2, record)
         )
         if pointer is None:
-            return
+            return False
         conversation_id, node_id = pointer
+        published = False
 
         async def _on_bookmarked(url: str) -> None:
+            nonlocal published
             new_state_id = extract_state_id(url)
             if new_state_id is None:
                 return
@@ -323,18 +343,55 @@ def _bookmark_restore_hooks(
             if cleanup_state_id is not None:
                 await delete_bookmark_state(cleanup_state_id)
             if current:
+                published = True
                 await controller.send_navigate(
                     f"?_state_id_={new_state_id}", conversation_id
                 )
 
         await do_bookmark_with_cleanup(bookmark, _on_bookmarked)
+        return published
+
+    async def _on_response_saved(record: ConversationRecordV2) -> None:
+        await _mint(record)
 
     # Uses replaceState, never pushState (pushState would mutate
     # server-side clientdata mid-session).
     async def _on_switch_restored(record: ConversationRecordV2) -> None:
+        # The live post-restore record decides: publish the stored state id
+        # only when it was minted for the restored selection (a state id
+        # with no recorded node is unknown). Anything else clears any
+        # stale ``?_state_id_`` query rather than point at a node the user
+        # did not choose.
+        recorder = controller._exchange_recorder
+        live_leaf = (
+            recorder.record.active_leaf if recorder.record is not None else None
+        )
         state_id = record.bookmark_state_id
-        url = f"?_state_id_={state_id}" if state_id is not None else None
+        node_id = record.bookmark_node_id
+        url = (
+            f"?_state_id_={state_id}"
+            if (
+                state_id is not None
+                and node_id is not None
+                and live_leaf is not None
+                and node_id == live_leaf
+            )
+            else None
+        )
         await controller.send_navigate(url, record.id)
+
+    async def _on_navigated(record: ConversationRecordV2) -> None:
+        # Keep the address bar truthful after navigation moved the active
+        # leaf: re-mint for the new selection and, when that does not
+        # publish, clear the query rather than leave a pointer at the old
+        # node. An isolated or read-only view has no pointer: leave the
+        # URL exactly as it is.
+        recorder = controller._exchange_recorder
+        pointer = await recorder.bookmark_pointer(record)
+        if pointer is None:
+            return
+        if not await _mint(record):
+            await controller.send_navigate(None, record.id)
 
     async def _on_evict(conv_id: str) -> None:
         if controller.partition is None:
@@ -360,6 +417,7 @@ def _bookmark_restore_hooks(
         on_active_id_change=_update_url_bookmark,
         on_response_saved=_on_response_saved,
         on_switch_restored=_on_switch_restored,
+        on_navigated=_on_navigated,
         on_failed_restore_cleared=_on_failed_restore_cleared,
         on_evict=_on_evict,
     )
