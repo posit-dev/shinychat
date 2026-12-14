@@ -74,8 +74,8 @@ class _TransitionCompletionHold:
 
     def __init__(self, page: Page) -> None:
         self.request_ids: list[tuple[str, str | None]] = []
-        self.held: list[str] = []
-        self.held_updates: list[str] = []
+        self.held: list[str | bytes] = []
+        self.held_updates: list[str | bytes] = []
         self.hold_updates = False
         self._route: WebSocketRoute | None = None
         page.route_web_socket(re.compile(r".*"), self._handle)
