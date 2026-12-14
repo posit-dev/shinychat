@@ -174,6 +174,25 @@ failures, and also when the saved values were written by another
 shinychat language (then \code{on_restore} is not called); problems with
 the saved model context or the store during restore are handled
 separately and are not caused by \code{on_restore}.
+\code{history$on_ready(fn)} registers a callback that runs once, after
+the initial restore-or-fresh decision has opened history and the
+greeting has been dispatched. While history loads, appended content
+is displayed but not saved, so startup work that must be recorded —
+seeding the model's conversation, for example — belongs here
+instead. The callback receives a list with three fields: \code{restored}
+(\code{TRUE} when a saved conversation was restored, \code{FALSE} for a fresh
+chat, including a restore that failed and recovered), \code{read_only}
+(\code{TRUE} when the active conversation can't be continued, such as a
+restored conversation whose app state could not be restored; the
+callback decides what to do), and \code{conversation_id} (\code{NULL} for a
+fresh chat). Welcome text belongs in \code{greeting}; it is not recorded
+in the conversation. It runs for the initial decision only, not for
+a later New chat, deletion, or conversation switch, and it is never
+a replacement for \code{on_restore}: history does not replay an append
+that was dropped before this point, and the callback owns anything
+it starts, including a stream. Multiple callbacks run in
+registration order; a callback that errors warns and the remaining
+callbacks still run.
 \item \code{last_error}: A reactive value holding the condition from the most
 recent response if it failed, and \code{NULL} otherwise. Both a finished
 and a failed response read as \code{"idle"} in \code{status}, so this is what
