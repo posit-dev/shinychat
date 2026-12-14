@@ -220,6 +220,28 @@ after it don't run, and the warning includes the error. Loading or browsing
 keeps the selected display but blocks continuation when application state
 couldn't be restored.
 
+### Conversation readiness
+
+While history decides between restoring a saved conversation and starting a
+fresh one, `Chat.append_message()` warns and discards its message and the
+stream methods raise. Register `@chat.history.on_ready` to run startup work
+once the chat accepts programmatic work:
+
+```python
+@chat.history.on_ready
+async def seed(ready):
+    if not ready.restored:
+        await chat.append_message("Ready when you are.")
+```
+
+The callback runs once, after the initial decision opens history and a
+greeting resolves, and receives a `shinychat.types.HistoryReady` with
+`restored`, `read_only`, and `conversation_id`: a read-only restore reports
+`read_only=True` and the callback decides what to do. Welcome text belongs in
+`greeting`; history replays nothing appended earlier, and a callback that
+starts a stream owns it. It is not a replacement for `on_restore`: a fresh
+chat has nothing to restore, and starting it never calls `on_restore`.
+
 For an edit, retry, or regenerate, preparation failure keeps the replacement as
 a separate version with a **message not sent** outcome. Its input and attachments
 remain visible; the original branch and its descendants remain stored. No
