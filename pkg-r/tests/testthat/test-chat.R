@@ -504,6 +504,82 @@ test_that("the reservation is released after every terminal path", {
   })
 })
 
+# bookmark-on-response is wired by chat_restore() (chat_update_bookmark in
+# R/chat_restore.R): the doBookmark() fires only after the stream promise
+# resolves, so the captured client state is the settled exchange, and
+# existing tests only spy on the hook (local_append_spy mocks it out).
+test_that("bookmark-on-response captures the settled state after the stream resolves", {
+  fx <- new.env(parent = emptyenv())
+  fx$release <- NULL
+  client <- deterministic_chat(
+    reply_for = function(prompt, seq) "streamed reply",
+    # Hold the stream open at its tail until the test releases it.
+    tail_for = function(seq) {
+      promises::promise(function(resolve, reject) {
+        fx$release <- resolve
+      })
+    }
+  )
+
+  # MockShinySession's onBookmark() is a no-op and doBookmark() does not run
+  # registered callbacks (same technique as bk_session() in
+  # test-chat_history_v2_bookmark.R): record the callbacks and drive them.
+  calls <- new.env(parent = emptyenv())
+  calls$funs <- list()
+  session <- shiny::MockShinySession$new()
+  assign(
+    "onBookmark",
+    function(fun) {
+      calls$funs <- c(calls$funs, list(fun))
+      function() {
+        calls$funs <- calls$funs[-length(calls$funs)]
+      }
+    },
+    envir = session
+  )
+  bookmarked <- list()
+  session$doBookmark <- function() {
+    state <- new.env(parent = emptyenv())
+    state$values <- list()
+    for (fun in calls$funs) {
+      fun(state)
+    }
+    bookmarked[[length(bookmarked) + 1L]] <<- state$values
+  }
+
+  shiny::withReactiveDomain(session, {
+    chat_restore("chat", client, bookmark_on_input = FALSE)
+  })
+
+  # An out-of-band stream that stalls at its tail: the display is open and
+  # the bookmark must wait for the stream to resolve.
+  p <- shiny::withReactiveDomain(session, {
+    chat_append("chat", client$stream_async("hi"), session = session)
+  })
+  deadline <- Sys.time() + 5
+  while (is.null(fx$release) && Sys.time() < deadline) {
+    later::run_now(0.02)
+  }
+  expect_false(is.null(fx$release))
+  expect_length(bookmarked, 0L)
+
+  fx$release("")
+  shiny::withReactiveDomain(session, {
+    expect_equal(sync(p), "streamed reply")
+  })
+  expect_length(bookmarked, 1L)
+
+  # The captured value is client_get_state() output, and it round-trips
+  # through client_set_state() into a fresh client holding the full reply.
+  expect_equal(bookmarked[[1]]$chat$version, 1)
+  fresh <- deterministic_chat()
+  client_set_state(fresh, bookmarked[[1]]$chat)
+  turns <- fresh$get_turns()
+  expect_length(turns, 2L)
+  expect_identical(ellmer::contents_text(turns[[1]]), "hi")
+  expect_identical(ellmer::contents_text(turns[[2]]), "streamed reply")
+})
+
 test_that("a stream whose ownership is revoked releases without display", {
   spy <- local_append_spy()
   shiny::withReactiveDomain(shiny::MockShinySession$new(), {
