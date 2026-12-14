@@ -58,6 +58,7 @@ from ._history_types import (
     ConversationRecordV1,
     ConversationRecordV2,
     ExchangeNode,
+    HistoryReady,
     TurnDict,
     check_schema_version,
     new_conversation_id,
@@ -278,6 +279,7 @@ class HistoryController:
         client: Any,
         save_callbacks: "list[Callable[[dict[str, Any]], None]] | None" = None,
         restore_callbacks: "list[Callable[[dict[str, Any]], None]] | None" = None,
+        ready_callbacks: "list[Callable[[HistoryReady], Any]] | None" = None,
         max_store_bytes: int | None = None,
     ):
         self.chat = chat
@@ -291,6 +293,11 @@ class HistoryController:
         )
         self._restore_callbacks: list[Callable[[dict[str, Any]], None]] = (
             restore_callbacks if restore_callbacks is not None else []
+        )
+        # Dedicated list for the public ``on_ready`` callbacks; the greeting
+        # keeps its own internal ``on_settled`` slot.
+        self._ready_callbacks: list[Callable[[HistoryReady], Any]] = (
+            ready_callbacks if ready_callbacks is not None else []
         )
 
         # Conversation ids whose lossy v1-import warnings already surfaced
@@ -595,6 +602,37 @@ class HistoryController:
                 f"Could not run the history settled hook: {error!r}",
                 stacklevel=2,
             )
+
+    async def notify_ready(self, restored: bool) -> None:
+        """Dispatch the public ``on_ready`` callbacks for the initial decision.
+
+        Called once per session, after admission has opened and the
+        ``on_settled`` greeting has resolved. Callbacks run in registration
+        order and may be sync or async. As in ``notify_settled()``, an
+        ordinary ``Exception`` from a callback becomes a warning and the
+        remaining callbacks (and the rest of initialization) continue.
+        Cancellation and other ``BaseException`` failures propagate.
+        Nothing earlier is replayed, and the callback owns anything it
+        starts; ``on_restore`` is never called here.
+        """
+        if not self._ready_callbacks:
+            return
+        recorder = self._exchange_recorder
+        context = HistoryReady(
+            restored=restored,
+            read_only=not recorder.continuation_allowed,
+            conversation_id=self._active_id_now(),
+        )
+        for callback in list(self._ready_callbacks):
+            try:
+                result = callback(context)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as error:
+                warnings.warn(
+                    f"Could not run the history on_ready callback: {error!r}",
+                    stacklevel=2,
+                )
 
     async def _evict_one(self, conv_id: str) -> None:
         assert self.partition is not None

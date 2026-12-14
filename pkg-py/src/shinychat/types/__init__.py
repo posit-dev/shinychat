@@ -18,6 +18,7 @@ from .._history_types import (
     ConversationRecord,
     ConversationRecordV1,
     ConversationRecordV2,
+    HistoryReady,
 )
 from .._page_chat import ChatDrawer, ChatNavPanel, ChatSidebar
 
@@ -42,6 +43,7 @@ __all__ = [
     "ChatClient",
     "ChatGreeting",
     "HistoryOptions",
+    "HistoryReady",
     "ChatMessage",
     "ChatMessageDict",
     "ConversationMeta",
