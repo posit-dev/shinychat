@@ -1078,6 +1078,87 @@ test_that("provider errors record the live turns and cancellation never leaks in
   })
 })
 
+test_that("tool displays and thrown errors survive capture and follow-ups", {
+  calls <- 0L
+  tool <- ellmer::tool(
+    function() {
+      calls <<- calls + 1L
+      if (calls == 1L) {
+        return(ellmer::ContentToolResult(
+          value = "found",
+          extra = list(
+            display = tool_result_display(
+              title = "Looked it up",
+              icon = htmltools::HTML("<i class=\"lookup-icon\"></i>")
+            )
+          )
+        ))
+      }
+      stop("boom")
+    },
+    name = "lookup",
+    description = "Look something up"
+  )
+  client <- deterministic_tool_chat(NULL, tool)
+  store <- FileConversationStore$new(withr::local_tempdir())
+  partition <- conversation_partition("chat", "u1")
+
+  with_hist_v2_chat(client, store, {
+    owner <- resolve_history_owner(session, "chat")
+    for (exchange in 1:3) {
+      submit_chat_input(session, paste("go", exchange))
+      wait_for(session, function() {
+        identical(owner$record@response_count, as.integer(exchange)) &&
+          identical(
+            owner$record@nodes[[paste0(
+              "n_",
+              sprintf("%04d", exchange)
+            )]]@checkpoint,
+            "valid"
+          )
+      })
+      rec <- only_record(store, partition)
+      expect_identical(
+        ts_resolved(rec, paste0("n_", sprintf("%04d", exchange))),
+        ts_canon(get_turns_recorded(client))
+      )
+    }
+  })
+
+  rec <- only_record(store, partition)
+  turns <- hist_v2_resolve_turns(hist_v2_record_from_list(rec), "n_0003")
+  expect_no_error(lapply(
+    turns,
+    ellmer::contents_replay,
+    tools = client$get_tools()
+  ))
+  results <- lapply(c(3L, 7L, 11L), function(index) {
+    turns[[index]]$props$contents[[1]]$props
+  })
+  expect_s3_class(
+    results[[1]]$extra$display,
+    "shinychat_tool_result_display"
+  )
+  expect_identical(results[[1]]$extra$display$title, "Looked it up")
+  expect_identical(lapply(results[2:3], `[[`, "error"), list("boom", "boom"))
+})
+
+test_that("capture rejects unrestorable snapshots and delta suffixes", {
+  unsafe <- ellmer::contents_record(ellmer::Turn(
+    "user",
+    list(ellmer::ContentToolResult(value = new("externalptr")))
+  ))
+
+  expect_error(
+    hist_v2_turns_entry_for(NULL, list(unsafe)),
+    "Could not preserve a recorded turn for conversation history"
+  )
+  expect_error(
+    hist_v2_turns_entry_for(list(), list(unsafe)),
+    "Could not preserve a recorded turn for conversation history"
+  )
+})
+
 test_that("recorded turns keep their R types through the store's JSON", {
   turn <- ellmer::AssistantTurn(
     list(ellmer::ContentText("hi")),

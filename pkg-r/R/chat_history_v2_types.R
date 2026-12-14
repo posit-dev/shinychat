@@ -453,16 +453,23 @@ hist_v2_root_id <- function(record) {
   roots
 }
 
-# Serialize one recorded (contents_record) turn to canonical JSON for
-# prefix comparison. Unboxing scalars and sorting nothing: ellmer's recorded
-# shape is stable, and canonical equality only needs identical wire bytes.
+# Serialize one recorded (contents_record) turn to canonical JSON for prefix
+# comparison. This preserves classed values such as tool-result displays.
+# Decode it too: serializeJSON() writes some values that unserializeJSON()
+# cannot restore, and capture must reject those before publishing a checkpoint.
 hist_v2_canonical_turn_json <- function(recorded_turn) {
-  jsonlite::toJSON(
-    recorded_turn,
-    auto_unbox = TRUE,
-    digits = 17,
-    null = "null",
-    pretty = FALSE
+  tryCatch(
+    {
+      json <- jsonlite::serializeJSON(recorded_turn, digits = 17)
+      jsonlite::unserializeJSON(json)
+      json
+    },
+    error = function(e) {
+      rlang::abort(
+        "Could not preserve a recorded turn for conversation history.",
+        parent = e
+      )
+    }
   )
 }
 
@@ -488,6 +495,9 @@ hist_v2_recorded_turns_baseline <- function(record, node_id) {
 # truncation, rewritten earlier turns, or no usable baseline, signalled by a
 # NULL `parent_turns`) stores a complete snapshot.
 hist_v2_turns_entry_for <- function(parent_turns, child_turns) {
+  # Validate every turn, including snapshots and suffixes that prefix
+  # comparison does not inspect.
+  child_json <- lapply(child_turns, hist_v2_canonical_turn_json)
   if (is.null(parent_turns)) {
     return(new_hist_v2_state_entry(
       kind = "shinychat:turns",
@@ -500,7 +510,7 @@ hist_v2_turns_entry_for <- function(parent_turns, child_turns) {
   is_prefix <- length(child_turns) >= n_parent &&
     (n_parent == 0L ||
       identical(
-        lapply(child_turns[seq_len(n_parent)], hist_v2_canonical_turn_json),
+        child_json[seq_len(n_parent)],
         lapply(parent_turns, hist_v2_canonical_turn_json)
       ))
   if (is_prefix) {

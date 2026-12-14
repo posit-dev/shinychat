@@ -1,5 +1,21 @@
 get_turns_recorded <- function(client) {
-  lapply(client$get_turns(), ellmer::contents_record)
+  lapply(client$get_turns(), function(turn) {
+    recorded <- ellmer::contents_record(turn)
+    recorded$props$contents <- lapply(
+      recorded$props$contents,
+      function(content) {
+        error <- content$props$error
+        if (inherits(error, "condition")) {
+          # A thrown tool's call can retain its ToolDef. serializeJSON() writes
+          # that language object but cannot read it back; ellmer also accepts
+          # the condition's message as the persisted tool error.
+          content$props$error <- conditionMessage(error)
+        }
+        content
+      }
+    )
+    recorded
+  })
 }
 
 get_client_info <- function(client) {
