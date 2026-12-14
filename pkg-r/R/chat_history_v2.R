@@ -1829,7 +1829,15 @@ HistoryOwnerV2 <- R6::R6Class(
       )
       for (callback in private$ready_callbacks) {
         tryCatch(
-          callback(context),
+          # The dispatch runs outside a flush context, so callbacks get the
+          # owner's session as their reactive domain (chat_append() without
+          # `session=` works) and reads are isolated, like
+          # `dispatch_restore()`: startup work must not create reactive
+          # dependencies here.
+          shiny::withReactiveDomain(
+            private$session,
+            shiny::isolate(callback(context))
+          ),
           error = function(e) {
             rlang::warn(
               "Could not run the history on_ready callback",

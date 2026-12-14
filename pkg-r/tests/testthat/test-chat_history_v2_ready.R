@@ -21,10 +21,6 @@ ready_display <- function(node) {
   )
 }
 
-ready_latest_action <- function(spy, type) {
-  NULL
-}
-
 ready_latest_update <- function(spy) {
   updates <- Filter(
     function(action) identical(action$type, "history_update"),
@@ -196,6 +192,29 @@ test_that("an on_ready callback error warns and later callbacks still run", {
       )
       expect_length(seen, 1L)
       expect_true(resolve_history_owner(session, "chat")$ready())
+    }
+  )
+})
+
+test_that("an on_ready callback can read reactives and append without session=", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(
+    deterministic_chat(),
+    store,
+    scope = NULL,
+    {
+      seen <- list()
+      chat$history$on_ready(function(ready) {
+        seen$ran <<- TRUE
+        # A reactive read works without erroring the callback.
+        seen$id <<- shiny::isolate(chat$history$conversation_id())
+        # The session comes from the reactive domain, not an argument.
+        sync(chat_append("chat", "seeded by ready"))
+      })
+      session$setInputs(chat_history_browser_token = "tok")
+      wait_for(session, function() isTRUE(seen$ran))
+      expect_null(seen$id)
+      wait_for(session, function() length(store$puts) >= 1L)
     }
   )
 })
