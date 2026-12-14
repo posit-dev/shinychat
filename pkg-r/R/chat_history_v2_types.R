@@ -453,11 +453,25 @@ hist_v2_root_id <- function(record) {
   roots
 }
 
+# External pointers do not survive R serialization: base serialize()
+# replaces them with NULL, so a JSON roundtrip would silently drop them
+# (older R versions even restore the empty stub without erroring). Refuse
+# them up front so capture fails safely on every R version.
+hist_v2_contains_externalptr <- function(x) {
+  if (is.list(x)) {
+    return(any(vapply(x, hist_v2_contains_externalptr, logical(1))))
+  }
+  inherits(x, "externalptr")
+}
+
 # Serialize one recorded (contents_record) turn to canonical JSON for prefix
 # comparison. This preserves classed values such as tool-result displays.
 # Decode it too: serializeJSON() writes some values that unserializeJSON()
 # cannot restore, and capture must reject those before publishing a checkpoint.
 hist_v2_canonical_turn_json <- function(recorded_turn) {
+  if (hist_v2_contains_externalptr(recorded_turn)) {
+    rlang::abort("Could not preserve a recorded turn for conversation history.")
+  }
   tryCatch(
     {
       json <- jsonlite::serializeJSON(recorded_turn, digits = 17)
