@@ -1144,7 +1144,24 @@ def test_metadata_is_carried_verbatim() -> None:
     assert entry.mode == "snapshot"
     assert entry.data == {"slider": "42"}
     assert imported.bookmark_state_id == "abc123"
+    # A v1 state id's legacy pointer always follows the leaf, so the import
+    # records the imported active leaf as the node it was minted for.
+    assert imported.bookmark_node_id == imported.active_leaf
     assert imported.next_node_seq == 7
+
+
+def test_import_without_state_id_leaves_node_id_unset() -> None:
+    record = _linear_record(
+        ui=[_ui("user", "Hello"), _ui("assistant", "Hi there")],
+        turns=[
+            _chatlas_turn("user", "Hello"),
+            _chatlas_turn("assistant", "Hi there"),
+        ],
+    )
+    imported = import_v1_record(record)
+
+    assert imported.bookmark_state_id is None
+    assert imported.bookmark_node_id is None
     assert imported.id == record.id
     assert imported.created_at == record.created_at
     assert imported.updated_at == record.updated_at

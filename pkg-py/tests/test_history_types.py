@@ -334,6 +334,16 @@ def test_bookmark_state_id_round_trips():
     assert loaded.bookmark_state_id == "abc123"
 
 
+def test_bookmark_node_id_round_trips():
+    rec = new_conversation_record_v2(title="t", client_info={})
+    rec.bookmark_state_id = "abc123"
+    rec.bookmark_node_id = rec.active_leaf
+    raw = rec.model_dump(mode="json")
+    loaded = ConversationRecordV2.model_validate(raw)
+    assert loaded.bookmark_state_id == "abc123"
+    assert loaded.bookmark_node_id == rec.active_leaf
+
+
 def test_append_linear_populates_children():
     rec = new_conversation_record(title="t")
     n1 = rec.append_linear(turn("user", "hi"))
@@ -584,6 +594,8 @@ def test_conversation_record_upgrades_a_v1_dict():
     assert imported.id == "c_v1"
     assert imported.title == "legacy"
     assert imported.bookmark_state_id == "st1"
+    # The upgrade records the active leaf as the node the state id is for.
+    assert imported.bookmark_node_id == imported.active_leaf
     # The v1 user/assistant pair became one exchange on the active path.
     (exchange_id,) = [
         nid
