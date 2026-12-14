@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import inspect
 import json
 import sys
@@ -1007,6 +1008,90 @@ def test_response_settlement_auto_bookmarks_source_before_new_chat():
             ],
         }
     ]
+
+
+@pytest.mark.skipif(
+    tuple(
+        int(part)
+        for part in importlib.metadata.version("shiny").split(".")[:2]
+    )
+    < (1, 9),
+    reason="py-shiny 1.9.0 runs each effect context in its own task, so a "
+    "round-finished callback no longer waits for in-flight effects",
+)
+def test_bookmark_on_response_from_pump_during_inflight_effect():
+    """bookmark_on="response" bookmarks a settled response while a concurrent
+    effect is still in flight.
+
+    py-shiny 1.9+ starts each effect context in its own task and invokes the
+    round-finished callbacks (on_flushed -> the settlement pump) without
+    waiting for async effect bodies. The bookmark therefore lands mid-effect:
+    the pump must neither wait for the effect nor deadlock with it, and the
+    bookmarked transcript is the settled response, not a half-applied view.
+    """
+    session = _BookmarkSession()
+    bookmark_applied = asyncio.Event()
+
+    class _SignallingBookmarkRecorder(_BookmarkRecorder):
+        def __init__(self) -> None:
+            super().__init__()
+            self.applied = bookmark_applied
+
+        async def __call__(self) -> None:
+            await super().__call__()
+            self.applied.set()
+
+    # Replace the recorder before enable_bookmarking() registers its
+    # on_bookmark callbacks on it.
+    session.bookmark = _SignallingBookmarkRecorder()
+
+    with session_context(cast(Session, session)):
+        chat = Chat("response_settlement_bookmark_inflight", history=False)
+        chat.enable_bookmarking(cast(Any, _BookmarkClient()))
+        run_async(lambda: chat.append_message("source response"))
+
+        effect_started = asyncio.Event()
+        release_effect = asyncio.Event()
+
+        @reactive.effect
+        async def gated_effect() -> None:
+            effect_started.set()
+            await release_effect.wait()
+
+        async def _exercise() -> None:
+            flush = asyncio.create_task(reactive.flush())
+            await effect_started.wait()
+
+            # The round-finished callbacks deliver the settlement (on_flushed
+            # -> the settlement pump -> _auto_bookmark) while the gated effect
+            # is still suspended: the bookmark neither waits for the effect
+            # nor deadlocks with it. Under a serial round (pre-1.9) the flush
+            # would hold the round open until the effect finished, which is
+            # what the skipif above guards.
+            await bookmark_applied.wait()
+            assert not flush.done()
+            assert not release_effect.is_set()
+            assert len(session.bookmark.states) == 1
+            assert session.bookmark.states[0][
+                "response_settlement_bookmark_inflight--msgs"
+            ] == [
+                {
+                    "role": "assistant",
+                    "segments": [
+                        {"content": "source response", "content_type": "markdown"}
+                    ],
+                }
+            ]
+
+            release_effect.set()
+            await flush
+
+        run_async(_exercise)
+
+    assert chat.messages() == (
+        ChatMessageDict(content="source response", role="assistant"),
+    )
+    assert not chat._pending_response_settlements
 
 
 def test_cancelled_settlement_waiter_keeps_the_shared_delivery_running():
