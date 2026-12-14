@@ -313,7 +313,9 @@ def _bookmark_restore_hooks(
     state id was minted for the restored selection (a target with none, or
     one minted for another node, gets url=None, clearing any stale query);
     sibling navigation re-mints for the new selection and clears the query
-    when the mint does not publish."""
+    when the mint does not publish and the selection is still the leaf the
+    mint was for (a mint that loses a race to a newer navigation leaves the
+    address bar to that navigation's own hook)."""
 
     async def _mint(record: ConversationRecordV2) -> bool:
         """Mint a fresh server bookmark for ``record``'s live pointer.
@@ -403,6 +405,7 @@ def _bookmark_restore_hooks(
         # rather than clear it.
         if pointer is None or recorder.source_isolated:
             return
+        _conversation_id, minted_leaf = pointer
         try:
             published = await _mint(record)
         except Exception as exc:
@@ -412,7 +415,20 @@ def _bookmark_restore_hooks(
                 stacklevel=1,
             )
             published = False
-        if not published:
+        if published:
+            return
+        # Keep the address bar truthful only when it is still wrong. A
+        # sibling navigation can start while this hook's mint is in flight
+        # (handle_navigate runs hooks after releasing input); if its mint
+        # already published a pointer for the newer selection, clearing here
+        # would erase it. A failed settle rolls back to the minted leaf, so
+        # the leaf still matches and the query is cleared as before.
+        live = recorder.record
+        if (
+            live is not None
+            and live.id == record.id
+            and live.active_leaf == minted_leaf
+        ):
             await controller.send_navigate(None, record.id)
 
     async def _on_evict(conv_id: str) -> None:

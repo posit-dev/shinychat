@@ -6818,6 +6818,63 @@ async def test_v2_navigation_on_navigated_failure_warns_and_does_not_fail():
 
 
 @pytest.mark.anyio
+async def test_v2_navigation_stale_mint_does_not_clear_newer_selection_url():
+    """A mint that loses a race to a newer navigation must not clear the
+    address bar: the newer selection's own hook owns the URL.
+
+    ``handle_navigate`` runs ``on_navigated`` after the destructive block
+    has released input, so a second sibling navigation can start while the
+    first mint's ``do_bookmark()`` is still in flight. The first mint then
+    settles against a moved leaf and publishes nothing; clearing the query
+    here would erase the pointer the second navigation's mint already
+    published. The hook re-reads the live leaf and clears only when it is
+    still the leaf it minted for.
+    """
+    store = InMemoryConversationStore()
+    controller, chat, _adapter, _store, _original, replacement = (
+        _make_v2_navigation_controller(store=store)
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+
+    class _RacingBookmark:
+        """A bookmark whose mint is overtaken by a second navigation."""
+
+        def __init__(self) -> None:
+            self._callback: Callable[[str], Any] | None = None
+
+        def on_bookmarked(
+            self, callback: Callable[[str], Any]
+        ) -> Callable[[], None]:
+            self._callback = callback
+            return lambda: None
+
+        async def do_bookmark(self) -> None:
+            assert self._callback is not None
+            # Simulate the second sibling navigation moving the active leaf
+            # while this mint is in flight, before its settle runs.
+            async with recorder.lock:
+                await recorder.persist_active_leaf_locked(
+                    record, replacement
+                )
+            await self._callback("?_state_id_=minted02")
+
+    hooks = _bookmark_restore_hooks(controller, _RacingBookmark())
+    assert hooks.on_navigated is not None
+    controller.on_navigated = hooks.on_navigated
+
+    # The first navigation mints for the leaf it navigated to; mid-mint the
+    # leaf moves on, so the mint settles stale and publishes nothing.
+    await controller.handle_navigate(2, "prev", request_id="first")
+    assert record.active_leaf == replacement
+
+    # The stale mint did not clear the address bar.
+    assert _nav_actions(chat) == []
+
+
+@pytest.mark.anyio
 async def test_v2_resubmit_rewinds_parent_prefix_and_new_input_creates_sibling():
     controller, chat, adapter, store, first, target = (
         _make_v2_resubmit_controller()
