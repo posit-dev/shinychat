@@ -28,7 +28,7 @@ from ._history_title import TitleFn
 
 # NB: shiny is imported lazily inside methods throughout this module; a
 # top-level import would be circular (shiny.ui._chat imports shinychat).
-from ._history_types import ConversationRecordV2
+from ._history_types import ConversationRecordV2, HistoryReady
 
 if TYPE_CHECKING:
     from htmltools import HTML, Tag, TagList
@@ -376,6 +376,7 @@ class ChatHistory:
         self._controller: HistoryController | None = None
         self._save_callbacks: "list[Callable[[dict[str, Any]], None]]" = []
         self._restore_callbacks: "list[Callable[[dict[str, Any]], None]]" = []
+        self._ready_callbacks: "list[Callable[[HistoryReady], Any]]" = []
         self._effects: "list[Effect_]" = []
         self._session_end_cancel: "Callable[[], None] | None" = None
         self._on_session_end: "Callable[[], None] | None" = None
@@ -683,6 +684,58 @@ class ChatHistory:
         self._restore_callbacks.append(fn)
         return fn
 
+    def on_ready(
+        self, fn: "Callable[[HistoryReady], Any]"
+    ) -> "Callable[[HistoryReady], Any]":
+        """
+        Decorator. Register a callback that runs once the initial history
+        decision is made and the chat accepts programmatic work.
+
+        While history decides whether to restore a saved conversation or
+        start a fresh one, ``Chat.append_message()`` and the message stream
+        methods are rejected, so startup work such as seeding a model
+        conversation cannot run on its own schedule. Register a callback
+        here instead::
+
+            @chat.history.on_ready
+            async def _(ready):
+                if not ready.restored:
+                    await chat.append_message("Ready when you are.")
+
+        The callback receives a :class:`~shinychat.types.HistoryReady` with
+        three fields:
+
+        * ``restored``: ``True`` if a saved conversation was restored,
+          ``False`` for a fresh chat. A restore that failed and recovered to
+          a fresh chat reports ``False``, and the callback runs once.
+        * ``read_only``: ``True`` if the active conversation can't be
+          continued, such as a restored conversation whose app state could
+          not be restored. The callback runs for read-only restores and
+          decides what to do.
+        * ``conversation_id``: the active conversation ID, or ``None`` for a
+          fresh chat.
+
+        The callback may be sync or async. It runs after the chat accepts
+        programmatic work and after a configured ``greeting`` resolves.
+        (Welcome text belongs in ``greeting``; it is not recorded in the
+        conversation.) It runs for the initial decision only, not for later
+        New chat, deletion, or conversation switches, and it is never a
+        replacement for ``on_restore``: starting it never calls
+        ``on_restore``, and a fresh chat has nothing to restore. History does
+        not replay any append that was dropped before this point and does
+        not own what the callback starts, so a callback that starts a stream
+        is responsible for it.
+
+        If a callback raises an ordinary ``Exception``, history warns and
+        continues with the remaining callbacks. Cancellation and other
+        ``BaseException`` failures propagate.
+
+        Multiple callbacks can be registered and run in registration order.
+        Safe to call before ``enabled = True``.
+        """
+        self._ready_callbacks.append(fn)
+        return fn
+
     def setup_greeting(
         self,
         greeting: "str | HTML | Tag | TagList | ChatGreeting | Callable[..., Any]",
@@ -747,6 +800,7 @@ class ChatHistory:
             client=chat_client,
             save_callbacks=self._save_callbacks,
             restore_callbacks=self._restore_callbacks,
+            ready_callbacks=self._ready_callbacks,
             max_store_bytes=max_store_bytes,
         )
         self._controller = controller
@@ -917,6 +971,7 @@ class ChatHistory:
                 await controller.send_history_update()
             self._initial_history_initialized = True
             await controller.notify_settled(restored)
+            await controller.notify_ready(restored)
 
         @reactive.effect(priority=10_000)
         async def _init_history():
@@ -953,6 +1008,11 @@ class ChatHistory:
                     # This is the final notification boundary for initial
                     # recovery; do not leave a marker on a reused exception.
                     _restore_failure_was_notified(error)
+                    # The recovered fresh chat is the initial decision. Ready
+                    # fires here, once, but only if the cleanup released
+                    # admission; otherwise nothing is ready yet.
+                    if self._initial_history_initialized:
+                        await controller.notify_ready(False)
                     return False
                 return True
 

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### New features
+
+* `@chat.history.on_ready` registers a callback that runs once the initial history decision is made and the chat accepts programmatic work. While history decides between restoring a saved conversation and starting a fresh one, `Chat.append_message()` warns and discards its message and the stream methods raise, so startup work such as seeding a model conversation belongs here. The callback receives a `shinychat.types.HistoryReady` with `restored`, `read_only`, and `conversation_id`; it runs after the configured greeting resolves, for the initial decision only, and it is not a replacement for `on_restore` (a fresh chat has nothing to restore, and starting it never calls `on_restore`). Callbacks may be sync or async and run in registration order; an ordinary error warns and the remaining callbacks still run. (#492)
+
 ## [0.8.0] - 2026-12-11
 
 ### Breaking changes

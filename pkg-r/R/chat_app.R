@@ -176,6 +176,25 @@
 #'       shinychat language (then `on_restore` is not called); problems with
 #'       the saved model context or the store during restore are handled
 #'       separately and are not caused by `on_restore`.
+#'       `history$on_ready(fn)` registers a callback that runs once, after
+#'       the initial restore-or-fresh decision has opened history and the
+#'       greeting has been dispatched. While history loads, appended content
+#'       is displayed but not saved, so startup work that must be recorded —
+#'       seeding the model's conversation, for example — belongs here
+#'       instead. The callback receives a list with three fields: `restored`
+#'       (`TRUE` when a saved conversation was restored, `FALSE` for a fresh
+#'       chat, including a restore that failed and recovered), `read_only`
+#'       (`TRUE` when the active conversation can't be continued, such as a
+#'       restored conversation whose app state could not be restored; the
+#'       callback decides what to do), and `conversation_id` (`NULL` for a
+#'       fresh chat). Welcome text belongs in `greeting`; it is not recorded
+#'       in the conversation. It runs for the initial decision only, not for
+#'       a later New chat, deletion, or conversation switch, and it is never
+#'       a replacement for `on_restore`: history does not replay an append
+#'       that was dropped before this point, and the callback owns anything
+#'       it starts, including a stream. Multiple callbacks run in
+#'       registration order; a callback that errors warns and the remaining
+#'       callbacks still run.
 #'     * `last_error`: A reactive value holding the condition from the most
 #'       recent response if it failed, and `NULL` otherwise. Both a finished
 #'       and a failed response read as `"idle"` in `status`, so this is what
@@ -1163,6 +1182,14 @@ chat_server <- function(
     ctrl <- resolve_history_owner(session, id)
     if (!is.null(ctrl)) {
       ctrl$add_restore_callback(fn)
+    }
+    invisible(fn)
+  }
+
+  hist_env$on_ready <- function(fn) {
+    ctrl <- resolve_history_owner(session, id)
+    if (!is.null(ctrl)) {
+      ctrl$add_ready_callback(fn)
     }
     invisible(fn)
   }
