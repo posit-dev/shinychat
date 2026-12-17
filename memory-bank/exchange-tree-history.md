@@ -274,6 +274,8 @@ Python paths are relative to `pkg-py/`; R paths (second table) are relative to `
 
 The shared matrices in `tests/shared/` cover tree behavior, values, checkpoint validity, rewritten turns, stores, and legacy import; the message-transcript matrix (`pkg-py/tests/fixtures/message-transcript-matrix.json`) is Python-only. Tests must distinguish captured state, persisted state, navigation eligibility, restored display, and live client context—a happy-path transcript is not proof of all five. Earlier design notes' delta-by-default capture against a global baseline, chunk-persistence writer, and separate public navigation hook have been superseded; they must not override this reference. The exact-prefix, branch-parent-baseline deltas described above are the current turn-storage policy, not a revival of the superseded global-baseline mechanism.
 
+Browser proof that a stale `history_transition_complete` cannot release a newer transition's marker lives in `pkg-py/tests/playwright/chat/history_transition_provenance/`, which holds and forwards the real completion frames through a Playwright WebSocket proxy across a custom-element remount (Python-only: the harness needs `route_web_socket`, which the R CI job does not run).
+
 ### R entry points
 
 Paths are relative to `pkg-r/`. Symbols are in `R/chat_history_v2.R` (usually methods of `HistoryOwnerV2`) unless another file is named. Tests are in `tests/testthat/`.

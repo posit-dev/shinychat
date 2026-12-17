@@ -31,17 +31,6 @@ def start_transition(page: Page, operation: str) -> None:
     ).click()
 
 
-def remount_chat(page: Page) -> None:
-    page.locator("#chat").evaluate(
-        """element => {
-            const parent = element.parentElement;
-            element.remove();
-            setTimeout(() => parent?.appendChild(element), 25);
-        }"""
-    )
-    expect(page.locator("#chat")).to_be_visible(timeout=10_000)
-
-
 @pytest.mark.parametrize("operation", ["new", "delete"])
 def test_active_history_transition_preserves_draft_until_explicit_resubmit(
     page: Page, local_app: ShinyAppProc, operation: str
@@ -82,54 +71,3 @@ def test_active_history_transition_preserves_draft_until_explicit_resubmit(
     expect(page.get_by_role("button", name="Send message")).to_be_enabled()
     page.get_by_role("button", name="Send message").click()
     controller.OutputText(page, "submissions").expect_value("2", timeout=30_000)
-
-
-def test_remount_stale_completion_cannot_clear_new_marker(
-    page: Page, local_app: ShinyAppProc
-) -> None:
-    page.goto(local_app.url)
-    chat = ChatController(page, "chat")
-    expect(chat.loc).to_be_visible(timeout=30_000)
-
-    chat.set_user_input("seed")
-    expect(chat.loc_input_button).to_be_enabled(timeout=30_000)
-    chat.send_user_input(method="enter")
-    chat.expect_latest_message("echo: seed", timeout=30_000)
-    controller.OutputText(page, "submissions").expect_value("1")
-
-    # Start a real active New transition, then unmount/re-mount the custom
-    # element while its server handler is awaiting persistence.
-    start_transition(page, "new")
-    remount_chat(page)
-
-    # The first transition completes against the remounted store.
-    controller.OutputText(page, "transition_events").expect_value(
-        "new-started,new-finished", timeout=30_000
-    )
-
-    # Create an active conversation again, then start a second New transition.
-    # The fixture sends the first request's completion while this second
-    # marker is pending, making it a genuine stale completion.
-    chat.set_user_input("after-remount")
-    chat.send_user_input(method="enter")
-    chat.expect_latest_message("echo: after-remount", timeout=30_000)
-    controller.OutputText(page, "submissions").expect_value("2")
-
-    start_transition(page, "new")
-    chat.set_user_input("blocked-by-new")
-    expect(chat.loc_input).to_have_text("stale-completion-ack", timeout=30_000)
-    expect(page.get_by_role("button", name="Send message")).to_be_disabled()
-    chat.loc_input.fill("blocked-by-new")
-    chat.send_user_input(method="enter")
-
-    # The stale completion must not release the second marker. The attempted
-    # input remains client-side and is not counted by the server.
-    controller.OutputText(page, "transition_events").expect_value(
-        "new-started,new-finished,new-started,stale-completion-sent,new-finished",
-        timeout=30_000,
-    )
-    controller.OutputText(page, "submissions").expect_value("2")
-
-    chat.send_user_input(method="enter")
-    controller.OutputText(page, "submissions").expect_value("3", timeout=30_000)
-    chat.expect_latest_message("echo: blocked-by-new", timeout=30_000)
