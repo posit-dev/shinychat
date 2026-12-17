@@ -247,6 +247,16 @@ class _FakeChat:
         self._session = None
         self._destructive_history_transaction: object | None = None
 
+    # The recorder's accepted-input settlement wait: the offline stand-in has
+    # no response pump, so nothing is ever owed.
+    _destructive_history_blocks_input = False
+
+    def _response_settlement_owed(self) -> bool:
+        return False
+
+    async def _await_response_settlements_before_input(self) -> bool:
+        return True
+
     def _messages_for_bookmark(self) -> list[Any]:
         return self.messages
 
@@ -9717,7 +9727,11 @@ async def test_stream_capture_survives_process_kill_and_file_store_reload(
                 on_stream_updated=recorder.stream_updated,
                 on_stream_finished=recorder.stream_finished,
             )
-            controller.chat = SimpleNamespace(_transcript=transcript)
+            controller.chat = SimpleNamespace(
+                _transcript=transcript,
+                _destructive_history_blocks_input=False,
+                _response_settlement_owed=lambda: False,
+            )
 
             if sys.argv[2] == "pre-input-start":
                 await transcript.start_stream(

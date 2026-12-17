@@ -613,6 +613,41 @@ test_that("views that must not record display the append and leave the record al
   }
 })
 
+# Unlike the `initializing` case above, which pokes the phase directly, this
+# holds admission closed through the real `decide_initial()` path: in browser
+# mode the one-time restore observer only fires when the restore input is set
+# (R/chat_history_v2.R decide_initial), so the initial decision stays pending
+# until the input arrives.
+test_that("a pending initial restore decision displays appends without recording them", {
+  store <- LoggingStore$new()
+  with_hist_v2_chat(deterministic_chat(), store, restore_mode = "browser", {
+    owner <- resolve_history_owner(session, "chat")
+    expect_true(isTRUE(inputless_private(owner)$phases$initializing))
+
+    # No warning: unlike the Python suppressed append, the display is not
+    # an error the user must hear about (see the R divergences note in
+    # memory-bank/exchange-tree-history.md).
+    shown <- length(spy$messages)
+    expect_no_warning(
+      sync(chat_append("chat", "displayed but unrecorded", session = session))
+    )
+    expect_gt(length(spy$messages), shown)
+    expect_length(store$puts, 0L)
+    expect_null(owner$record)
+
+    # The restore input resolving to an empty id decides the empty chat and
+    # opens admission; the next append records.
+    session$setInputs(chat_history_current_id = "")
+    expect_null(inputless_private(owner)$phases$initializing)
+    sync(chat_append("chat", "recorded after admission", session = session))
+    expect_length(store$puts, 1L)
+    expect_identical(
+      inputless_display(store$puts[[1]]$nodes[[store$puts[[1]]$active_leaf]]),
+      "assistant: recorded after admission"
+    )
+  })
+})
+
 test_that("an unusable selected leaf displays the append without recording it", {
   store <- LoggingStore$new()
   with_hist_v2_chat(deterministic_chat(), store, {

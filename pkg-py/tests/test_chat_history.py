@@ -853,6 +853,175 @@ async def test_v2_successful_bookmark_pointer_suppresses_then_admits_root_append
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("restore_mode", "target_id"),
+    [
+        ("none", None),
+        ("browser", None),
+        ("url", None),
+        ("browser", "c_target"),
+        ("url", "c_target"),
+        ("bookmark", "c_target"),
+    ],
+)
+async def test_v2_startup_round_send_stall_suppresses_appends(
+    restore_mode: str,
+    target_id: str | None,
+) -> None:
+    """A stall in the startup round's first client send holds admission closed.
+
+    The first send_custom_message of the startup round is the stall point:
+    finish_initial's send_history_update in fresh mode ("none"), or the
+    restore replay/metadata send in the restore modes, both before the
+    initial decision completes. While that send is suspended, every append
+    entry point is refused without mutating the transcript, the record, the
+    store, or the wire; releasing the send flips the readiness flag and the
+    next append is admitted into the record.
+    """
+    chat_id = f"startup_stall_{restore_mode}_{target_id or 'fresh'}"
+    session = _LiveSession()
+    store = InMemoryConversationStore()
+    history_ids = HistoryInputIds.for_chat(ResolvedId(chat_id))
+    if restore_mode == "bookmark":
+        session.bookmark.store = "server"
+        session.bookmark._restore_context = MagicMock(
+            active=True,
+            values={
+                f"{chat_id}_history_exchange_pointer": {
+                    "conversation_id": target_id,
+                    "node_id": "n_0000",
+                }
+            },
+        )
+    else:
+        session.input[history_ids.browser_token] = reactive.Value("token")
+        if target_id is not None:
+            input_id = (
+                history_ids.current_id
+                if restore_mode == "browser"
+                else history_ids.url_id
+            )
+            session.input[input_id] = reactive.Value(target_id)
+        else:
+            # An unset restore input raises SilentException out of
+            # _init_history's input read, so no send would ever stall. An
+            # empty string is the no-restored-conversation read: it routes
+            # the decision through the same fresh finish_initial send the
+            # "none" mode takes.
+            input_id = (
+                history_ids.current_id
+                if restore_mode == "browser"
+                else history_ids.url_id
+            )
+            session.input[input_id] = reactive.Value("")
+    if target_id is not None:
+        await store.put(
+            ConversationPartition(chat_id=chat_id, scope="test"),
+            new_conversation_record_v2(
+                title="target",
+                id=target_id,
+                client_info={},
+            ),
+        )
+    handlers: dict[str, Callable[[], Awaitable[None]]] = {}
+
+    with (
+        patch.object(reactive, "effect", _capture_history_effects(handlers)),
+        session_context(cast(Any, session)),
+    ):
+        chat = Chat(
+            chat_id,
+            client=cast(Any, _MockClient()),
+            history=HistoryOptions(
+                store=store,
+                scope="test",
+                restore_mode=restore_mode,  # type: ignore[arg-type]
+            ),
+        )
+
+    try:
+        controller = chat.history._controller
+        assert controller is not None
+        recorder = controller._exchange_recorder
+        assert recorder is not None
+        assert not chat.history._initial_history_initialized
+
+        # Stall the startup round's first send to the client. Whatever runs
+        # first -- the fresh history_update or the restore replay/metadata
+        # send -- suspends before it reaches the wire.
+        send_started = asyncio.Event()
+        release_send = asyncio.Event()
+        stalled = asyncio.Event()
+        original_send = session.send_custom_message
+
+        async def stalling_send(type: str, message: object) -> None:
+            if not stalled.is_set():
+                stalled.set()
+                send_started.set()
+                await release_send.wait()
+            await original_send(type, message)
+
+        session.send_custom_message = stalling_send  # type: ignore[method-assign]
+        stored_before = await store.list(
+            ConversationPartition(chat_id=chat_id, scope="test")
+        )
+
+        with session_context(cast(Any, session)), reactive.isolate():
+            init = asyncio.ensure_future(handlers["_init_history"]())
+        await send_started.wait()
+        assert not chat.history._initial_history_initialized
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            await chat._record_accepted_user_input_with_capture(
+                ChatMessage(content="blocked input", role="user")
+            )
+        with pytest.warns(UserWarning, match="The append was ignored because"):
+            await chat.append_message(object())
+        with pytest.raises(
+            RuntimeError, match="chat history is still initializing"
+        ):
+            await chat._append_message_chunk(
+                "", chunk="start", stream_id="blocked-stream"
+            )
+        with pytest.raises(
+            RuntimeError, match="chat history is still initializing"
+        ):
+            async with chat.message_stream_context() as stream:
+                await stream.append("blocked stream append")
+
+        # Nothing was displayed, recorded, stored, or sent to the client.
+        assert chat._transcript.read() == ()
+        assert chat._transcript.active_stream_id is None
+        assert recorder.record is None
+        assert session.messages == []
+        assert (
+            await store.list(
+                ConversationPartition(chat_id=chat_id, scope="test")
+            )
+        ) == stored_before
+
+        release_send.set()
+        await init
+        assert chat.history._initial_history_initialized
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            await chat.append_message("admitted append")
+        assert recorder.record is not None
+        active_leaf = recorder.record.active_leaf
+        assert active_leaf is not None
+        leaf = recorder.record.nodes[active_leaf]
+        assert leaf.input is None
+        assert [
+            message.as_stored_message().content
+            for message in cast(Any, leaf).messages
+        ] == ["admitted append"]
+    finally:
+        chat.destroy()
+
+
+@pytest.mark.anyio
 async def test_v2_initial_readiness_rejects_direct_input_without_mutation() -> (
     None
 ):
