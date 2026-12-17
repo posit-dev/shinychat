@@ -22,7 +22,7 @@ from contextlib import (
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, cast
+from typing import Any, Callable, cast, overload
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -45,6 +45,7 @@ from shinychat._chat_types import (
 from shinychat._history import (
     HistoryInputIds,
     HistoryOptions,
+    _bookmark_restore_hooks,
     do_bookmark_with_cleanup,
 )
 from shinychat._history_client import TurnsAdapter
@@ -2236,8 +2237,29 @@ def _v2_switch_target(state_id: str | None) -> ConversationRecordV2:
         data=[{"role": "system", "content": "restored"}],
     )
     target.open_exchange("n_0001", _stored_message("user", "restore me"))
+    target.finish_exchange("n_0001", "ok", None)
+    target.nodes["n_0001"].checkpoint = "valid"
     target.bookmark_state_id = state_id
     return target
+
+
+class _MintingBookmark:
+    """A fake server bookmark: every ``do_bookmark`` mints a fresh state id."""
+
+    def __init__(self) -> None:
+        self.count = 0
+        self._callback: Callable[[str], Any] | None = None
+
+    def on_bookmarked(
+        self, callback: Callable[[str], Any]
+    ) -> Callable[[], None]:
+        self._callback = callback
+        return lambda: None
+
+    async def do_bookmark(self) -> None:
+        self.count += 1
+        assert self._callback is not None
+        await self._callback(f"?_state_id_=minted{self.count:02d}")
 
 
 @pytest.mark.anyio
@@ -2327,6 +2349,51 @@ async def test_v2_switch_without_hook_emits_no_navigate():
     # Restore installs a detached copy: match the active record by id.
     assert recorder.record is not None
     assert recorder.record.id == target.id
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("node_id", "expected_url"),
+    [
+        ("n_0001", "?_state_id_=state_target"),
+        ("n_0009", None),
+        (None, None),
+    ],
+    ids=["matching", "stale", "unknown"],
+)
+async def test_v2_switch_publishes_state_id_only_for_the_restored_selection(
+    node_id: str | None, expected_url: str | None
+) -> None:
+    """The stored state id is published only when it was minted for the
+    restored selection: a stale node, or a state id with no recorded node,
+    clears the query instead of pointing the address bar at a node the
+    user did not choose."""
+    store = InMemoryConversationStore()
+    controller, _ = _make_controller(store=store)
+    chat = cast(_FakeChat, controller.chat)
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    existing = new_conversation_record_v2(
+        title="existing",
+        id="c_existing",
+        client_info={},
+    )
+    target = _v2_switch_target("state_target")
+    target.bookmark_node_id = node_id
+    await store.put(part(), target)
+    recorder.record = existing
+    controller._active_id.set(existing.id)
+
+    hooks = _bookmark_restore_hooks(controller, _MintingBookmark())
+    assert hooks.on_switch_restored is not None
+    controller.on_switch_restored = hooks.on_switch_restored
+
+    await controller.switch_to(target.id)
+
+    navs = _nav_actions(chat)
+    assert len(navs) == 1
+    assert navs[0]["url"] == expected_url
+    assert navs[0]["active_id"] == "c_target"
 
 
 @pytest.mark.anyio
@@ -5748,10 +5815,23 @@ def _make_v2_resubmit_controller() -> tuple[
     return controller, fake_chat, adapter, store, first, target
 
 
-def _make_v2_navigation_controller() -> tuple[
-    HistoryController, _FakeChat, _FakeAdapter, _RecordingStore, str, str
-]:
-    controller, store = _make_controller()
+@overload
+def _make_v2_navigation_controller(
+    store: None = None,
+) -> tuple[HistoryController, _FakeChat, _FakeAdapter, _RecordingStore, str, str]: ...
+
+
+@overload
+def _make_v2_navigation_controller(
+    store: ConversationStore,
+) -> tuple[HistoryController, _FakeChat, _FakeAdapter, ConversationStore, str, str]: ...
+
+
+def _make_v2_navigation_controller(
+    store: ConversationStore | None = None,
+) -> tuple[HistoryController, _FakeChat, _FakeAdapter, ConversationStore, str, str]:
+    controller, store = _make_controller(store=store)
+    assert store is not None
     fake_chat = cast(_FakeChat, controller.chat)
     adapter = cast(_FakeAdapter, controller.adapter)
     recorder = controller._exchange_recorder
@@ -6509,6 +6589,289 @@ async def test_v2_bookmark_settlement_discards_late_url_and_cleans_replacements(
     assert current is True
     assert cleanup == "state-first"
     assert record.bookmark_state_id == "state-replacement"
+    assert record.bookmark_node_id == original
+
+
+@pytest.mark.anyio
+async def test_v2_bookmark_settle_failure_rolls_back_state_and_node_id():
+    """A failed settle write rolls the state id AND the node id back."""
+
+    class _FailingPutStore(InMemoryConversationStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = False
+
+        async def put(
+            self, partition: ConversationPartition, record: Any
+        ) -> None:
+            if self.fail:
+                raise RuntimeError("injected put failure")
+            await super().put(partition, record)
+
+    store = _FailingPutStore()
+    controller, _chat, _adapter, _store, _original, _replacement = (
+        _make_v2_navigation_controller(store=store)
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+    pointer = await recorder.bookmark_pointer(record)
+    assert pointer is not None
+
+    current, _cleanup = await recorder.settle_bookmark_state_id(
+        pointer[0], pointer[1], "state-a"
+    )
+    assert current is True
+    assert record.bookmark_state_id == "state-a"
+    assert record.bookmark_node_id == record.active_leaf
+
+    store.fail = True
+    with pytest.raises(RuntimeError, match="injected put failure"):
+        await recorder.settle_bookmark_state_id(
+            pointer[0], pointer[1], "state-b"
+        )
+
+    assert record.bookmark_state_id == "state-a"
+    assert record.bookmark_node_id == record.active_leaf
+
+
+# --- Sibling navigation re-mints the bookmark (ht4q) ----------------------
+
+
+class _SettleFailingStore(InMemoryConversationStore):
+    """Fails only the put that changes a conversation's bookmark state id.
+
+    A navigation's own leaf persist keeps the old state id and succeeds, so
+    only the mint's settle write fails — the same split R's
+    `session$bm$before` hook produces in test-chat_history_v2_bookmark_mode.R.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.armed = False
+        self._state_ids: dict[str, str | None] = {}
+
+    async def put(
+        self, partition: ConversationPartition, record: Any
+    ) -> None:
+        if self.armed:
+            previous = self._state_ids.get(record.id)
+            if (
+                isinstance(record, ConversationRecordV2)
+                and record.bookmark_state_id is not None
+                and record.bookmark_state_id != previous
+            ):
+                raise RuntimeError("injected settle failure")
+        await super().put(partition, record)
+        self._state_ids[record.id] = (
+            record.bookmark_state_id
+            if isinstance(record, ConversationRecordV2)
+            else None
+        )
+
+
+_URL_MATRIX_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "tests"
+    / "shared"
+    / "history-bookmark-url-matrix.json"
+)
+_URL_MATRIX: dict[str, Any] = json.loads(
+    _URL_MATRIX_PATH.read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "case", _URL_MATRIX["cases"], ids=lambda case: case["name"]
+)
+async def test_bookmark_url_contract_matrix(case: dict[str, Any]) -> None:
+    """The shared op-list -> URL-kind table (tests/shared/).
+
+    The address bar points at a state id only while that id was minted for
+    the active leaf; anything else clears the query, and an isolated view
+    with no pointer leaves the URL alone. R pins the same table in
+    test-chat_history_v2_bookmark_mode.R.
+    """
+    store = _SettleFailingStore()
+    controller, chat, _adapter, _store, _original, _replacement = (
+        _make_v2_navigation_controller(store=store)
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+    if case.get("isolated"):
+        recorder._source_isolated = True
+    hooks = _bookmark_restore_hooks(controller, _MintingBookmark())
+    assert hooks.on_response_saved is not None
+    assert hooks.on_navigated is not None
+    assert hooks.on_switch_restored is not None
+    controller.on_response_saved = hooks.on_response_saved
+    controller.on_navigated = hooks.on_navigated
+    controller.on_switch_restored = hooks.on_switch_restored
+
+    targets: dict[str, ConversationRecordV2] = {}
+    for kind in ("matching", "stale", "unknown", "no_state"):
+        target = _v2_switch_target(f"state_{kind}")
+        # Distinct ids: the in-memory store keys records by id, so shared
+        # ids would overwrite each other and only the last put would win.
+        target.id = f"c_{kind}"
+        if kind == "matching":
+            target.bookmark_node_id = target.active_leaf
+        elif kind == "stale":
+            target.bookmark_node_id = "n_0009"
+        elif kind == "unknown":
+            target.bookmark_node_id = None
+        await store.put(part(), target)
+        targets[kind] = target
+
+    for op in case["ops"]:
+        if op == "respond":
+            await controller.on_response_saved(record)
+        elif op == "navigate":
+            await controller.handle_navigate(2, "prev", request_id="matrix")
+        elif op == "fail_saves":
+            store.armed = True
+        elif op.startswith("switch_"):
+            await controller.switch_to(targets[op.removeprefix("switch_")].id)
+        else:
+            raise AssertionError(f"Unknown matrix op {op!r}")
+
+    navs = _nav_actions(chat)
+    kind = case["url"]
+    if kind == "unchanged":
+        assert navs == []
+        return
+    assert navs, f"{case['name']}: expected a navigation, got none"
+    url = navs[-1]["url"]
+    if kind == "minted":
+        assert url is not None and url.startswith("?_state_id_="), navs
+    else:
+        assert url is None, navs
+
+
+@pytest.mark.anyio
+async def test_v2_navigation_fires_on_navigated_and_remints_for_new_leaf():
+    """Navigation re-mints for the navigated leaf: the minted pointer is
+    the new selection, and the node id is persisted with the state id."""
+    store = InMemoryConversationStore()
+    controller, chat, _adapter, _store, original, _replacement = (
+        _make_v2_navigation_controller(store=store)
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+    hooks = _bookmark_restore_hooks(controller, _MintingBookmark())
+    assert hooks.on_navigated is not None
+    controller.on_navigated = hooks.on_navigated
+
+    await controller.handle_navigate(2, "prev", request_id="navigation")
+
+    assert record.active_leaf == original
+    # The mint settled for the navigated leaf and recorded its node id,
+    # live and in the persisted record.
+    assert record.bookmark_state_id == "minted01"
+    assert record.bookmark_node_id == original
+    persisted = await store.get(part(), record.id)
+    assert isinstance(persisted, ConversationRecordV2)
+    assert persisted.bookmark_state_id == "minted01"
+    assert persisted.bookmark_node_id == original
+    assert persisted.active_leaf == original
+    # The mint published the fresh state id for the same conversation.
+    navs = _nav_actions(chat)
+    assert len(navs) == 1
+    assert navs[0] == {
+        "type": "history_navigate",
+        "url": "?_state_id_=minted01",
+        "active_id": record.id,
+    }
+
+
+@pytest.mark.anyio
+async def test_v2_navigation_on_navigated_failure_warns_and_does_not_fail():
+    """A raising on_navigated warns; the committed navigation stands."""
+    controller, _chat, _adapter, _store, original, _replacement = (
+        _make_v2_navigation_controller(store=InMemoryConversationStore())
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+
+    async def failing_hook(_record: ConversationRecordV2) -> None:
+        raise RuntimeError("session closing")
+
+    controller.on_navigated = failing_hook
+
+    with pytest.warns(UserWarning, match="on_navigated hook failed"):
+        await controller.handle_navigate(2, "prev", request_id="navigation")
+
+    assert record.active_leaf == original
+    assert controller.partition is not None
+    persisted = await controller.store.get(controller.partition, record.id)
+    assert persisted is not None
+    assert isinstance(persisted, ConversationRecordV2)
+    assert persisted.active_leaf == original
+
+
+@pytest.mark.anyio
+async def test_v2_navigation_stale_mint_does_not_clear_newer_selection_url():
+    """A mint that loses a race to a newer navigation must not clear the
+    address bar: the newer selection's own hook owns the URL.
+
+    ``handle_navigate`` runs ``on_navigated`` after the destructive block
+    has released input, so a second sibling navigation can start while the
+    first mint's ``do_bookmark()`` is still in flight. The first mint then
+    settles against a moved leaf and publishes nothing; clearing the query
+    here would erase the pointer the second navigation's mint already
+    published. The hook re-reads the live leaf and clears only when it is
+    still the leaf it minted for.
+    """
+    store = InMemoryConversationStore()
+    controller, chat, _adapter, _store, _original, replacement = (
+        _make_v2_navigation_controller(store=store)
+    )
+    recorder = controller._exchange_recorder
+    assert recorder is not None
+    record = recorder.record
+    assert record is not None
+
+    class _RacingBookmark:
+        """A bookmark whose mint is overtaken by a second navigation."""
+
+        def __init__(self) -> None:
+            self._callback: Callable[[str], Any] | None = None
+
+        def on_bookmarked(
+            self, callback: Callable[[str], Any]
+        ) -> Callable[[], None]:
+            self._callback = callback
+            return lambda: None
+
+        async def do_bookmark(self) -> None:
+            assert self._callback is not None
+            # Simulate the second sibling navigation moving the active leaf
+            # while this mint is in flight, before its settle runs.
+            async with recorder.lock:
+                await recorder.persist_active_leaf_locked(
+                    record, replacement
+                )
+            await self._callback("?_state_id_=minted02")
+
+    hooks = _bookmark_restore_hooks(controller, _RacingBookmark())
+    assert hooks.on_navigated is not None
+    controller.on_navigated = hooks.on_navigated
+
+    # The first navigation mints for the leaf it navigated to; mid-mint the
+    # leaf moves on, so the mint settles stale and publishes nothing.
+    await controller.handle_navigate(2, "prev", request_id="first")
+    assert record.active_leaf == replacement
+
+    # The stale mint did not clear the address bar.
+    assert _nav_actions(chat) == []
 
 
 @pytest.mark.anyio

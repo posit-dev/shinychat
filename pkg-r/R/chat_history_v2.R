@@ -299,15 +299,12 @@ HistoryOwnerV2 <- R6::R6Class(
       self$restore(id, record)
       # Bookmark mode's address-bar table: the in-session switch
       # soft-updates the address bar to the restored conversation's stored
-      # state id -- `NULL` when it has none, which clears any stale
+      # state id -- `NULL` when it has none or when it was minted for a
+      # different node than the restored selection, which clears any stale
       # `?_state_id_` query. `restore()` aborts before this on failure, so
       # a failed switch sends nothing here.
       if (private$bookmark_mode()) {
-        state_id <- self$record@bookmark_state_id
-        private$send_navigate(
-          if (!is.null(state_id)) paste0("?_state_id_=", state_id),
-          id
-        )
+        private$send_navigate(private$bookmark_url_for_selection(), id)
       }
     },
 
@@ -656,6 +653,7 @@ HistoryOwnerV2 <- R6::R6Class(
             private$mark_restriction("app_restore_failed")
             private$send_metadata()
             private$send_navigation_update()
+            private$sync_bookmark_after_navigation()
           } else if (changed) {
             # A model, store, or display failure leaves the view and the live
             # model split between the outgoing and destination positions.
@@ -673,6 +671,7 @@ HistoryOwnerV2 <- R6::R6Class(
       )
       private$send_metadata()
       private$send_navigation_update()
+      private$sync_bookmark_after_navigation()
       invisible(TRUE)
     },
 
@@ -2710,14 +2709,17 @@ HistoryOwnerV2 <- R6::R6Class(
     # context, so it runs isolated. A failed settle or bookmark never
     # reaches the response stream: it warns, and a freshly minted state
     # directory the record did not adopt is deleted.
+    # Returns, invisibly, whether a new state id was published to the
+    # address bar; the response and save triggers ignore it.
     mint_bookmark = function() {
       if (!private$bookmark_mode() || private$session$isClosed()) {
-        return(invisible())
+        return(invisible(FALSE))
       }
       pointer <- self$bookmark_pointer()
       if (is.null(pointer)) {
-        return(invisible())
+        return(invisible(FALSE))
       }
+      published <- FALSE
       tryCatch(
         {
           cancel <- private$session$rootScope()$onBookmarked(function(url) {
@@ -2747,6 +2749,7 @@ HistoryOwnerV2 <- R6::R6Class(
               delete_bookmark_state(result$delete_state_id)
             }
             if (isTRUE(result$updated)) {
+              published <<- TRUE
               private$navigate_to_bookmark(
                 paste0("?_state_id_=", state_id),
                 pointer$conversation_id
@@ -2760,6 +2763,39 @@ HistoryOwnerV2 <- R6::R6Class(
           rlang::warn("Could not bookmark the conversation", parent = e)
         }
       )
+      invisible(published)
+    },
+
+    # The address-bar URL for the current selection: the stored state id
+    # only when it was minted for the active leaf, else `NULL` (clear).
+    # A record with a state id but no node id is unknown, so it clears.
+    bookmark_url_for_selection = function() {
+      record <- self$record
+      state_id <- record@bookmark_state_id
+      if (
+        !is.null(state_id) &&
+          !is.null(record@active_leaf) &&
+          identical(record@bookmark_node_id, record@active_leaf)
+      ) {
+        paste0("?_state_id_=", state_id)
+      }
+    },
+
+    # Keep the address bar truthful after branch navigation moved
+    # `active_leaf`: re-mint for the new selection and, when that does not
+    # publish, clear the query rather than leave a pointer at the old node.
+    # An isolated or read-only view has no pointer and leaves the URL alone.
+    sync_bookmark_after_navigation = function() {
+      if (
+        !private$bookmark_mode() ||
+          private$session$isClosed() ||
+          is.null(self$bookmark_pointer())
+      ) {
+        return(invisible())
+      }
+      if (!isTRUE(private$mint_bookmark())) {
+        private$send_navigate(NULL, self$record@id)
+      }
       invisible()
     },
 
@@ -2781,11 +2817,14 @@ HistoryOwnerV2 <- R6::R6Class(
         return(list(updated = FALSE, delete_state_id = state_id))
       }
       old <- rec@bookmark_state_id
+      old_node <- rec@bookmark_node_id
       self$record@bookmark_state_id <- state_id
+      self$record@bookmark_node_id <- node_id
       tryCatch(
         private$put_record(),
         error = function(e) {
           self$record@bookmark_state_id <- old
+          self$record@bookmark_node_id <- old_node
           stop(e)
         }
       )

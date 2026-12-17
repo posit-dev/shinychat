@@ -323,6 +323,15 @@ class HistoryController:
         self.on_switch_restored: (
             Callable[[ConversationRecordV2], Awaitable[None]] | None
         ) = None
+        # Fired after sibling navigation applied and persisted the new leaf
+        # (outside the recorder's lock, which the bookmark settle takes).
+        # Bookmark mode re-mints the bookmark for the navigated selection
+        # and clears the address-bar query when the mint does not publish;
+        # other modes leave this unset. A failing hook warns and never
+        # fails the already-committed navigation.
+        self.on_navigated: (
+            Callable[[ConversationRecordV2], Awaitable[None]] | None
+        ) = None
         # Fired by failure cleanup INSTEAD of on_active_id_change(None)
         # when the restore mode's active-id callback navigates
         # destructively. Bookmark mode's active-id callback hard-reloads —
@@ -1888,6 +1897,12 @@ class HistoryController:
                 revalidate_model=revalidate_model,
                 unavailable_model=unavailable_model,
             )
+
+        if self.on_navigated is not None:
+            try:
+                await self.on_navigated(record)
+            except Exception as exc:
+                warnings.warn(f"on_navigated hook failed: {exc}", stacklevel=1)
 
     async def handle_edit(
         self,

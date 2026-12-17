@@ -2465,6 +2465,12 @@ async def test_v2_bookmark_switch_restore_soft_navigates_without_reload(
         client_info={},
     )
     record.bookmark_state_id = state_id
+    if state_id is not None:
+        # The stored id is published only when it was minted for the
+        # restored selection; the hook reads the live record's leaf.
+        record.bookmark_node_id = record.active_leaf
+    recorder = controller._exchange_recorder
+    recorder.record = record
     await controller.on_switch_restored(cast(Any, record))
 
     navs = [

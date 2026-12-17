@@ -14,8 +14,9 @@ A schema-2 conversation record is a list with fields \code{schema_version}
 (\code{2}), \code{id}, \code{title}, \code{title_source} (\code{"llm"}, \code{"user"}, or \code{NULL}),
 \code{response_count}, \code{created_at}, \code{updated_at} (ISO 8601 strings),
 \code{client_info}, \code{nodes}, \code{next_node_seq}, \code{active_leaf} (id of the selected
-leaf node), and \code{bookmark_state_id}. \code{nodes} is a named list of exchange
-nodes forming the conversation tree. Each node has fields such as
+leaf node), \code{bookmark_state_id}, and \code{bookmark_node_id} (the node the
+bookmark state was minted for, or absent when unknown). \code{nodes} is a named
+list of exchange nodes forming the conversation tree. Each node has fields such as
 \code{parent_id}, \code{children}, \code{selected_child}, \code{status}, \code{checkpoint},
 \code{not_sent}, and \code{state}. App values captured by \code{on_save} are stored in a
 node's \code{state} under the \code{"shinychat:values"} entry, not in a record-level

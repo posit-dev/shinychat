@@ -1,0 +1,42 @@
+{
+  "comment": "Shared bookmark address-bar contract (shinychat#ht4q), one small op-list -> expected URL-kind table. The Python runner lives in pkg-py/tests/test_history_controller.py (test_bookmark_url_contract_matrix); R pins the same semantics assertion-for-assertion in test-chat_history_v2_bookmark_mode.R. URL kinds: 'minted' publishes a fresh '?_state_id_=<id>' URL for the current selection; 'cleared' sends url=NULL, removing any stale '?_state_id_' query; 'unchanged' sends no history_navigate at all. Ops: 'respond' settles a response save through the bookmark mode's on_response_saved hook; 'navigate' browses to the previous sibling via handle_navigate; 'fail_saves' makes every subsequent store put fail (the mint's settle then rolls back); 'switch_matching'/'switch_stale'/'switch_unknown'/'switch_no_state' switch to a stored target whose bookmark state id is minted for its active leaf / minted for another node / carried with no recorded node / absent. 'isolated' marks a source-isolated (interrupted viewer) session, which has no bookmark pointer.",
+  "cases": [
+    { "name": "response_save_mints", "ops": ["respond"], "url": "minted" },
+    {
+      "name": "sibling_navigation_remints",
+      "ops": ["respond", "navigate"],
+      "url": "minted"
+    },
+    {
+      "name": "failed_settle_clears",
+      "ops": ["respond", "fail_saves", "navigate"],
+      "url": "cleared"
+    },
+    {
+      "name": "switch_publishes_matching_state",
+      "ops": ["respond", "switch_matching"],
+      "url": "minted"
+    },
+    {
+      "name": "switch_clears_stale_state",
+      "ops": ["respond", "switch_stale"],
+      "url": "cleared"
+    },
+    {
+      "name": "switch_clears_unknown_state",
+      "ops": ["respond", "switch_unknown"],
+      "url": "cleared"
+    },
+    {
+      "name": "switch_without_state_clears",
+      "ops": ["respond", "switch_no_state"],
+      "url": "cleared"
+    },
+    {
+      "name": "isolated_view_leaves_url_alone",
+      "isolated": true,
+      "ops": ["respond", "navigate"],
+      "url": "unchanged"
+    }
+  ]
+}
