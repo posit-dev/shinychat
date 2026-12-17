@@ -69,6 +69,20 @@ hist_v2_is_positive_number <- function(x) {
   is.numeric(x) && length(x) == 1L && !is.na(x) && x > 0
 }
 
+# The context passed to `chat$history$on_ready()` callbacks: the initial
+# restore-or-fresh decision that opened history for the session. Never
+# re-sent for later conversation switches, New chat, or deletions.
+hist_v2_ready_context <- function(restored, read_only, conversation_id) {
+  structure(
+    list(
+      restored = restored,
+      read_only = read_only,
+      conversation_id = conversation_id
+    ),
+    class = "shinychat_history_ready"
+  )
+}
+
 # --- Working record and chat operations -----------------------------------
 
 HistoryOwnerV2 <- R6::R6Class(
@@ -118,6 +132,8 @@ HistoryOwnerV2 <- R6::R6Class(
       }
       private$phases$responding <- NULL
       private$save_callbacks <- list()
+      private$restore_callbacks <- list()
+      private$ready_callbacks <- list()
       if (!is.null(max_store_mb) && !hist_v2_is_positive_number(max_store_mb)) {
         rlang::abort(
           "`max_store_mb` must be NULL or a single positive number.",
@@ -178,6 +194,19 @@ HistoryOwnerV2 <- R6::R6Class(
       if (private$in_phase("initializing")) {
         private$phases$initializing <- NULL
         private$notify_settled(!is.null(self$record))
+        # The public `on_ready` callbacks fire once, at the end of the flush
+        # that finished the decision. A string scope decides synchronously
+        # during attachment, and `chat$history$on_ready()` registers after
+        # `chat_server()` returns, so dispatch must wait one flush to see
+        # those registrations; a deferred scope decides inside a flush and
+        # dispatches at its end, like `dispatch_restore()`. The context is
+        # read at dispatch time, after the same flush has run the restore's
+        # `on_restore` callbacks, so `read_only` also sees an
+        # `app_restore_failed` restriction a failing callback installed.
+        private$session$onFlushed(
+          function() private$notify_ready(),
+          once = TRUE
+        )
       }
       invisible()
     },
@@ -270,15 +299,12 @@ HistoryOwnerV2 <- R6::R6Class(
       self$restore(id, record)
       # Bookmark mode's address-bar table: the in-session switch
       # soft-updates the address bar to the restored conversation's stored
-      # state id -- `NULL` when it has none, which clears any stale
+      # state id -- `NULL` when it has none or when it was minted for a
+      # different node than the restored selection, which clears any stale
       # `?_state_id_` query. `restore()` aborts before this on failure, so
       # a failed switch sends nothing here.
       if (private$bookmark_mode()) {
-        state_id <- self$record@bookmark_state_id
-        private$send_navigate(
-          if (!is.null(state_id)) paste0("?_state_id_=", state_id),
-          id
-        )
+        private$send_navigate(private$bookmark_url_for_selection(), id)
       }
     },
 
@@ -482,6 +508,13 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
+    # Registered before or after the initial decision: the dispatch reads
+    # the list at the end of the flush that finished the decision.
+    add_ready_callback = function(fn) {
+      private$ready_callbacks <- c(private$ready_callbacks, list(fn))
+      invisible()
+    },
+
     # --- Branch navigation and replacement requests -----------------------
 
     navigate = function(index, direction, request_id) {
@@ -620,6 +653,7 @@ HistoryOwnerV2 <- R6::R6Class(
             private$mark_restriction("app_restore_failed")
             private$send_metadata()
             private$send_navigation_update()
+            private$sync_bookmark_after_navigation()
           } else if (changed) {
             # A model, store, or display failure leaves the view and the live
             # model split between the outgoing and destination positions.
@@ -637,6 +671,7 @@ HistoryOwnerV2 <- R6::R6Class(
       )
       private$send_metadata()
       private$send_navigation_update()
+      private$sync_bookmark_after_navigation()
       invisible(TRUE)
     },
 
@@ -1774,6 +1809,45 @@ HistoryOwnerV2 <- R6::R6Class(
       invisible()
     },
 
+    # Dispatch the public `on_ready` callbacks once for the initial
+    # decision, after admission has opened and the settled hook (the
+    # greeting) has run. Callbacks run in registration order. As in
+    # `notify_settled()`, an ordinary failure from one callback warns with
+    # the original error and the remaining callbacks (and the flush) still
+    # run. Nothing earlier is replayed and the callback owns what it starts;
+    # `on_restore` is never called here.
+    notify_ready = function() {
+      if (!length(private$ready_callbacks)) {
+        return(invisible())
+      }
+      record <- self$record
+      context <- hist_v2_ready_context(
+        restored = !is.null(record),
+        read_only = !private$continuation_allowed(),
+        conversation_id = if (!is.null(record)) record@id
+      )
+      for (callback in private$ready_callbacks) {
+        tryCatch(
+          # The dispatch runs outside a flush context, so callbacks get the
+          # owner's session as their reactive domain (chat_append() without
+          # `session=` works) and reads are isolated, like
+          # `dispatch_restore()`: startup work must not create reactive
+          # dependencies here.
+          shiny::withReactiveDomain(
+            private$session,
+            shiny::isolate(callback(context))
+          ),
+          error = function(e) {
+            rlang::warn(
+              "Could not run the history on_ready callback",
+              parent = e
+            )
+          }
+        )
+      }
+      invisible()
+    },
+
     save_live_model = function(on_capture_error = stop) {
       record <- self$record
       if (
@@ -2074,6 +2148,7 @@ HistoryOwnerV2 <- R6::R6Class(
     publish_when_idle = FALSE,
     save_callbacks = list(),
     restore_callbacks = list(),
+    ready_callbacks = list(),
     isolated = FALSE,
     restriction = NULL,
 
@@ -2634,14 +2709,17 @@ HistoryOwnerV2 <- R6::R6Class(
     # context, so it runs isolated. A failed settle or bookmark never
     # reaches the response stream: it warns, and a freshly minted state
     # directory the record did not adopt is deleted.
+    # Returns, invisibly, whether a new state id was published to the
+    # address bar; the response and save triggers ignore it.
     mint_bookmark = function() {
       if (!private$bookmark_mode() || private$session$isClosed()) {
-        return(invisible())
+        return(invisible(FALSE))
       }
       pointer <- self$bookmark_pointer()
       if (is.null(pointer)) {
-        return(invisible())
+        return(invisible(FALSE))
       }
+      published <- FALSE
       tryCatch(
         {
           cancel <- private$session$rootScope()$onBookmarked(function(url) {
@@ -2671,6 +2749,7 @@ HistoryOwnerV2 <- R6::R6Class(
               delete_bookmark_state(result$delete_state_id)
             }
             if (isTRUE(result$updated)) {
+              published <<- TRUE
               private$navigate_to_bookmark(
                 paste0("?_state_id_=", state_id),
                 pointer$conversation_id
@@ -2684,6 +2763,39 @@ HistoryOwnerV2 <- R6::R6Class(
           rlang::warn("Could not bookmark the conversation", parent = e)
         }
       )
+      invisible(published)
+    },
+
+    # The address-bar URL for the current selection: the stored state id
+    # only when it was minted for the active leaf, else `NULL` (clear).
+    # A record with a state id but no node id is unknown, so it clears.
+    bookmark_url_for_selection = function() {
+      record <- self$record
+      state_id <- record@bookmark_state_id
+      if (
+        !is.null(state_id) &&
+          !is.null(record@active_leaf) &&
+          identical(record@bookmark_node_id, record@active_leaf)
+      ) {
+        paste0("?_state_id_=", state_id)
+      }
+    },
+
+    # Keep the address bar truthful after branch navigation moved
+    # `active_leaf`: re-mint for the new selection and, when that does not
+    # publish, clear the query rather than leave a pointer at the old node.
+    # An isolated or read-only view has no pointer and leaves the URL alone.
+    sync_bookmark_after_navigation = function() {
+      if (
+        !private$bookmark_mode() ||
+          private$session$isClosed() ||
+          is.null(self$bookmark_pointer())
+      ) {
+        return(invisible())
+      }
+      if (!isTRUE(private$mint_bookmark())) {
+        private$send_navigate(NULL, self$record@id)
+      }
       invisible()
     },
 
@@ -2705,11 +2817,14 @@ HistoryOwnerV2 <- R6::R6Class(
         return(list(updated = FALSE, delete_state_id = state_id))
       }
       old <- rec@bookmark_state_id
+      old_node <- rec@bookmark_node_id
       self$record@bookmark_state_id <- state_id
+      self$record@bookmark_node_id <- node_id
       tryCatch(
         private$put_record(),
         error = function(e) {
           self$record@bookmark_state_id <- old
+          self$record@bookmark_node_id <- old_node
           stop(e)
         }
       )

@@ -312,6 +312,38 @@ test_that("a bookmark pointer restores its branch node in any mode", {
   }
 })
 
+test_that("bookmark mode: sibling navigation re-mints and a reload keeps the branch", {
+  h <- bookmark_app("bookmark")
+  page <- h$page
+  bookmark_expect_welcome(page)
+  history_pz_submit(page, "first")
+  bookmark_edit_latest(page, "second")
+  s_second <- bookmark_wait_for_state_id(page)
+
+  page |>
+    paparazzi::pz_act_click('#chat button[aria-label="Previous version"]') |>
+    history_pz_expect_log("echo: first") |>
+    paparazzi::pz_wait_for_shiny_idle()
+  # Navigation moved the selection and re-minted the bookmark for it.
+  s_first <- bookmark_wait_for_state_id(page, different_from = s_second)
+  record <- history_pz_wait_for_record(
+    h$dirs$history,
+    function(record) {
+      identical(record$active_leaf, "n_0001") &&
+        identical(record$bookmark_state_id, s_first)
+    }
+  )
+  expect_identical(record$bookmark_node_id, "n_0001")
+  expect_identical(list.files(h$dirs$bookmarks), s_first)
+
+  # A reload restores the chosen branch, not the one saved last.
+  page <- page |> paparazzi::pz_nav_reload()
+  page |>
+    history_pz_expect_log("echo: first") |>
+    history_pz_expect_log("echo: second", not = TRUE)
+  expect_identical(bookmark_state_id(page), s_first)
+})
+
 test_that("a legacy v1 bookmark stamp imports its conversation and upgrades it", {
   fixtures <- jsonlite::fromJSON(
     test_path("fixtures", "history-v1-import-matrix.json"),

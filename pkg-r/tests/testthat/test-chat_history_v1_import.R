@@ -752,6 +752,15 @@ test_that("Metadata is carried verbatim; values land on the leaf", {
     list(provider = "openai", model = "gpt-4o-mini")
   )
   expect_identical(record@bookmark_state_id, "bs_001")
+  # A v1 state id always follows the leaf, so it is valid for the imported
+  # active leaf; without a state id there is no node id either.
+  expect_identical(record@bookmark_node_id, record@active_leaf)
+  expect_null(
+    hist_v2_import_v1_record(v1_two_node_record())$record@bookmark_node_id
+  )
+  restored <- hist_v2_record_from_list(hist_v2_detach_record(record))
+  expect_identical(restored@bookmark_node_id, record@active_leaf)
+  expect_identical(restored@extra, record@extra)
   expect_identical(record@next_node_seq, 1L)
 
   root_id <- Filter(

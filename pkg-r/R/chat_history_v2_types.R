@@ -150,6 +150,7 @@ HistV2Record <- S7::new_class(
       default = quote(if (missing(nodes)) names(nodes)[[1L]])
     ),
     bookmark_state_id = NULL | S7::class_character,
+    bookmark_node_id = NULL | S7::class_character,
     extra = S7::new_property(
       S7::class_list,
       default = quote(hist_v2_empty_extra())
@@ -862,7 +863,8 @@ hist_v2_record_to_list <- function(record) {
     nodes = lapply(record@nodes, hist_v2_node_to_list),
     next_node_seq = unbox_int(record@next_node_seq),
     active_leaf = record@active_leaf,
-    bookmark_state_id = record@bookmark_state_id
+    bookmark_state_id = record@bookmark_state_id,
+    bookmark_node_id = record@bookmark_node_id
   )
   out <- hist_v2_drop_null_fields(out)
   hist_v2_merge_extra(out, record@extra)
@@ -1265,6 +1267,7 @@ hist_v2_parse_record <- function(data) {
     next_node_seq = as.integer(data$next_node_seq %||% 1),
     active_leaf = data$active_leaf,
     bookmark_state_id = data$bookmark_state_id,
+    bookmark_node_id = data$bookmark_node_id,
     extra = hist_v2_extract_extra(
       data,
       c(
@@ -1279,7 +1282,8 @@ hist_v2_parse_record <- function(data) {
         "nodes",
         "next_node_seq",
         "active_leaf",
-        "bookmark_state_id"
+        "bookmark_state_id",
+        "bookmark_node_id"
       )
     )
   )

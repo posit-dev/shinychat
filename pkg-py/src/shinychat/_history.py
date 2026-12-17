@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import warnings
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -28,7 +29,7 @@ from ._history_title import TitleFn
 
 # NB: shiny is imported lazily inside methods throughout this module; a
 # top-level import would be circular (shiny.ui._chat imports shinychat).
-from ._history_types import ConversationRecordV2
+from ._history_types import ConversationRecordV2, HistoryReady
 
 if TYPE_CHECKING:
     from htmltools import HTML, Tag, TagList
@@ -93,13 +94,18 @@ class HistoryOptions:
         bookmarking is required.
         ``"none"`` disables automatic restore entirely.
         ``"bookmark"`` participates in Shiny server bookmarking: after every
-        LLM response a fresh server bookmark is minted and the address bar
-        updates to ``?_state_id_=...``. Requires ``bookmark_store="server"``
-        in the Shiny app. On in-session conversation switches, the switch
-        happens in place (no page reload) and the address bar soft-updates
-        to the target conversation's ``?_state_id_=...`` URL if one exists.
-        Use this mode when the app uses Shiny bookmarks to capture full
-        input state alongside the chat.
+        LLM response — and again after browsing to a sibling branch — a
+        fresh server bookmark is minted and the address bar updates to
+        ``?_state_id_=...``. The address bar keeps pointing at a state id
+        only while it was minted for the conversation's current selection;
+        anything else (a conversation without one, one minted for another
+        branch, or a failed bookmark save) clears the query instead.
+        Requires ``bookmark_store="server"`` in the Shiny app. On
+        in-session conversation switches, the switch happens in place (no
+        page reload) and the address bar soft-updates to the target
+        conversation's ``?_state_id_=...`` URL when it was minted for the
+        restored selection. Use this mode when the app uses Shiny
+        bookmarks to capture full input state alongside the chat.
 
         The ``values`` dict captured by ``@chat.history.on_save`` callbacks
         is recorded per exchange (the conversation's starting values are
@@ -252,10 +258,18 @@ class _RestoreModeHooks:
     # still-active conversation. Bookmark mode uses it to point the URL at
     # the restored conversation's bookmark state id without a reload (a
     # soft replaceState, the same mechanism the post-response-save mint
-    # uses).
+    # uses) — but only when that state id was minted for the restored
+    # selection; otherwise it clears any stale query.
     on_switch_restored: (
         Callable[[ConversationRecordV2], Awaitable[None]] | None
     ) = None
+    # Fired after sibling navigation applies and persists the new leaf.
+    # Bookmark mode re-mints the bookmark for the navigated selection and
+    # clears the address-bar query when the mint does not publish, so a
+    # reload keeps the chosen branch. Never fails the navigation.
+    on_navigated: Callable[[ConversationRecordV2], Awaitable[None]] | None = (
+        None
+    )
     # Fired by restore-failure cleanup INSTEAD of on_active_id_change(None)
     # when the mode's None-navigation is destructive. Bookmark mode clears
     # the stale ``?_state_id_=`` query with a soft navigation here; its
@@ -269,6 +283,7 @@ class _RestoreModeHooks:
         controller.on_active_id_change = self.on_active_id_change
         controller.on_response_saved = self.on_response_saved
         controller.on_switch_restored = self.on_switch_restored
+        controller.on_navigated = self.on_navigated
         controller.on_failed_restore_cleared = self.on_failed_restore_cleared
         controller.on_evict = self.on_evict
 
@@ -294,19 +309,32 @@ def _bookmark_restore_hooks(
     """bookmark mode's slots: after every save a fresh server bookmark is
     minted and the address bar updates to its ``?_state_id_=...`` URL; an
     in-session switch soft-updates the address bar to the restored
-    conversation's bookmark state id without a reload (a target with no
-    saved state id gets url=None, clearing any stale query)."""
+    conversation's bookmark state id without a reload — but only when that
+    state id was minted for the restored selection (a target with none, or
+    one minted for another node, gets url=None, clearing any stale query);
+    sibling navigation re-mints for the new selection and clears the query
+    when the mint does not publish and the selection is still the leaf the
+    mint was for (a mint that loses a race to a newer navigation leaves the
+    address bar to that navigation's own hook)."""
 
-    async def _on_response_saved(record: ConversationRecordV2) -> None:
+    async def _mint(record: ConversationRecordV2) -> bool:
+        """Mint a fresh server bookmark for ``record``'s live pointer.
+
+        Returns whether the mint published a new ``?_state_id_=`` URL to
+        the address bar; callers that must keep the URL truthful on a
+        silent mint clear the query instead.
+        """
         recorder = controller._exchange_recorder
         pointer = await recorder.bookmark_pointer(
             cast(ConversationRecordV2, record)
         )
         if pointer is None:
-            return
+            return False
         conversation_id, node_id = pointer
+        published = False
 
         async def _on_bookmarked(url: str) -> None:
+            nonlocal published
             new_state_id = extract_state_id(url)
             if new_state_id is None:
                 return
@@ -323,18 +351,85 @@ def _bookmark_restore_hooks(
             if cleanup_state_id is not None:
                 await delete_bookmark_state(cleanup_state_id)
             if current:
+                published = True
                 await controller.send_navigate(
                     f"?_state_id_={new_state_id}", conversation_id
                 )
 
         await do_bookmark_with_cleanup(bookmark, _on_bookmarked)
+        return published
+
+    async def _on_response_saved(record: ConversationRecordV2) -> None:
+        await _mint(record)
 
     # Uses replaceState, never pushState (pushState would mutate
     # server-side clientdata mid-session).
     async def _on_switch_restored(record: ConversationRecordV2) -> None:
+        # The live post-restore record decides: publish the stored state id
+        # only when it was minted for the restored selection (a state id
+        # with no recorded node is unknown). Anything else clears any
+        # stale ``?_state_id_`` query rather than point at a node the user
+        # did not choose.
+        recorder = controller._exchange_recorder
+        live_leaf = (
+            recorder.record.active_leaf if recorder.record is not None else None
+        )
         state_id = record.bookmark_state_id
-        url = f"?_state_id_={state_id}" if state_id is not None else None
+        node_id = record.bookmark_node_id
+        url = (
+            f"?_state_id_={state_id}"
+            if (
+                state_id is not None
+                and node_id is not None
+                and live_leaf is not None
+                and node_id == live_leaf
+            )
+            else None
+        )
         await controller.send_navigate(url, record.id)
+
+    async def _on_navigated(record: ConversationRecordV2) -> None:
+        # Keep the address bar truthful after navigation moved the active
+        # leaf: re-mint for the new selection and, when that does not
+        # publish, clear the query rather than leave a pointer at the old
+        # node. An isolated or read-only view has no pointer: leave the
+        # URL exactly as it is. A failing mint (its settle rolls the
+        # record back to the outgoing leaf's state id) publishes nothing,
+        # so the query is cleared here too — like R's mint, which catches
+        # the failure and reports it as a warning. The hook itself never
+        # fails the already-committed navigation.
+        recorder = controller._exchange_recorder
+        pointer = await recorder.bookmark_pointer(record)
+        # An isolated (interrupted-viewer) session has no bookmark pointer:
+        # the settle would refuse the write, so leave the URL unchanged
+        # rather than clear it.
+        if pointer is None or recorder.source_isolated:
+            return
+        _conversation_id, minted_leaf = pointer
+        try:
+            published = await _mint(record)
+        except Exception as exc:
+            warnings.warn(
+                "Could not bookmark the conversation after navigation: "
+                f"{exc}",
+                stacklevel=1,
+            )
+            published = False
+        if published:
+            return
+        # Keep the address bar truthful only when it is still wrong. A
+        # sibling navigation can start while this hook's mint is in flight
+        # (handle_navigate runs hooks after releasing input); if its mint
+        # already published a pointer for the newer selection, clearing here
+        # would erase it. A failed settle rolls back to the minted leaf, so
+        # the leaf still matches and the query is cleared as before.
+        live = recorder.record
+        if (
+            live is not None
+            and live.id == record.id
+            and live.active_leaf == minted_leaf
+        ):
+            await controller.send_navigate(None, record.id)
 
     async def _on_evict(conv_id: str) -> None:
         if controller.partition is None:
@@ -360,6 +455,7 @@ def _bookmark_restore_hooks(
         on_active_id_change=_update_url_bookmark,
         on_response_saved=_on_response_saved,
         on_switch_restored=_on_switch_restored,
+        on_navigated=_on_navigated,
         on_failed_restore_cleared=_on_failed_restore_cleared,
         on_evict=_on_evict,
     )
@@ -376,6 +472,7 @@ class ChatHistory:
         self._controller: HistoryController | None = None
         self._save_callbacks: "list[Callable[[dict[str, Any]], None]]" = []
         self._restore_callbacks: "list[Callable[[dict[str, Any]], None]]" = []
+        self._ready_callbacks: "list[Callable[[HistoryReady], Any]]" = []
         self._effects: "list[Effect_]" = []
         self._session_end_cancel: "Callable[[], None] | None" = None
         self._on_session_end: "Callable[[], None] | None" = None
@@ -683,6 +780,58 @@ class ChatHistory:
         self._restore_callbacks.append(fn)
         return fn
 
+    def on_ready(
+        self, fn: "Callable[[HistoryReady], Any]"
+    ) -> "Callable[[HistoryReady], Any]":
+        """
+        Decorator. Register a callback that runs once the initial history
+        decision is made and the chat accepts programmatic work.
+
+        While history decides whether to restore a saved conversation or
+        start a fresh one, ``Chat.append_message()`` and the message stream
+        methods are rejected, so startup work such as seeding a model
+        conversation cannot run on its own schedule. Register a callback
+        here instead::
+
+            @chat.history.on_ready
+            async def _(ready):
+                if not ready.restored:
+                    await chat.append_message("Ready when you are.")
+
+        The callback receives a :class:`~shinychat.types.HistoryReady` with
+        three fields:
+
+        * ``restored``: ``True`` if a saved conversation was restored,
+          ``False`` for a fresh chat. A restore that failed and recovered to
+          a fresh chat reports ``False``, and the callback runs once.
+        * ``read_only``: ``True`` if the active conversation can't be
+          continued, such as a restored conversation whose app state could
+          not be restored. The callback runs for read-only restores and
+          decides what to do.
+        * ``conversation_id``: the active conversation ID, or ``None`` for a
+          fresh chat.
+
+        The callback may be sync or async. It runs after the chat accepts
+        programmatic work and after a configured ``greeting`` resolves.
+        (Welcome text belongs in ``greeting``; it is not recorded in the
+        conversation.) It runs for the initial decision only, not for later
+        New chat, deletion, or conversation switches, and it is never a
+        replacement for ``on_restore``: starting it never calls
+        ``on_restore``, and a fresh chat has nothing to restore. History does
+        not replay any append that was dropped before this point and does
+        not own what the callback starts, so a callback that starts a stream
+        is responsible for it.
+
+        If a callback raises an ordinary ``Exception``, history warns and
+        continues with the remaining callbacks. Cancellation and other
+        ``BaseException`` failures propagate.
+
+        Multiple callbacks can be registered and run in registration order.
+        Safe to call before ``enabled = True``.
+        """
+        self._ready_callbacks.append(fn)
+        return fn
+
     def setup_greeting(
         self,
         greeting: "str | HTML | Tag | TagList | ChatGreeting | Callable[..., Any]",
@@ -747,6 +896,7 @@ class ChatHistory:
             client=chat_client,
             save_callbacks=self._save_callbacks,
             restore_callbacks=self._restore_callbacks,
+            ready_callbacks=self._ready_callbacks,
             max_store_bytes=max_store_bytes,
         )
         self._controller = controller
@@ -917,6 +1067,7 @@ class ChatHistory:
                 await controller.send_history_update()
             self._initial_history_initialized = True
             await controller.notify_settled(restored)
+            await controller.notify_ready(restored)
 
         @reactive.effect(priority=10_000)
         async def _init_history():
@@ -953,6 +1104,11 @@ class ChatHistory:
                     # This is the final notification boundary for initial
                     # recovery; do not leave a marker on a reused exception.
                     _restore_failure_was_notified(error)
+                    # The recovered fresh chat is the initial decision. Ready
+                    # fires here, once, but only if the cleanup released
+                    # admission; otherwise nothing is ready yet.
+                    if self._initial_history_initialized:
+                        await controller.notify_ready(False)
                     return False
                 return True
 
