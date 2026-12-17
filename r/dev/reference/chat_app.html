@@ -272,7 +272,26 @@ fails. This read-only mode is used for <code>on_restore</code> callback
 failures, and also when the saved values were written by another
 shinychat language (then <code>on_restore</code> is not called); problems with
 the saved model context or the store during restore are handled
-separately and are not caused by <code>on_restore</code>.</p></li>
+separately and are not caused by <code>on_restore</code>.
+<code>history$on_ready(fn)</code> registers a callback that runs once, after
+the initial restore-or-fresh decision has opened history and the
+greeting has been dispatched. While history loads, appended content
+is displayed but not saved, so startup work that must be recorded —
+seeding the model's conversation, for example — belongs here
+instead. The callback receives a list with three fields: <code>restored</code>
+(<code>TRUE</code> when a saved conversation was restored, <code>FALSE</code> for a fresh
+chat, including a restore that failed and recovered), <code>read_only</code>
+(<code>TRUE</code> when the active conversation can't be continued, such as a
+restored conversation whose app state could not be restored; the
+callback decides what to do), and <code>conversation_id</code> (<code>NULL</code> for a
+fresh chat). Welcome text belongs in <code>greeting</code>; it is not recorded
+in the conversation. It runs for the initial decision only, not for
+a later New chat, deletion, or conversation switch, and it is never
+a replacement for <code>on_restore</code>: history does not replay an append
+that was dropped before this point, and the callback owns anything
+it starts, including a stream. Multiple callbacks run in
+registration order; a callback that errors warns and the remaining
+callbacks still run.</p></li>
 <li><p><code>last_error</code>: A reactive value holding the condition from the most
 recent response if it failed, and <code>NULL</code> otherwise. Both a finished
 and a failed response read as <code>"idle"</code> in <code>status</code>, so this is what

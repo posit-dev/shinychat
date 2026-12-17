@@ -10,13 +10,15 @@ A schema-2 conversation record is a list with fields `schema_version`
 (`2`), `id`, `title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
 `response_count`, `created_at`, `updated_at` (ISO 8601 strings),
 `client_info`, `nodes`, `next_node_seq`, `active_leaf` (id of the
-selected leaf node), and `bookmark_state_id`. `nodes` is a named list of
-exchange nodes forming the conversation tree. Each node has fields such
-as `parent_id`, `children`, `selected_child`, `status`, `checkpoint`,
-`not_sent`, and `state`. App values captured by `on_save` are stored in
-a node's `state` under the `"shinychat:values"` entry, not in a
-record-level field. A conversation meta list is the lightweight summary
-returned by [`list()`](https://rdrr.io/r/base/list.html): `id`, `title`,
+selected leaf node), `bookmark_state_id`, and `bookmark_node_id` (the
+node the bookmark state was minted for, or absent when unknown). `nodes`
+is a named list of exchange nodes forming the conversation tree. Each
+node has fields such as `parent_id`, `children`, `selected_child`,
+`status`, `checkpoint`, `not_sent`, and `state`. App values captured by
+`on_save` are stored in a node's `state` under the `"shinychat:values"`
+entry, not in a record-level field. A conversation meta list is the
+lightweight summary returned by
+[`list()`](https://rdrr.io/r/base/list.html): `id`, `title`,
 `created_at`, `updated_at`, and `size_bytes` (the backend's storage
 footprint for that conversation, e.g. on-disk bytes).
 

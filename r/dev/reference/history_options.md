@@ -25,12 +25,16 @@ history_options(
   conversation is visible in the address bar and users can share or
   bookmark specific conversations; no server bookmarking configuration
   is required. `"bookmark"` participates in Shiny server bookmarking:
-  after every LLM response a fresh server bookmark is minted and the
-  address bar updates to `?_state_id_=...`. Requires
+  after every LLM response — and again after browsing to a sibling
+  branch — a fresh server bookmark is minted and the address bar updates
+  to `?_state_id_=...`. The address bar keeps pointing at a state id
+  only while it was minted for the conversation's current selection;
+  anything else clears the query instead. Requires
   `bookmarkStore = "server"` in the Shiny app options. Switching
   conversations happens in place: the chat updates and the address bar
-  follows to that conversation's bookmark URL, without reloading the
-  page. `"none"` disables automatic restore entirely.
+  follows to that conversation's bookmark URL when it was minted for the
+  restored selection, without reloading the page. `"none"` disables
+  automatic restore entirely.
 
 - store:
 

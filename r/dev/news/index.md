@@ -97,6 +97,11 @@
   - With `history_options(restore_mode = "bookmark")`, a successful
     `chat$history$save()` also takes a new server bookmark and updates
     `?_state_id_=`, so a reload restores the saved position and values.
+  - With `history_options(restore_mode = "bookmark")`, browsing to a
+    sibling branch now re-mints the server bookmark for the new
+    selection, and the address bar keeps `?_state_id_=` only while it
+    was minted for the conversation’s current selection, so a reload
+    restores the branch on screen.
   - `on_save` callbacks run when a response settles, on an explicit
     `chat$history$save()`, when a submission is admitted, and to capture
     the starting state of a new conversation. Switching conversations or
@@ -122,6 +127,16 @@
   - Saved app values are never migrated or repaired. Handle missing or
     renamed keys in `on_restore` (for example,
     `values$key %||% default`).
+  - `chat$history$on_ready(fn)` registers a callback that runs once,
+    after the initial restore-or-fresh decision has opened history and
+    the greeting has been dispatched. While history loads, appended
+    content is displayed but not saved, so startup work that must be
+    recorded — seeding the model’s conversation, for example — belongs
+    here. The callback receives a list with `restored`, `read_only`, and
+    `conversation_id`; a read-only restore reports `read_only = TRUE`
+    and the callback decides. It is not a replacement for `on_restore`:
+    history does not replay an append that was dropped before this
+    point, and the callback owns anything it starts, including a stream.
   - See Breaking changes above for the new `history = TRUE` default of
     [`chat_ui()`](https://posit-dev.github.io/shinychat/r/dev/reference/chat_ui.md)
     and
