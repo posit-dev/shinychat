@@ -1060,7 +1060,10 @@ test_that("a rewritten turn prefix that cannot be serialized leaves display unch
       ellmer::Turn("assistant", "answer")
     ))
 
-    expect_error(owner$on_response(receipt), "externalptr")
+    expect_error(
+      owner$on_response(receipt),
+      "Could not preserve a recorded turn for conversation history"
+    )
 
     node <- store$puts[[2]]$nodes$n_0001
     expect_identical(node$status, "ok")
@@ -2656,7 +2659,7 @@ test_that("values JSON retains fractional precision", {
   x <- list(a = 0.1, b = 1 / 3, c = 0.1 + 0.2)
   expect_equal(hist_v2_json_roundtrip(x), x, tolerance = 1e-16)
   expect_equal(
-    jsonlite::fromJSON(hist_v2_canonical_turn_json(x)),
+    jsonlite::unserializeJSON(hist_v2_canonical_turn_json(x)),
     x,
     tolerance = 1e-16
   )

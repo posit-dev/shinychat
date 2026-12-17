@@ -139,7 +139,9 @@ DeterministicToolChat <- R6::R6Class(
         list(),
         tool = tool
       )
-      result <- ellmer::ContentToolResult(value = "found", request = request)
+      # Use ellmer's real tool invocation, including its handling of a
+      # condition thrown by the registered tool.
+      result <- ellmer:::invoke_tool(request)
       coro::generator(function() {
         self$add_turn(
           turn,
@@ -160,15 +162,17 @@ DeterministicToolChat <- R6::R6Class(
 )
 
 # The registered tool's icon pulls in `icon_dependency`.
-deterministic_tool_chat <- function(icon_dependency) {
+deterministic_tool_chat <- function(icon_dependency, tool = NULL) {
   client <- DeterministicToolChat$new(system_prompt = "Be terse.")
-  client$register_tool(ellmer::tool(
-    function() "found",
-    name = "lookup",
-    description = "Look something up",
-    annotations = list(
-      icon = htmltools::tags$i(class = "lookup-icon", icon_dependency)
+  tool <- tool %||%
+    ellmer::tool(
+      function() "found",
+      name = "lookup",
+      description = "Look something up",
+      annotations = list(
+        icon = htmltools::tags$i(class = "lookup-icon", icon_dependency)
+      )
     )
-  ))
+  client$register_tool(tool)
   client
 }
