@@ -138,6 +138,8 @@ shinychat.express.page_chat py:function 1 api/express.page_chat.html#shinychat.e
 shinychat.express._page_chat.page_chat py:function 1 api/express.page_chat.html#shinychat.express.page_chat shinychat.express.page_chat
 shinychat.types.HistoryOptions py:class 1 api/types.HistoryOptions.html#shinychat.types.HistoryOptions -
 shinychat._history.HistoryOptions py:class 1 api/types.HistoryOptions.html#shinychat.types.HistoryOptions shinychat.types.HistoryOptions
+shinychat.types.HistoryReady py:class 1 api/types.HistoryReady.html#shinychat.types.HistoryReady -
+shinychat._history_types.HistoryReady py:class 1 api/types.HistoryReady.html#shinychat.types.HistoryReady shinychat.types.HistoryReady
 shinychat.types.ConversationPartition py:class 1 api/types.ConversationPartition.html#shinychat.types.ConversationPartition -
 shinychat._history_store.ConversationPartition py:class 1 api/types.ConversationPartition.html#shinychat.types.ConversationPartition shinychat.types.ConversationPartition
 shinychat.types.ConversationStore.delete py:function 1 api/types.ConversationStore.html#shinychat.types.ConversationStore.delete -

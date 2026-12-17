@@ -364,6 +364,12 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </li>
           <li class="sidebar-item">
   <div class="sidebar-item-container"> 
+  <a href="../api/types.HistoryReady.html" class="sidebar-item-text sidebar-link">
+ <span class="menu-text">types.HistoryReady</span></a>
+  </div>
+</li>
+          <li class="sidebar-item">
+  <div class="sidebar-item-container"> 
   <a href="../api/types.ConversationPartition.html" class="sidebar-item-text sidebar-link">
  <span class="menu-text">types.ConversationPartition</span></a>
   </div>
@@ -463,7 +469,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <colgroup>
 <col style="width: 0%">
 <col style="width: 3%">
-<col style="width: 94%">
+<col style="width: 95%">
 <col style="width: 0%">
 </colgroup>
 <thead>
@@ -478,7 +484,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <tr class="odd">
 <td>restore_mode</td>
 <td>"Literal['browser', 'url', 'none', 'bookmark']"</td>
-<td>How a previous conversation is reloaded when the page opens. <code>"browser"</code> (the default) stores the active conversation ID in localStorage so it survives page reloads without changing the URL. <code>"url"</code> keeps the active conversation ID as a plain <code>?shinychat_conversation_id=&lt;id&gt;</code> query parameter so users can bookmark or share a link to a specific conversation; no Shiny server bookmarking is required. <code>"none"</code> disables automatic restore entirely. <code>"bookmark"</code> participates in Shiny server bookmarking: after every LLM response a fresh server bookmark is minted and the address bar updates to <code>?_state_id_=...</code>. Requires <code>bookmark_store="server"</code> in the Shiny app. On in-session conversation switches, the switch happens in place (no page reload) and the address bar soft-updates to the target conversation’s <code>?_state_id_=...</code> URL if one exists. Use this mode when the app uses Shiny bookmarks to capture full input state alongside the chat. The <code>values</code> dict captured by <code>@chat.history.on_save</code> callbacks is recorded per exchange (the conversation’s starting values are recorded on its initial checkpoint) and restored by <code>@chat.history.on_restore</code> in every restore mode, including <code>"bookmark"</code>: the callbacks receive the values recorded at the selected position, after the target conversation becomes active. <code>on_restore</code> also runs when browsing to a sibling or another position and before an edit, retry, or regenerate starts replacement work from the retained parent, so each position shows its own saved values. Raw Shiny input values (sliders, text boxes, etc.) are not synced automatically; use <code>on_restore</code> to update them.</td>
+<td>How a previous conversation is reloaded when the page opens. <code>"browser"</code> (the default) stores the active conversation ID in localStorage so it survives page reloads without changing the URL. <code>"url"</code> keeps the active conversation ID as a plain <code>?shinychat_conversation_id=&lt;id&gt;</code> query parameter so users can bookmark or share a link to a specific conversation; no Shiny server bookmarking is required. <code>"none"</code> disables automatic restore entirely. <code>"bookmark"</code> participates in Shiny server bookmarking: after every LLM response — and again after browsing to a sibling branch — a fresh server bookmark is minted and the address bar updates to <code>?_state_id_=...</code>. The address bar keeps pointing at a state id only while it was minted for the conversation’s current selection; anything else (a conversation without one, one minted for another branch, or a failed bookmark save) clears the query instead. Requires <code>bookmark_store="server"</code> in the Shiny app. On in-session conversation switches, the switch happens in place (no page reload) and the address bar soft-updates to the target conversation’s <code>?_state_id_=...</code> URL when it was minted for the restored selection. Use this mode when the app uses Shiny bookmarks to capture full input state alongside the chat. The <code>values</code> dict captured by <code>@chat.history.on_save</code> callbacks is recorded per exchange (the conversation’s starting values are recorded on its initial checkpoint) and restored by <code>@chat.history.on_restore</code> in every restore mode, including <code>"bookmark"</code>: the callbacks receive the values recorded at the selected position, after the target conversation becomes active. <code>on_restore</code> also runs when browsing to a sibling or another position and before an edit, retry, or regenerate starts replacement work from the retained parent, so each position shows its own saved values. Raw Shiny input values (sliders, text boxes, etc.) are not synced automatically; use <code>on_restore</code> to update them.</td>
 <td><code>'browser'</code></td>
 </tr>
 <tr class="even">
