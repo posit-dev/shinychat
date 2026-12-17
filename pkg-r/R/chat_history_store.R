@@ -33,8 +33,9 @@ partition_key <- function(partition) {
 #' (`2`), `id`, `title`, `title_source` (`"llm"`, `"user"`, or `NULL`),
 #' `response_count`, `created_at`, `updated_at` (ISO 8601 strings),
 #' `client_info`, `nodes`, `next_node_seq`, `active_leaf` (id of the selected
-#' leaf node), and `bookmark_state_id`. `nodes` is a named list of exchange
-#' nodes forming the conversation tree. Each node has fields such as
+#' leaf node), `bookmark_state_id`, and `bookmark_node_id` (the node the
+#' bookmark state was minted for, or absent when unknown). `nodes` is a named
+#' list of exchange nodes forming the conversation tree. Each node has fields such as
 #' `parent_id`, `children`, `selected_child`, `status`, `checkpoint`,
 #' `not_sent`, and `state`. App values captured by `on_save` are stored in a
 #' node's `state` under the `"shinychat:values"` entry, not in a record-level

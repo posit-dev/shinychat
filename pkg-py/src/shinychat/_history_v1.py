@@ -357,6 +357,11 @@ def import_v1_record_with_warnings(
         next_node_seq=record.next_node_seq,
         active_leaf=active_leaf,
         bookmark_state_id=record.bookmark_state_id,
+        # A v1 state id carries a legacy conversation-id-only pointer that
+        # always follows the leaf, so it is valid for the imported leaf.
+        bookmark_node_id=(
+            active_leaf if record.bookmark_state_id is not None else None
+        ),
     )
     # Released v1 kept one application-values object for the whole
     # conversation; v2 records values per exchange. The imported object

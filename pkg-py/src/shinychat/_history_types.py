@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import secrets
 import time
 import unicodedata
@@ -28,6 +29,35 @@ from ._chat_types import (
 )
 from ._persisted_model import PersistedModel
 from ._typing_extensions import NotRequired, TypedDict
+
+
+@dataclasses.dataclass(frozen=True)
+class HistoryReady:
+    """
+    Context passed to ``@chat.history.on_ready`` callbacks.
+
+    Describes the initial restore-or-fresh decision that opened history for
+    the session. It is never re-sent for later conversation switches, New
+    chat, or deletions.
+
+    Attributes
+    ----------
+    restored
+        ``True`` when a saved conversation was restored at startup,
+        ``False`` for a fresh chat, including a restore that failed and
+        recovered to a fresh chat.
+    read_only
+        ``True`` when the active conversation cannot be continued (for
+        example a restored conversation that is read-only because its app
+        state could not be restored). Programmatic work is the callback's
+        decision; history does not filter it.
+    conversation_id
+        The active conversation ID, or ``None`` for a fresh, empty chat.
+    """
+
+    restored: bool
+    read_only: bool
+    conversation_id: str | None
 
 
 class TurnDict(TypedDict):
@@ -304,6 +334,9 @@ class ConversationRecordV1(BaseModel):
     current_leaf: str | None = None
     values: dict[str, Any] = Field(default_factory=dict)
     bookmark_state_id: str | None = None
+    # Never minted under v1: the v1→v2 import derives the node id from the
+    # imported active leaf rather than trusting any stored value.
+    bookmark_node_id: str | None = None
 
     def meta(self, *, size_bytes: int) -> ConversationMeta:
         return ConversationMeta(
@@ -547,6 +580,11 @@ class ConversationRecordV2(PersistedModel):
     next_node_seq: int = 1
     active_leaf: str | None = None
     bookmark_state_id: str | None = None
+    # The node the bookmark state id was minted for. A record with a state
+    # id but no node id is unknown, so its state-id URL is cleared rather
+    # than published: a stale pointer can never override the user's
+    # selection.
+    bookmark_node_id: str | None = None
 
     @property
     def root_id(self) -> str:

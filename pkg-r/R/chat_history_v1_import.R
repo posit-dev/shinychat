@@ -616,6 +616,9 @@ hist_v2_import_v1_record <- function(record) {
     next_node_seq = 1L,
     active_leaf = active_leaf,
     bookmark_state_id = record$bookmark_state_id,
+    # A v1 state id carries a legacy conversation-id-only pointer that
+    # always follows the leaf, so it is valid for the imported leaf.
+    bookmark_node_id = if (!is.null(record$bookmark_state_id)) active_leaf,
     extra = hist_v2_empty_extra()
   )
 

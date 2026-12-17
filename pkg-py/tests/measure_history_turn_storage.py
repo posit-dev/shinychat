@@ -316,6 +316,16 @@ class _FakeChat:
         self.latest_message_stream = _InactiveMessageStream()
         self._session = None
 
+    # The recorder's accepted-input settlement wait: the offline stand-in has
+    # no response pump, so nothing is ever owed.
+    _destructive_history_blocks_input = False
+
+    def _response_settlement_owed(self) -> bool:
+        return False
+
+    async def _await_response_settlements_before_input(self) -> bool:
+        return True
+
     async def _send_action(self, action: Any) -> None:
         self.actions.append(cast("dict[str, Any]", action))
 

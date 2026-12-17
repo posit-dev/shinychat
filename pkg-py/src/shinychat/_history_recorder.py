@@ -1028,11 +1028,14 @@ class _ExchangeRecorder:
                 return False, state_id
 
             old_state_id = record.bookmark_state_id
+            old_node_id = record.bookmark_node_id
             record.bookmark_state_id = state_id
+            record.bookmark_node_id = node_id
             try:
                 await self.persist_record_locked()
             except BaseException:
                 record.bookmark_state_id = old_state_id
+                record.bookmark_node_id = old_node_id
                 raise
             return True, old_state_id if old_state_id != state_id else None
 
@@ -1060,123 +1063,154 @@ class _ExchangeRecorder:
         if self._host.partition is None:
             commit()
             return
-        async with self.lock:
-            if not self.continuation_allowed:
-                if self.selected_not_sent:
-                    # Selection may have changed after Chat's admission check.
-                    raise RuntimeError(
-                        "Cannot admit input at a not-sent position."
-                    )
-                if self.selected_invalid_input:
-                    raise RuntimeError(
-                        "Cannot admit input at an invalid-checkpoint position."
-                    )
-                if (
+        chat = self._host.chat
+        while True:
+            async with self.lock:
+                staged = (
                     self._staged_input is not None
                     and self._staged_input[0] == exchange_id
-                ):
-                    # Never commit only the transcript of a staged input.
-                    raise RuntimeError(
-                        "Cannot admit a staged input into a read-only conversation."
-                    )
-                commit()
-                return
-            staged = self._staged_input
-            if staged is not None and staged[0] == exchange_id:
-                self._staged_input = None
-                await self._admit_staged_input_locked(
-                    exchange_id, staged[1], commit
                 )
-                return
-            if self.record is not None and exchange_id in self.record.nodes:
-                # A consumed staged ID (or any recorded node) must never be
-                # admitted again: reject before any capture, commit, or
-                # accepted-input signal.
+                # Settlements are queued right after the hook that finishes
+                # an exchange releases this lock, so an empty queue seen
+                # under the lock means every finished exchange is already
+                # settled. A staged input runs inside a destructive mutation
+                # that drained the pump on entry.
+                if staged or not chat._response_settlement_owed():
+                    await self._accepted_input_locked(
+                        exchange_id, message, commit
+                    )
+                    return
+            # Wait with the lock released: the pump's consumers take it.
+            if not await chat._await_response_settlements_before_input():
                 raise RuntimeError(
-                    f"Exchange {exchange_id!r} was already admitted."
+                    "Cannot accept user input: the chat was destroyed."
                 )
-            created = False
-            if self.record is None:
-                title = fallback_title_from_text(message.content)
-                self.record = await self._new_record(title=title)
-                created = True
-            record = self.record
-            is_first_input = not any(
-                node.input is not None for node in record.nodes.values()
-            )
-            start_id = record.active_leaf
-            assert start_id is not None
-            start = record.nodes[start_id]
-            path_ids = record.path_node_ids()
-            capture_on_child = _has_children(record, start_id)
-            capture_start = (
-                is_first_input
-                and start.is_checkpoint
-                and start_id not in self._stream_exchanges.values()
-            )
-            try:
-                if capture_on_child:
-                    # Opening the child first changes tree links and selection.
-                    # Keep those changes off the live tree until capture succeeds.
-                    nodes = dict(record.nodes)
-                    for node_id in path_ids:
-                        nodes[node_id] = nodes[node_id].model_copy()
-                    nodes[start_id].children = list(start.children)
-                    staged = record.model_copy(update={"nodes": nodes})
-                    staged.open_exchange(exchange_id, message)
-                    await self.capture_state_locked(
-                        exchange_id,
-                        "node_close",
-                        model_only=not capture_start,
-                        strict=not capture_start,
-                        record=staged,
-                    )
-                    record.nodes = staged.nodes
-                    record.active_leaf = staged.active_leaf
-                    record.next_node_seq = staged.next_node_seq
-                    record.updated_at = staged.updated_at
-                elif capture_start:
-                    # Capture model and app state together with one on_save.
-                    captured = await self.capture_state_locked(
-                        start_id,
-                        "root_close"
-                        if start_id == record.root_id
-                        else "node_close",
-                        strict=False,
-                    )
-                    self._close_root_if_inactive()
-                    if not captured and not start.state:
-                        # No saved starting frame: this position cannot serve
-                        # as a rewind destination for editing/retrying input 1.
-                        start.checkpoint = "invalid"
-                elif not start.is_checkpoint:
-                    # Validate admission without promoting an unresolved predecessor.
-                    self._validate_model_state()
-                else:
-                    await self.capture_state_locked(
-                        start_id, "node_close", model_only=True
-                    )
-            except BaseException:
-                if created:
-                    self.record = None
-                raise
-            # Interior first-input capture didn't recapture the starting
-            # checkpoint, but an eligible draft root can still be closed.
-            if capture_start and capture_on_child:
-                self._close_root_if_inactive()
-            for node_id in path_ids:
-                node = record.nodes[node_id]
-                if node.checkpoint_state == "candidate":
-                    node.checkpoint = "invalid"
-            if not capture_on_child:
-                record.open_exchange(exchange_id, message)
-            if not capture_start:
-                self._capture_app_state()
-            self._note_admitted_context(exchange_id)
+            if chat._destructive_history_blocks_input:
+                raise RuntimeError(
+                    "Cannot accept user input while switching conversations."
+                )
+
+    async def _accepted_input_locked(
+        self,
+        exchange_id: str,
+        message: StoredMessage,
+        commit: Callable[[], None],
+    ) -> None:
+        """Admit input with ``self.lock`` held and no settlement owed."""
+        if not self.continuation_allowed:
+            if self.selected_not_sent:
+                # Selection may have changed after Chat's admission check.
+                raise RuntimeError("Cannot admit input at a not-sent position.")
+            if self.selected_invalid_input:
+                raise RuntimeError(
+                    "Cannot admit input at an invalid-checkpoint position."
+                )
+            if (
+                self._staged_input is not None
+                and self._staged_input[0] == exchange_id
+            ):
+                # Never commit only the transcript of a staged input.
+                raise RuntimeError(
+                    "Cannot admit a staged input into a read-only conversation."
+                )
             commit()
-            await self.persist_record_locked()
+            return
+        staged = self._staged_input
+        if staged is not None and staged[0] == exchange_id:
+            self._staged_input = None
+            await self._admit_staged_input_locked(
+                exchange_id, staged[1], commit
+            )
+            return
+        if self.record is not None and exchange_id in self.record.nodes:
+            # A consumed staged ID (or any recorded node) must never be
+            # admitted again: reject before any capture, commit, or
+            # accepted-input signal.
+            raise RuntimeError(
+                f"Exchange {exchange_id!r} was already admitted."
+            )
+        created = False
+        if self.record is None:
+            title = fallback_title_from_text(message.content)
+            self.record = await self._new_record(title=title)
+            created = True
+        record = self.record
+        is_first_input = not any(
+            node.input is not None for node in record.nodes.values()
+        )
+        start_id = record.active_leaf
+        assert start_id is not None
+        start = record.nodes[start_id]
+        path_ids = record.path_node_ids()
+        capture_on_child = _has_children(record, start_id)
+        capture_start = (
+            is_first_input
+            and start.is_checkpoint
+            and start_id not in self._stream_exchanges.values()
+        )
+        try:
+            if capture_on_child:
+                # Opening the child first changes tree links and selection.
+                # Keep those changes off the live tree until capture succeeds.
+                nodes = dict(record.nodes)
+                for node_id in path_ids:
+                    nodes[node_id] = nodes[node_id].model_copy()
+                nodes[start_id].children = list(start.children)
+                staged = record.model_copy(update={"nodes": nodes})
+                staged.open_exchange(exchange_id, message)
+                await self.capture_state_locked(
+                    exchange_id,
+                    "node_close",
+                    model_only=not capture_start,
+                    strict=not capture_start,
+                    record=staged,
+                )
+                record.nodes = staged.nodes
+                record.active_leaf = staged.active_leaf
+                record.next_node_seq = staged.next_node_seq
+                record.updated_at = staged.updated_at
+            elif capture_start:
+                # Capture model and app state together with one on_save.
+                captured = await self.capture_state_locked(
+                    start_id,
+                    "root_close"
+                    if start_id == record.root_id
+                    else "node_close",
+                    strict=False,
+                )
+                self._close_root_if_inactive()
+                if not captured and not start.state:
+                    # No saved starting frame: this position cannot serve
+                    # as a rewind destination for editing/retrying input 1.
+                    start.checkpoint = "invalid"
+            elif not start.is_checkpoint:
+                # Validate admission without promoting an unresolved predecessor.
+                self._validate_model_state()
+            else:
+                await self.capture_state_locked(
+                    start_id, "node_close", model_only=True
+                )
+        except BaseException:
             if created:
-                await self._host.send_history_update()
+                self.record = None
+            raise
+        # Interior first-input capture didn't recapture the starting
+        # checkpoint, but an eligible draft root can still be closed.
+        if capture_start and capture_on_child:
+            self._close_root_if_inactive()
+        for node_id in path_ids:
+            node = record.nodes[node_id]
+            if node.checkpoint_state == "candidate":
+                node.checkpoint = "invalid"
+        if not capture_on_child:
+            record.open_exchange(exchange_id, message)
+        if not capture_start:
+            self._capture_app_state()
+        self._note_admitted_context(exchange_id)
+        commit()
+        await self.persist_record_locked()
+        if created:
+            await self._host.send_history_update()
 
     async def _admit_staged_input_locked(
         self,

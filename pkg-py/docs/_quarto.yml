@@ -127,6 +127,7 @@ quartodoc:
         include_functions: true
       contents:
         - types.HistoryOptions
+        - types.HistoryReady
         - types.ConversationPartition
         - types.ConversationStore
         - types.FileConversationStore

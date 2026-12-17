@@ -619,12 +619,11 @@ class Chat:
                             )
                         )
                         if not admitted:
-                            # Defensive: the early admission check above
-                            # currently intercepts every refusal before
-                            # this call, with no await between, so this
-                            # branch is unreachable today. Keep it so the
-                            # echo is never acknowledged if that early
-                            # check ever changes or moves.
+                            # Admission is re-judged after the call waits
+                            # for owed response settlements, which can
+                            # invalidate the checkpoint or tear down the
+                            # chat after the early check above passed.
+                            # Never acknowledge the echo in that case.
                             await self._send_input_rejected(client_message_id)
                             return
                         echoed_exchange_id = self._transcript.open_exchange_id
@@ -2480,6 +2479,47 @@ class Chat:
         if task is not None:
             await asyncio.shield(task)
 
+    def _response_settlement_owed(self) -> bool:
+        """Whether a queued or in-flight settlement has not finished delivery.
+
+        The pump pops an entry only after every consumer has run, so a
+        non-empty queue means a settlement is owed or being delivered.
+        """
+        return bool(self._pending_response_settlements)
+
+    async def _await_response_settlements_before_input(self) -> bool:
+        """Deliver every owed response settlement before input is admitted.
+
+        A settlement queued for exchange N is delivered at the end of the next
+        reactive round, which can come after the effect that opens exchange
+        N+1. Settling at that point would act on N+1's pending leaf, so
+        admission waits here for the pump first. Returns ``False`` when the
+        chat was destroyed (the input must be refused).
+
+        Waits with ``asyncio.wait`` rather than shielding the pump: teardown
+        cancels the pump task, which must not raise ``CancelledError`` into
+        the waiter, while cancelling the waiter must not cancel the pump.
+        Never call this while holding the recorder lock: the pump's
+        consumers need it.
+        """
+        if any(
+            source_chat is self
+            for source_chat, _ in _response_settlement_deliveries.get()
+        ):
+            raise RuntimeError(
+                "Cannot accept user input while response settlement is being delivered."
+            )
+        while self._pending_response_settlements:
+            cancel_wakeup = self._cancel_response_settlement_wakeup
+            self._cancel_response_settlement_wakeup = None
+            if cancel_wakeup is not None:
+                cancel_wakeup()
+            task = self._start_response_settlement_pump()
+            if task is None:
+                break
+            await asyncio.wait({task})
+        return not self._response_settlement_destroyed
+
     async def _run_response_settlement_pump(self) -> None:
         try:
             while self._pending_response_settlements:
@@ -2821,10 +2861,16 @@ class Chat:
                     "A staged input admission requires the owned history "
                     "transaction in the current task."
                 )
-        elif self._destructive_history_blocks_input:
-            raise RuntimeError(
-                "Cannot accept user input while switching conversations."
-            )
+        else:
+            # Settle exchange N before N+1 opens, and judge admission against
+            # the settled state: the settlement can invalidate N's checkpoint,
+            # and a switch queued on the same pump is visible afterwards.
+            if not await self._await_response_settlements_before_input():
+                return False
+            if self._destructive_history_blocks_input:
+                raise RuntimeError(
+                    "Cannot accept user input while switching conversations."
+                )
         if not self.history._history_submission_admitted():
             if staged_admission is not None:
                 # A staged submission must never be silently dropped: its

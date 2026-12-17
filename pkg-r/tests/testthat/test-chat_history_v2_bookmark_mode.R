@@ -157,11 +157,15 @@ bm_has_state_dir <- function(app_dir, state_id) {
 #   interrupted record whose coherent view is n_0002.
 # With `settle_id`, the settled state id is persisted right after B (the
 # last terminal publish before the shape-specific step), the way a real
-# mint-then-settle would leave it stored.
+# mint-then-settle would leave it stored -- for node n_0002, so on the
+# "branch" shape (stored leaf n_0003) it is minted for another node than
+# the selection. With `settle_leaf_id`, a state id is persisted for the
+# final active leaf instead (after the shape-specific step).
 bm_produce <- function(
   shape = c("branch", "stopped"),
   store = NULL,
-  settle_id = NULL
+  settle_id = NULL,
+  settle_leaf_id = NULL
 ) {
   shape <- match.arg(shape)
   fx <- new.env(parent = emptyenv())
@@ -204,6 +208,14 @@ bm_produce <- function(
         owner$on_user_input("D")
         session$setInputs(chat_user_input = "D")
         session$flushReact()
+      }
+      if (!is.null(settle_leaf_id)) {
+        settled <- bm_private(owner)$settle_bookmark_state_id(
+          owner$record@id,
+          owner$record@active_leaf,
+          settle_leaf_id
+        )
+        stopifnot(isTRUE(settled$updated))
       }
       fx$id <- owner$record@id
       fx$settled_leaf <- "n_0002"
@@ -351,7 +363,9 @@ test_that("Settle persists the state id and returns the replaced one", {
         list(updated = TRUE, delete_state_id = "stA")
       )
       expect_identical(bm_parsed(fx, fx$id)@bookmark_state_id, "stB")
+      expect_identical(bm_parsed(fx, fx$id)@bookmark_node_id, "n_0003")
       expect_identical(owner$record@bookmark_state_id, "stB")
+      expect_identical(owner$record@bookmark_node_id, "n_0003")
 
       # The settle is only the persistence step: the mint trigger owns
       # the address bar, so no navigation is sent from here.
@@ -511,9 +525,14 @@ test_that("A persist failure during settle rolls back and propagates", {
         "injected put failure"
       )
       expect_identical(owner$record@bookmark_state_id, "st1")
+      expect_identical(owner$record@bookmark_node_id, "n_0001")
       expect_identical(
         store$get(partition, id)$bookmark_state_id,
         "st1"
+      )
+      expect_identical(
+        store$get(partition, id)$bookmark_node_id,
+        "n_0001"
       )
     }
   )
@@ -522,9 +541,19 @@ test_that("A persist failure during settle rolls back and propagates", {
 # --- The navigation table -------------------------------------------------
 
 test_that("Switch restores and New chat navigate the address bar", {
-  # Conversation A carries a settled state id; B does not.
-  fx_a <- bm_produce("branch", settle_id = "stA")
+  # Conversation A carries a state id minted for its active leaf; B does
+  # not carry one; C has one minted for another node (stale); D has one
+  # with no recorded node (unknown).
+  fx_a <- bm_produce("branch", settle_leaf_id = "stA")
   fx_b <- bm_produce("branch", store = fx_a$store)
+  fx_c <- bm_produce("branch", store = fx_a$store, settle_id = "stC")
+  fx_d <- bm_produce("branch", store = fx_a$store, settle_leaf_id = "stD")
+  stored <- fx_a$store$get(
+    conversation_partition("chat", "u1"),
+    fx_d$id
+  )
+  stored$bookmark_node_id <- NULL
+  fx_a$store$put(conversation_partition("chat", "u1"), stored)
   with_hist_v2_chat(
     deterministic_chat(reply_for = bm_reply),
     fx_a$store,
@@ -555,6 +584,18 @@ test_that("Switch restores and New chat navigate the address bar", {
       expect_null(nav[[1]]$url)
       expect_identical(nav[[1]]$active_id, fx_b$id)
       expect_false(nav[[1]]$reload)
+
+      # A state id minted for another node than the restored selection,
+      # or with no recorded node, is not published: the query is cleared.
+      for (stale in list(fx_c, fx_d)) {
+        spy$messages <- list()
+        owner$switch_to(stale$id)
+        session$flushReact()
+        nav <- bm_navigates(spy)
+        expect_length(nav, 1L)
+        expect_null(nav[[1]]$url)
+        expect_identical(nav[[1]]$active_id, stale$id)
+      }
 
       # New chat drops the bookmark from the browser entirely: a NULL url
       # with a reload.
@@ -1223,6 +1264,246 @@ test_that("An explicit save contains a bookmark settle failure", {
         store$get(partition, id)$bookmark_state_id,
         "minted01"
       )
+    }
+  )
+})
+
+# --- Sibling navigation re-mints the bookmark ----------------------------
+
+# X (n_0001), B (n_0002), then an edit of B producing C (n_0003, selected):
+# three settled responses, so `minted01` .. `minted03` exist and the stored
+# state id is `minted03` for n_0003. Returns the owner's session fixture.
+bm_build_branches <- function(owner, session) {
+  bm_send(owner, session, "X", 1L)
+  bm_send(owner, session, "B", 2L)
+  session$setInputs(
+    chat_message_edit = list(
+      index = 2L,
+      content = "C",
+      requestId = "edit-c",
+      exchange_id = "n_0002"
+    )
+  )
+  wait_for(session, function() identical(owner$record@response_count, 3L))
+  expect_identical(owner$record@active_leaf, "n_0003")
+}
+
+test_that("Sibling navigation re-mints the bookmark for the new leaf", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  fx$dir <- withr::local_tempdir()
+  fx$hold <- FALSE
+  store <- FileConversationStore$new(dir = fx$dir)
+  other <- bm_produce("branch", store = store)
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  pointers <- list()
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_build_branches(owner, session)
+      id <- owner$record@id
+      expect_identical(session$bm$n, 3L)
+      expect_identical(owner$record@bookmark_state_id, "minted03")
+      expect_identical(owner$record@bookmark_node_id, "n_0003")
+      # What the real doBookmark's onBookmark hook stamps: the pointer
+      # read at mint time.
+      session$bm$before <- function(state_id) {
+        pointers[[state_id]] <<- owner$bookmark_pointer()
+      }
+
+      spy$messages <- list()
+      expect_true(owner$navigate(2L, "prev", "to-b"))
+      expect_identical(owner$record@active_leaf, "n_0002")
+
+      # One new mint, published once, for the same conversation.
+      expect_identical(session$bm$n, 4L)
+      expect_identical(bm_minted_urls(spy), list("?_state_id_=minted04"))
+      expect_identical(bm_navigates(spy)[[1]]$active_id, id)
+      expect_false(bm_navigates(spy)[[1]]$reload)
+      expect_identical(owner$record@id, id)
+      # The previous state directory is deleted, the new one kept.
+      expect_false(bm_has_state_dir(app_dir, "minted03"))
+      expect_true(bm_has_state_dir(app_dir, "minted04"))
+      # Record and persisted record agree on state id and node id.
+      for (record in list(owner$record, bm_parsed(fx, id))) {
+        expect_identical(record@bookmark_state_id, "minted04")
+        expect_identical(record@bookmark_node_id, "n_0002")
+        expect_identical(record@active_leaf, "n_0002")
+      }
+      expect_identical(
+        pointers$minted04,
+        list(conversation_id = id, node_id = "n_0002")
+      )
+
+      # Navigating back re-mints again, for the other leaf.
+      spy$messages <- list()
+      expect_true(owner$navigate(2L, "next", "to-c"))
+      expect_identical(bm_minted_urls(spy), list("?_state_id_=minted05"))
+      expect_identical(bm_parsed(fx, id)@bookmark_node_id, "n_0003")
+      expect_false(bm_has_state_dir(app_dir, "minted04"))
+
+      # A switch back to this navigated record publishes the stored state.
+      owner$navigate(2L, "prev", "to-b-again")
+      owner$switch_to(other$id)
+      session$flushReact()
+      spy$messages <- list()
+      owner$switch_to(id)
+      session$flushReact()
+      expect_identical(bm_minted_urls(spy), list("?_state_id_=minted06"))
+    }
+  )
+
+  # A fresh session with the navigated stamp restores the navigated leaf.
+  fresh <- bm_session(
+    values = list(
+      chat_history_exchange_pointer = pointers$minted04
+    )
+  )
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = fresh,
+    {
+      fresh$flushReact()
+      owner <- resolve_history_owner(session, "chat")
+      expect_identical(owner$record@active_leaf, "n_0002")
+    }
+  )
+})
+
+test_that("Navigation outside bookmark mode and in an isolated view mints nothing", {
+  # `restore_mode = "none"` never touches the bookmark machinery.
+  fx <- new.env(parent = emptyenv())
+  fx$hold <- FALSE
+  session <- shiny::MockShinySession$new()
+  session$bm <- bm_fake_bookmark(session, NULL, TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    InMemoryConversationStore$new(),
+    restore_mode = "none",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_build_branches(owner, session)
+      expect_true(owner$navigate(2L, "prev", "to-b"))
+      expect_identical(session$bm$n, 0L)
+      expect_identical(session$bm$registrations, 0L)
+      expect_length(bm_navigates(spy), 0L)
+    }
+  )
+
+  # An interrupted viewer is isolated: no pointer, so no mint and the
+  # address bar is left exactly as it is.
+  stopped <- bm_produce("stopped")
+  before <- bm_bytes(stopped, stopped$id)
+  session <- bm_session(values = bm_pointer_values(stopped), mint = TRUE)
+  with_hist_v2_chat(
+    stopped$client,
+    stopped$store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      session$flushReact()
+      owner <- resolve_history_owner(session, "chat")
+      expect_null(owner$bookmark_pointer())
+      bm_private(owner)$sync_bookmark_after_navigation()
+      expect_identical(session$bm$n, 0L)
+      expect_identical(session$bm$registrations, 0L)
+      expect_length(bm_navigates(spy), 0L)
+    }
+  )
+  expect_identical(bm_bytes(stopped, stopped$id), before)
+})
+
+test_that("A failing settle during navigation clears the query and navigation succeeds", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  fx$hold <- FALSE
+  store <- LoggingStore$new()
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    store,
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_build_branches(owner, session)
+      id <- owner$record@id
+      # The navigation's own publish succeeds; only the settle's fails.
+      session$bm$before <- function(state_id) store$fail_put <- id
+      spy$messages <- list()
+      expect_warning(
+        expect_true(owner$navigate(2L, "prev", "to-b")),
+        "Could not save the conversation bookmark"
+      )
+      store$fail_put <- character()
+
+      expect_identical(owner$record@active_leaf, "n_0002")
+      nav <- bm_navigates(spy)
+      expect_length(nav, 1L)
+      expect_null(nav[[1]]$url)
+      expect_identical(nav[[1]]$active_id, id)
+      expect_false(nav[[1]]$reload)
+      # The rolled-back state belongs to the old leaf: nothing publishes it.
+      expect_identical(owner$record@bookmark_state_id, "minted03")
+      expect_identical(owner$record@bookmark_node_id, "n_0003")
+      expect_false(bm_has_state_dir(app_dir, "minted04"))
+      expect_null(bm_private(owner)$bookmark_url_for_selection())
+    }
+  )
+})
+
+test_that("A navigation whose on_restore callback fails still re-mints", {
+  app_dir <- withr::local_tempdir()
+  fx <- new.env(parent = emptyenv())
+  fx$hold <- FALSE
+  session <- bm_session(app_dir = app_dir, mint = TRUE)
+  with_hist_v2_chat(
+    bm_client(fx),
+    InMemoryConversationStore$new(),
+    restore_mode = "bookmark",
+    session = session,
+    {
+      owner <- resolve_history_owner(session, "chat")
+      bm_build_branches(owner, session)
+      owner$add_restore_callback(function(values) stop("callback broken"))
+      spy$messages <- list()
+      expect_error(owner$navigate(2L, "prev", "to-b"), "callback broken")
+      # The destination was selected and saved behind its restriction, so
+      # its bookmark is minted like any other navigation's.
+      expect_identical(owner$record@active_leaf, "n_0002")
+      expect_identical(bm_minted_urls(spy), list("?_state_id_=minted04"))
+      expect_identical(owner$record@bookmark_node_id, "n_0002")
+    }
+  )
+})
+
+test_that("bookmark_url_for_selection needs a node id matching the active leaf", {
+  fx <- bm_produce("branch", settle_leaf_id = "stA")
+  with_hist_v2_chat(
+    fx$client,
+    fx$store,
+    restore_mode = "bookmark",
+    session = bm_session(values = bm_pointer_values(fx)),
+    {
+      session$flushReact()
+      owner <- resolve_history_owner(session, "chat")
+      private <- bm_private(owner)
+      expect_identical(private$bookmark_url_for_selection(), "?_state_id_=stA")
+
+      owner$record@bookmark_node_id <- "n_0002"
+      expect_null(private$bookmark_url_for_selection())
+      owner$record@bookmark_node_id <- NULL
+      expect_null(private$bookmark_url_for_selection())
+      owner$record@bookmark_node_id <- "n_0003"
+      owner$record@bookmark_state_id <- NULL
+      expect_null(private$bookmark_url_for_selection())
     }
   )
 })
