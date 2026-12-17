@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import gc
+import json
 from typing import Any, cast
 
 import pytest
