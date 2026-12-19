@@ -29,6 +29,7 @@ from shinychat._chat_normalize_chatlas import (
     tool_result_block,
     tool_result_contents,
 )
+from shinychat._chat_types import ToolResultBlock
 from shinychat.types import ChatMessage
 
 
