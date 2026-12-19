@@ -12,6 +12,8 @@
 
 * `chat_server()` now exposes the active conversation's title as `chat$history$title()`, a reactive that mirrors `chat$history$conversation_id()`. It is `NULL` until the first message is admitted, then follows the stored title across automatic titling, renames, restores, and conversation switches. (#471)
 
+* `tool_result_display()` gains a `details` slot for a collapsible disclosure in the drill-down card — secondary content, such as executed code, that should stay one click away. Pass content directly (a string renders as Markdown, with language-fenced code blocks syntax-highlighted; use `htmltools::HTML()` or tags for raw HTML), or a named list to also set the disclosure `summary` label and initial `open` state. The disclosure renders with the same chrome as the card's "Tool call" section, between the request and result sections.
+
 * Auto-generated conversation titles are now truncated flat at 80 characters with no trailing ellipsis, matching the Python package. The first-message fallback title (at most 50 characters plus `"..."`) is unchanged.
 
 * Conversation history in `chat_server()` and `chat_app()` now uses an exchange tree. In this structure, a user's message starts an exchange that the assistant's replies complete. A conversation is a series of exchanges between the user and an LLM, organized as a tree: follow-up exchanges extend the current branch, while Retry or Edit starts a new branch just before the original exchange. History stores the tree so users can navigate between branches and edit past messages without losing the original.
